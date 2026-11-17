@@ -100,9 +100,11 @@ $nuitkaArgs = @(
   '--company-name=fildingx'
   '--product-name=fildingx'
   "--product-version=$ProductVersion"
-  "--include-data-dir=$env:LOCALAPPDATA\ms-playwright\chromium-1208=ms-playwright\chromium-1208"
-  "--include-data-dir=$env:LOCALAPPDATA\ms-playwright\ffmpeg-1011=ms-playwright\ffmpeg-1011"
-  "--include-data-dir=$env:LOCALAPPDATA\ms-playwright\winldd-1007=ms-playwright\winldd-1007"
+  # raw, not data: --include-data-dir silently drops every .exe, .dll and .bin,
+  # which left Chromium without chrome.exe and chrome.dll (68 of its 393 MB).
+  "--include-raw-dir=$env:LOCALAPPDATA\ms-playwright\chromium-1208=ms-playwright\chromium-1208"
+  "--include-raw-dir=$env:LOCALAPPDATA\ms-playwright\ffmpeg-1011=ms-playwright\ffmpeg-1011"
+  "--include-raw-dir=$env:LOCALAPPDATA\ms-playwright\winldd-1007=ms-playwright\winldd-1007"
   '--include-data-dir=models/ocr=models/ocr'
   '--include-data-files=DATABRAIN.md=DATABRAIN.md'
   '--include-data-files=ui/dcs_logic/*.json=ui/dcs_logic/'

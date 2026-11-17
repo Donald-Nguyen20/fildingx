@@ -149,10 +149,19 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
         _brain = os.path.join(paths.bundle_dir() or paths.APP_DIR, "DATABRAIN.md")
         _ocr = paths.ocr_rec_model()
         _web = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+        # The chrome.exe Playwright will launch, as Playwright itself names it:
+        # a build once shipped the Chromium folder with no .exe or .dll in it.
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as _pw:
+                _chrome = _pw.chromium.executable_path
+        except Exception as _e:
+            _chrome = f"<{type(_e).__name__}: {_e}>"
         for _k, _p, _ok in (("program_exe", paths.program_exe(), os.path.isfile(paths.program_exe())),
                             ("DATABRAIN.md", _brain, os.path.isfile(_brain)),
                             ("ocr_model", _ocr or "", bool(_ocr)),
-                            ("ms-playwright", _web, os.path.isdir(_web))):
+                            ("ms-playwright", _web, os.path.isdir(_web)),
+                            ("chromium", _chrome, os.path.isfile(_chrome))):
             _report[_k] = ("ok " + _p) if _ok else f"FAIL: not found ({_p or 'unset'})"
         _report["data_dir"] = "ok " + paths.DATA_DIR
     print(json.dumps(_report, ensure_ascii=True))
