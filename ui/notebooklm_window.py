@@ -936,9 +936,13 @@ class BatchAddSourceWorker(QThread):
             browser_profile.mkdir(parents=True, exist_ok=True)
 
             with sync_playwright() as p:
+                # channel="chromium": headless in the full Chromium the build
+                # ships. Without it Playwright wants its separate headless shell
+                # (259 MB), which no build carries, and the launch failed.
                 context = p.chromium.launch_persistent_context(
                     user_data_dir=str(browser_profile),
                     headless=True,
+                    channel="chromium",
                     args=[
                         "--disable-blink-features=AutomationControlled",
                         "--password-store=basic",
