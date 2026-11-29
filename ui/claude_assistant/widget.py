@@ -8,8 +8,10 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
+from collections import Counter
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
 from typing import NamedTuple
 
 import paths
@@ -34,7 +36,8 @@ from ui.claude_assistant.neural_orb_widget import (
 )
 from ui.claude_assistant.orb_controls import OrbControls
 from ui.claude_assistant.sources_panel import CitedSource, CitedSourcesPanel
-from ui.claude_assistant import chat_render, copilot, trend_import, web_research
+from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
+from ui.claude_assistant import chat_render, copilot, history, trend_import, web_research
 
 def _load_saved_paths() -> dict:
     """Đọc các đường dẫn đã lưu, bỏ đường dẫn không còn tồn tại."""
@@ -158,6 +161,49 @@ def _strip_mode_prefix(msg: str) -> str:
         if msg.startswith(prefix):
             return msg[len(prefix):].strip()
     return msg
+
+
+# (prefix, icon) of the buttons that put an instruction in front of a question,
+# so the history list can show the icon in its place.
+_PREFIX_ICONS = tuple((prefix, icon) for icon, _l, prefix, _s, _m in _ACTIONS if prefix)
+
+# A panel mode ends its answer with a ```json``` block that the panel (or the
+# .docx it renders) shows in full; the chat leaves that block out once it parses.
+# Trend Data is a diagnosis with data attached, and its block is a diagnosis.
+_PANEL_JSON = {
+    "diagnose":    copilot.extract_diagnosis_json,
+    "trend":       copilot.extract_diagnosis_json,
+    "report":      copilot.extract_report_json,
+    "quickcard":   copilot.extract_quickcard_json,
+    "workpackage": copilot.extract_workpackage_json,
+}
+
+# Saved turns that "Ask again" can repeat from the question alone. A report is
+# built from a diagnosis and Trend Data from a pasted export, neither of which
+# the question carries.
+_REASKABLE = {"chat", "diagnose", "quickcard", "workpackage", "web"}
+
+# Cited documents recorded with a saved answer. An answer citing more is a list,
+# not a set of sources, and the first ones are the ones it leaned on.
+_CITED_KEEP = 100
+
+
+def _esc_html(text: str) -> str:
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _tool_line(name: str, args: dict) -> str:
+    """One tool call as a line of text: the command, the URL or the query."""
+    if name == "Bash":
+        what = args.get("command", "")
+    elif name == "WebFetch":
+        what = args.get("url", "")
+    elif name == "WebSearch":
+        what = args.get("query", "")
+    else:
+        what = json.dumps(args, ensure_ascii=False)
+    what = " ".join(str(what).split())
+    return f"{name}: {what[:700]}{'…' if len(what) > 700 else ''}"
 
 # Given the full width of the column and its own accent colour rather than a
 # slot in the grid: it is the mode the tab opens in and the one every other mode
@@ -721,6 +767,12 @@ class ClaudeAssistantWidget(QWidget):
         self._web_retried: bool = False   # asked once for a missing SOURCES block
         self._web_question: str = ""      # the question a retry has to repeat
 
+        # The turn being answered, kept for the history from the question being
+        # sent to the answer being complete -- across a retry, which is still
+        # the same question. None between turns.
+        self._turn: dict | None = None
+        self._history_popup: HistoryPopup | None = None
+
         # Idle timer — sau khi hoàn thành/lỗi, orb tự về REST sau vài giây
         self._idle_timer = QTimer(self)
         self._idle_timer.setSingleShot(True)
@@ -888,9 +940,25 @@ class ClaudeAssistantWidget(QWidget):
         """)
         self._btn_send.clicked.connect(self._on_send)
 
+        self._btn_history = QPushButton("🕘")
+        self._btn_history.setFixedSize(36, 36)
+        self._btn_history.setToolTip(
+            "History — every question asked here, with its answer")
+        self._btn_history.setStyleSheet("""
+            QPushButton {
+                background: #f1f5f9; border: 1px solid #e2e8f0;
+                border-radius: 8px; color: #64748b; font-size: 14px;
+            }
+            QPushButton:hover {
+                background: #e0e7ff; color: #4338ca; border-color: #a5b4fc;
+            }
+            QPushButton:disabled { background: #f8fafc; color: #cbd5e1; }
+        """)
+        self._btn_history.clicked.connect(lambda: self._open_history())
+
         self._btn_clear = QPushButton("🗑")
         self._btn_clear.setFixedSize(36, 36)
-        self._btn_clear.setToolTip("Clear chat")
+        self._btn_clear.setToolTip("Clear chat — answers stay in 🕘 History")
         self._btn_clear.setStyleSheet("""
             QPushButton {
                 background: #f1f5f9; border: 1px solid #e2e8f0;
@@ -904,6 +972,7 @@ class ClaudeAssistantWidget(QWidget):
 
         input_row.addWidget(self._inp_msg, 1)
         input_row.addWidget(self._btn_send)
+        input_row.addWidget(self._btn_history)
         input_row.addWidget(self._btn_clear)
         r_lay.addLayout(input_row)
 
@@ -1448,9 +1517,10 @@ class ClaudeAssistantWidget(QWidget):
         self._orb_controls.set_hits(len(self._orb_view.highlight_hits()))
 
     # ── Answer sources (provenance) ─────────────────────────────────────
-    def _show_answer_sources(self) -> None:
+    def _show_answer_sources(self, text: str | None = None) -> None:
         """Mark on the orb the documents the finished answer cited, so the
-        numbers in it can be traced back to a file and checked.
+        numbers in it can be traced back to a file and checked. ``text`` is the
+        answer when it is not the one just streamed -- a saved one reopened.
 
         The search highlight is dropped at the same time: it answers a different
         question (where the topic lives) and leaving both on would blur which
@@ -1460,7 +1530,7 @@ class ClaudeAssistantWidget(QWidget):
         blank orb after a question that did find its topic."""
         if self._orb_view is None:
             return
-        codes = _extract_doc_codes(self._resp_buffer)
+        codes = _extract_doc_codes(self._resp_buffer if text is None else text)
         cited = _resolve_cited_sources(self._doc_lookup, codes) if codes else []
 
         # Bump the sequence so a search query still in flight cannot land after
@@ -1504,6 +1574,12 @@ class ClaudeAssistantWidget(QWidget):
         """
         text = url.toString()
         if chat_render.is_web_link(text):
+            QDesktopServices.openUrl(QUrl(text))
+            return
+        if text.startswith("hist:"):         # the links under a saved answer
+            self._on_history_link(text)
+            return
+        if text.startswith("file:"):         # the .docx a saved report made
             QDesktopServices.openUrl(QUrl(text))
             return
         if not text.startswith(chat_render.DOC_LINK_SCHEME):
@@ -1569,6 +1645,9 @@ class ClaudeAssistantWidget(QWidget):
     def _set_busy(self, busy: bool):
         self._inp_msg.setEnabled(not busy)
         self._btn_send.setEnabled(not busy)
+        # Opening a saved answer replaces the chat, which would pull the
+        # document out from under an answer still streaming into it.
+        self._btn_history.setEnabled(not busy)
         self._btn_send.setText("⏳" if busy else "📤  Send")
 
     # ── Slots ─────────────────────────────────────────────────────────
@@ -1667,6 +1746,7 @@ class ClaudeAssistantWidget(QWidget):
 
         self._inp_msg.clear()
         self._echo_user(msg)
+        self._begin_turn(msg, self._mode)
         # The previous answer's sources belong to the previous answer, and so
         # does anything the control band was still pointing at: the question
         # about to be sent is what the orb answers from here.
@@ -1766,6 +1846,7 @@ class ClaudeAssistantWidget(QWidget):
 
         n_lines = len([ln for ln in data_text.splitlines() if ln.strip()])
         self._echo_user(f"📈 {symptom}  (+ {n_lines} lines of trend/log data)")
+        self._begin_turn(symptom, "trend", trend_lines=n_lines)
 
         self._diag_retried = False
         self._cur_symptom = symptom
@@ -1792,6 +1873,9 @@ class ClaudeAssistantWidget(QWidget):
         """
         self._mode = "report"
         self._echo_user("📝 Generate KV-OP report from diagnosis")
+        symptom = str((diagnosis or {}).get("symptom") or "").strip()
+        self._begin_turn(f"KV-OP report — {symptom}" if symptom else "KV-OP report",
+                         "report")
         self._set_jarvis(3)
 
         prompt = copilot.build_report_content_prompt(diagnosis)
@@ -1878,6 +1962,11 @@ class ClaudeAssistantWidget(QWidget):
         page can be checked against the pages actually fetched.
         """
         self._tool_calls.append((tool_name, args if isinstance(args, dict) else {}))
+        # The turn keeps its own copy: a web retry empties _tool_calls for the
+        # audit, but the history should show every call the question cost.
+        if self._turn is not None:
+            self._turn["tools"].append(
+                (tool_name, args if isinstance(args, dict) else {}))
 
     def _finalize_answer(self):
         """Swap the streamed plain text for the rendered document.
@@ -1886,6 +1975,11 @@ class ClaudeAssistantWidget(QWidget):
         only complete now, and re-rendering per chunk would reflow the pane on
         every keystroke of output.
         """
+        # Each attempt at the turn ends here exactly once (done or error), so
+        # this is where its text joins the turn -- including an attempt a retry
+        # is about to follow, which stays on screen above the retried one.
+        if self._turn is not None and self._resp_buffer.strip():
+            self._turn["parts"].append(self._resp_buffer)
         if self._ans_start < 0:
             return
         # A panel mode ends its answer with a ```json``` block that the panel
@@ -1899,12 +1993,7 @@ class ClaudeAssistantWidget(QWidget):
         # itself is never touched -- _on_done parses it after this runs, and
         # the reformat retry is built from it.
         text = self._resp_buffer
-        grab = {
-            "diagnose":    copilot.extract_diagnosis_json,
-            "report":      copilot.extract_report_json,
-            "quickcard":   copilot.extract_quickcard_json,
-            "workpackage": copilot.extract_workpackage_json,
-        }.get(self._mode)
+        grab = _PANEL_JSON.get(self._mode)
         stripped = grab is not None and grab(text) is not None
         if stripped:
             text = copilot.strip_json_fences(text)
@@ -1968,19 +2057,23 @@ class ClaudeAssistantWidget(QWidget):
                 # which a scraped code has; replace the shallow cards with it.
                 self._sources_panel.set_sources(_diagnosis_sources(data))
             self._diag_panel.set_diagnosis(data or {})
+            self._end_turn(extra={"diagnosis": data} if data else None)
         elif self._mode == "report":
             self._mode = "chat"
-            self._render_report_from_buffer()
+            self._end_turn(output_path=self._render_report_from_buffer())
         elif self._mode == "quickcard":
             self._mode = "chat"
-            self._render_quickcard_from_buffer()
+            self._end_turn(output_path=self._render_quickcard_from_buffer())
         elif self._mode == "workpackage":
             self._mode = "chat"
-            self._render_workpackage_from_buffer()
+            self._end_turn(output_path=self._render_workpackage_from_buffer())
         elif self._mode == "web":
             # Stays in web mode: unlike a report or a card, a web question is
-            # something people ask several of in a row.
+            # something people ask several of in a row. Ends the turn itself,
+            # unless it is asking again for sources.
             self._finish_web_answer()
+        else:
+            self._end_turn()
 
     # ── Web research ──────────────────────────────────────────────────
     def _finish_web_answer(self) -> None:
@@ -2012,11 +2105,14 @@ class ClaudeAssistantWidget(QWidget):
 
         # Cards carry the audit per source, where the single line above can only
         # carry the count. A page nobody opened says so on its own card.
-        self._sources_panel.set_sources([
+        cards = [
             CitedSource(code=self._source_label(s), url=s.url,
                         verified=s.opened, quote=s.note)
             for s in audited
-        ])
+        ]
+        self._sources_panel.set_sources(cards)
+        self._end_turn(extra={"verdict": line, "level": level,
+                              "sources": [c._asdict() for c in cards]})
 
     @staticmethod
     def _source_label(src) -> str:
@@ -2050,15 +2146,15 @@ class ClaudeAssistantWidget(QWidget):
             web_research.build_web_system_prompt(date.today().isoformat()))
         self._run_agent(prompt, options)
 
-    def _render_workpackage_from_buffer(self):
-        """Parse JSON work package → app render .docx → mở file."""
+    def _render_workpackage_from_buffer(self) -> str:
+        """Parse JSON work package → app render .docx → mở file. Returns the path, or ""."""
         wp = copilot.extract_workpackage_json(self._resp_buffer)
         if not wp:
             self._append(
                 '<p style="color:#dc2626;margin:6px 0">'
                 '⚠️ Could not read work package content (JSON). Please try again.</p>'
             )
-            return
+            return ""
         try:
             path = copilot.render_workpackage(wp)
         except Exception as e:
@@ -2066,7 +2162,7 @@ class ClaudeAssistantWidget(QWidget):
             self._append(
                 f'<p style="color:#dc2626;margin:6px 0"><b>Work package generation error:</b> {safe}</p>'
             )
-            return
+            return ""
         safe_path = path.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         self._append(
             f'<p style="color:#166534;margin:6px 0">'
@@ -2076,16 +2172,17 @@ class ClaudeAssistantWidget(QWidget):
             os.startfile(path)  # type: ignore[attr-defined]
         except Exception:
             pass
+        return path
 
-    def _render_quickcard_from_buffer(self):
-        """Parse JSON thẻ tra cứu → app render .docx → mở file."""
+    def _render_quickcard_from_buffer(self) -> str:
+        """Parse JSON thẻ tra cứu → app render .docx → mở file. Returns the path, or ""."""
         card = copilot.extract_quickcard_json(self._resp_buffer)
         if not card:
             self._append(
                 '<p style="color:#dc2626;margin:6px 0">'
                 '⚠️ Could not read card content (JSON). Please try again.</p>'
             )
-            return
+            return ""
         try:
             path = copilot.render_quickcard(card)
         except Exception as e:
@@ -2093,7 +2190,7 @@ class ClaudeAssistantWidget(QWidget):
             self._append(
                 f'<p style="color:#dc2626;margin:6px 0"><b>Card generation error:</b> {safe}</p>'
             )
-            return
+            return ""
         safe_path = path.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         self._append(
             f'<p style="color:#166534;margin:6px 0">'
@@ -2103,16 +2200,17 @@ class ClaudeAssistantWidget(QWidget):
             os.startfile(path)  # type: ignore[attr-defined]
         except Exception:
             pass
+        return path
 
-    def _render_report_from_buffer(self):
-        """Cách C: parse JSON nội dung báo cáo → app render .docx → mở file."""
+    def _render_report_from_buffer(self) -> str:
+        """Cách C: parse JSON nội dung báo cáo → app render .docx → mở file. Returns the path, or ""."""
         rep = copilot.extract_report_json(self._resp_buffer)
         if not rep:
             self._append(
                 '<p style="color:#dc2626;margin:6px 0">'
                 '⚠️ Could not read report content (JSON). Please try again.</p>'
             )
-            return
+            return ""
         try:
             path = copilot.render_report(rep)
         except Exception as e:
@@ -2120,7 +2218,7 @@ class ClaudeAssistantWidget(QWidget):
             self._append(
                 f'<p style="color:#dc2626;margin:6px 0"><b>Report generation error:</b> {safe}</p>'
             )
-            return
+            return ""
         safe_path = path.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         self._append(
             f'<p style="color:#166534;margin:6px 0">'
@@ -2130,6 +2228,7 @@ class ClaudeAssistantWidget(QWidget):
             os.startfile(path)  # type: ignore[attr-defined]
         except Exception:
             pass
+        return path
 
     def _retry_diagnosis_json(self):
         """#3 — yêu cầu Claude định dạng lại khối JSON từ câu trả lời trước."""
@@ -2162,3 +2261,260 @@ class ClaudeAssistantWidget(QWidget):
         self._orb.set_active(False)
         self._set_jarvis(4)          # OVERLOAD — lỗi
         self._schedule_idle(8000)    # lỗi giữ lâu hơn rồi mới về REST
+        # Kept only when part of an answer arrived before the error; a turn
+        # that failed before saying anything holds nothing worth reopening.
+        self._end_turn(status="error", error=msg)
+
+    # ── History ───────────────────────────────────────────────────────
+    def _begin_turn(self, question: str, mode: str, **extra) -> None:
+        """Open the record of one question; _end_turn files it."""
+        web = mode == "web"
+        self._turn = {
+            "asked_at": time.time(),
+            "mode": mode,
+            "question": question,
+            # A web answer never reads the document DB, so it is not tied to one.
+            "db_path": "" if web else self._db_path,
+            "dcs_folder": "" if web else self._dcs_folder,
+            "parts": [],
+            "tools": [],
+            "extra": extra,
+        }
+
+    def _end_turn(self, status: str = "ok", error: str = "",
+                  output_path: str = "", extra: dict | None = None) -> None:
+        """File the turn just answered in the history.
+
+        The cited documents are resolved here, with the revision each is at
+        now, so that reopening the answer later can tell whether any of them
+        has been superseded since.
+        """
+        turn, self._turn = self._turn, None
+        if turn is None:
+            return
+        answer = "\n\n".join(turn["parts"]).strip()
+        if not answer:
+            return
+
+        db = turn["db_path"]
+        cited: list[dict] = []
+        mtime = None
+        if db:
+            try:
+                mtime = os.path.getmtime(db)
+            except OSError:
+                pass
+            codes = _extract_doc_codes(answer)
+            pairs = (_resolve_cited_sources(self._doc_lookup, codes)
+                     if codes and db == self._db_path else [])[:_CITED_KEEP]
+            revs = history.cited_revisions(db, [p for _, p in pairs])
+            for code, path in pairs:
+                doc_id, rev = revs.get(path, ("", ""))
+                cited.append({"code": code, "path": path,
+                              "doc_id": doc_id, "revision": rev})
+
+        rec = {
+            "asked_at": turn["asked_at"],
+            "mode": turn["mode"],
+            "question": turn["question"],
+            "answer": answer,
+            "status": status,
+            "error": (error or "")[:4000],
+            "seconds": round(time.time() - turn["asked_at"], 1),
+            "db_path": db,
+            "db_mtime": mtime,
+            "dcs_folder": turn["dcs_folder"],
+            "cited": cited,
+            "tools": turn["tools"],
+            "output_path": output_path or "",
+            "extra": {**turn["extra"], **(extra or {})},
+        }
+        try:
+            history.save(rec)
+        except Exception as exc:
+            self._append(
+                '<p style="color:#b45309;font-size:11px;margin:2px 0 8px 0">'
+                f'⚠ This answer was not saved to History: {_esc_html(exc)}</p>'
+            )
+
+    def _open_history(self) -> None:
+        if self._history_popup is None:
+            self._history_popup = HistoryPopup(_PREFIX_ICONS, self)
+            self._history_popup.opened.connect(self._show_saved_turn)
+        self._history_popup.show_above(self._btn_history, self._chat.width())
+
+    def _busy(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
+
+    def _show_saved_turn(self, turn_id: int) -> None:
+        """Put a saved question and its answer back in the chat, at no cost.
+
+        The answer is shown as it was given. What may have changed since is said
+        under it: a cited document that has a newer revision now, or a DB that
+        is no longer where it was.
+        """
+        if self._busy():
+            return
+        try:
+            rec = history.load(turn_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "History", f"Could not open this answer:\n{exc}")
+            return
+        if rec is None:
+            return
+
+        mode = rec.get("mode") or "chat"
+        answer = rec.get("answer") or ""
+        extra = rec.get("extra") or {}
+        db = rec.get("db_path") or ""
+
+        self._clear_chat()
+        self._clear_answer_sources()
+        self._orb_controls.reset()
+
+        when = datetime.fromtimestamp(rec["asked_at"]).strftime("%d-%m-%Y %H:%M")
+        where = (os.path.basename(db) if db
+                 else "the web" if mode == "web" else "no DB")
+        self._append(
+            '<p style="color:#94a3b8;font-size:11px;margin:0 0 6px 0">'
+            f'🕘 Saved answer · {_esc_html(when)} · {_esc_html(where)}</p>'
+        )
+        self._append(chat_render.user_turn_html(rec.get("question") or "")
+                     + chat_render.spacer_html(8))
+
+        # Code links and orb markers resolve against the DB loaded now, the
+        # same as for a fresh answer.
+        if mode == "web":
+            self._cited_codes = frozenset()
+        else:
+            self._show_answer_sources(answer)
+
+        grab = _PANEL_JSON.get(mode)
+        text = answer
+        if grab is not None and grab(answer) is not None:
+            text = copilot.strip_json_fences(answer)
+        body = chat_render.markdown_to_html(text, self._cited_codes)
+        counts = dict(Counter(name for name, _args in (rec.get("tools") or [])))
+        self._append(chat_render.tool_chip_html(counts) + body
+                     + chat_render.spacer_html(8))
+
+        notes: list[str] = []
+        if rec.get("status") != "ok":
+            notes.append(
+                '<p style="color:#b45309;font-size:11px;margin:2px 0">'
+                f'⚠ This answer ended with an error: {_esc_html(rec.get("error") or "")}</p>')
+
+        out = rec.get("output_path") or ""
+        if out:
+            if os.path.exists(out):
+                href = QUrl.fromLocalFile(out).toString()
+                notes.append(
+                    '<p style="color:#166534;font-size:12px;margin:2px 0">'
+                    f'📄 <a href="{_esc_html(href)}" style="color:#2563eb">'
+                    f'{_esc_html(out)}</a></p>')
+            else:
+                notes.append(
+                    '<p style="color:#94a3b8;font-size:11px;margin:2px 0">'
+                    f'📄 The file it made is no longer at {_esc_html(out)}</p>')
+
+        if mode == "web" and extra.get("verdict"):
+            colour = {"ok": "#166534", "warn": "#b45309"}.get(extra.get("level"), "#dc2626")
+            notes.append(f'<p style="color:{colour};font-size:11px;margin:2px 0">'
+                         f'{_esc_html(extra["verdict"])}</p>')
+            cards = []
+            for s in extra.get("sources") or []:
+                try:
+                    cards.append(CitedSource(**s))
+                except TypeError:
+                    pass
+            self._sources_panel.set_sources(cards)
+
+        diag = extra.get("diagnosis")
+        if isinstance(diag, dict) and diag.get("causes"):
+            self._show_diag_panel(True)
+            self._diag_panel.set_diagnosis(diag)
+            self._sources_panel.set_sources(_diagnosis_sources(diag))
+        elif self._mode != "diagnose":
+            # A cause tree left open from another saved diagnosis is not this
+            # answer's; in Diagnose mode the panel is the mode's own and stays.
+            self._show_diag_panel(False)
+
+        if db:
+            if self._db_path and os.path.normcase(db) != os.path.normcase(self._db_path):
+                notes.append(
+                    '<p style="color:#94a3b8;font-size:11px;margin:2px 0">'
+                    f'Answered from {_esc_html(os.path.basename(db))}, not the DB '
+                    'loaded now.</p>')
+            fresh = history.freshness(db, rec.get("cited") or [])
+            if fresh.error == "missing":
+                notes.append(
+                    '<p style="color:#94a3b8;font-size:11px;margin:2px 0">'
+                    f'The DB this answer came from is no longer at {_esc_html(db)}, '
+                    'so its documents could not be re-checked.</p>')
+            elif fresh.error:
+                notes.append(
+                    '<p style="color:#94a3b8;font-size:11px;margin:2px 0">'
+                    f'Could not re-check the cited documents: {_esc_html(fresh.error)}</p>')
+            elif fresh.newer:
+                items = ", ".join(
+                    f"{code} Rev {then or '?'} → {now}" for code, then, now in fresh.newer[:8])
+                more = f" and {len(fresh.newer) - 8} more" if len(fresh.newer) > 8 else ""
+                n = len(fresh.newer)
+                notes.append(
+                    '<p style="color:#b45309;font-size:12px;margin:4px 0">'
+                    f'⚠ {n} cited document{"s have" if n > 1 else " has"} a newer '
+                    f'revision than when this was answered: {_esc_html(items)}{more}. '
+                    'The answer may be out of date.</p>')
+            elif fresh.checked:
+                n = fresh.checked
+                notes.append(
+                    '<p style="color:#166534;font-size:11px;margin:2px 0">'
+                    f'✓ The {n} cited document{"s are" if n > 1 else " is"} still at '
+                    'the latest revision.</p>')
+
+        links = []
+        if mode in _REASKABLE:
+            links.append(f'<a href="hist:ask:{turn_id}" style="color:#2563eb">'
+                         '↻ Ask again</a>')
+        n_tools = len(rec.get("tools") or [])
+        if n_tools:
+            links.append(f'<a href="hist:tools:{turn_id}" style="color:#2563eb">'
+                         f'🔎 Show the {n_tools} tool call{"s" if n_tools > 1 else ""}</a>')
+        if links:
+            notes.append('<p style="font-size:12px;margin:6px 0">'
+                         + " &nbsp;·&nbsp; ".join(links) + '</p>')
+
+        if notes:
+            self._append("".join(notes) + chat_render.spacer_html(10))
+        self._chat.moveCursor(QTextCursor.Start)
+
+    def _on_history_link(self, href: str) -> None:
+        """hist:ask:<id> asks the saved question again; hist:tools:<id> lists
+        the calls the saved answer made."""
+        try:
+            _scheme, action, tid = href.split(":", 2)
+            rec = history.load(int(tid))
+        except Exception:
+            return
+        if rec is None:
+            return
+        if action == "ask":
+            if self._busy():
+                return
+            mode = rec.get("mode") or "chat"
+            self._mode = mode
+            self._show_diag_panel(mode == "diagnose")
+            self._inp_msg.setText(rec.get("question") or "")
+            self._on_send()
+        elif action == "tools":
+            lines = [_tool_line(name, args if isinstance(args, dict) else {})
+                     for name, args in (rec.get("tools") or [])]
+            rows = "".join(
+                f'<p style="font-family:Consolas,monospace;font-size:11px;'
+                f'color:#334155;margin:1px 0">{i}. {_esc_html(line)}</p>'
+                for i, line in enumerate(lines, 1))
+            self._chat.moveCursor(QTextCursor.End)
+            self._append(
+                '<p style="color:#475569;font-size:11px;margin:6px 0 2px 0">'
+                f'<b>Tool calls ({len(lines)})</b></p>' + rows
+                + chat_render.spacer_html(10))

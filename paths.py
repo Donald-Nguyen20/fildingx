@@ -97,6 +97,8 @@ UI_STATE_FILE  = os.path.join(DATA_DIR, "ui_state.json")
 SYNC_CONFIG_FILE      = os.path.join(DATA_DIR, "sync_config.json")
 GSHEET_CONFIG_FILE    = os.path.join(DATA_DIR, "gsheet_config.json")
 DB_LIST_FILE   = os.path.join(DATA_DIR, "db_list.json")
+# Every Data Brain question and its answer (ui/claude_assistant/history.py).
+DATABRAIN_HISTORY = os.path.join(DATA_DIR, "databrain_history.db")
 
 
 # ── Carry a user's existing config into DATA_DIR on first launch ──
@@ -111,7 +113,7 @@ _USER_DATA_NAMES = (
     "synonyms.json", "file_stats.json", "summaries.json", "nlm_source_map.json",
     "claude_db.json", "db_list.json", "llm_config.json", "ui_state.json",
     "sync_config.json", "gsheet_config.json", "diagnosis_history.json",
-    "Notes.xlsm", "images", "mindmaps", "reports", "claude_data",
+    "databrain_history.db", "Notes.xlsm", "images", "mindmaps", "reports", "claude_data",
 )
 
 
