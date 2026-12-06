@@ -91,6 +91,26 @@ def _upsert_source_map(source_title: str, file_path: str, notebook_id: str = "")
     _save_source_map(src_map)
 
 
+def _forget_notebooks(gone: set):
+    """Drop deleted notebooks from the upload records in nlm_source_map.json.
+
+    The folder upload skips a file whose name is recorded against a notebook,
+    so a record still naming a deleted notebook made a later upload of the
+    same files skip them all, and numbered its notebooks from the wrong Part."""
+    if not gone:
+        return
+    src_map = _load_source_map()
+    changed = False
+    for entry in src_map.values():
+        nbs = entry.get("notebooks") or []
+        keep = [n for n in nbs if n not in gone]
+        if len(keep) != len(nbs):
+            entry["notebooks"] = keep
+            changed = True
+    if changed:
+        _save_source_map(src_map)
+
+
 def _lookup_source_path(source_title: str) -> str | None:
     """Tìm đường dẫn local từ tên source. Trả None nếu không có."""
     src_map = _load_source_map()
@@ -148,6 +168,50 @@ from PySide6.QtGui import QFont
 def _run_async(coro):
     """Chạy coroutine trong thread hiện tại."""
     return asyncio.run(coro)
+
+
+# chat.ask gives up when NotebookLM sends no byte for this long. The library's
+# own window is 180 s; a question on a large notebook stalled past it, and the
+# same question asked again answered in 70 s. A stalled stream rarely recovers,
+# so the window is wider but finite and a stalled question is asked once more:
+# about ten minutes at most in all, since the tab has no Stop for a question.
+_CHAT_READ_WINDOW = 300
+_CHAT_TRIES = 2
+# Check all asks this many notebooks at a time rather than every ticked one at
+# once, which piles them all onto NotebookLM together.
+_CHAT_PARALLEL = 4
+
+
+def _nlm_chat_client():
+    """NotebookLMClient.from_storage() with the wider chat window."""
+    from notebooklm import NotebookLMClient
+    return NotebookLMClient.from_storage(chat_timeout=_CHAT_READ_WINDOW)
+
+
+def _is_chat_stall(exc: Exception) -> bool:
+    """True when chat.ask gave up on an answer stream that sent nothing."""
+    import httpx
+    return isinstance(getattr(exc, "original_error", None), httpx.ReadTimeout)
+
+
+async def _nlm_ask(client, notebook_id: str, question: str, **kwargs):
+    """client.chat.ask, asked once more if the answer stream stalls.
+
+    The library never retries a chat read timeout itself, because the question
+    may already have reached the notebook; asking again only adds a turn to the
+    notebook's conversation."""
+    for attempt in range(_CHAT_TRIES):
+        try:
+            return await client.chat.ask(notebook_id, question, **kwargs)
+        except Exception as e:
+            if not _is_chat_stall(e):
+                raise
+            if attempt + 1 >= _CHAT_TRIES:
+                # The library's own text advises CLI flags this app has none of.
+                raise RuntimeError(
+                    f"NotebookLM sent nothing for {_CHAT_READ_WINDOW} s, {_CHAT_TRIES} times "
+                    "running: its server is stalling on this notebook. Ask again in a "
+                    "minute, or open the notebook on notebooklm.google.com.") from e
 
 
 def _patch_notebooklm_infographic():
@@ -389,6 +453,7 @@ class DeleteNotebookWorker(QThread):
                 async with await NotebookLMClient.from_storage() as client:
                     await client.notebooks.delete(self.notebook_id)
             _run_async(_delete())
+            _forget_notebooks({self.notebook_id})
             self.done.emit()
         except Exception as e:
             self.error.emit(str(e))
@@ -1003,6 +1068,20 @@ class BatchAddSourceWorker(QThread):
         from notebooklm import NotebookLMClient
         from pathlib import Path as _Path
 
+        # A record counts only while its notebook still exists: one deleted on
+        # the website leaves the record behind just as the app used to.
+        async def _live_ids():
+            async with await NotebookLMClient.from_storage() as client:
+                return {getattr(nb, "id", None) or getattr(nb, "notebook_id", "")
+                        for nb in await client.notebooks.list()}
+        try:
+            live = _run_async(_live_ids())
+        except Exception:
+            live = None             # cannot tell: trust the records, as before
+        if live:
+            recorded = {n for e in _load_source_map().values() for n in e.get("notebooks") or []}
+            _forget_notebooks(recorded - live)
+
         # Lọc file đã upload — đồng thời đếm notebook hiện có để đánh số đúng
         src_map          = _load_source_map()
         new_files        = []
@@ -1267,9 +1346,8 @@ class NLMAutoSummarizeWorker(QThread):
 
     def run(self):
         try:
-            from notebooklm import NotebookLMClient
             async def _work():
-                async with await NotebookLMClient.from_storage() as client:
+                async with await _nlm_chat_client() as client:
                     notebooks = await client.notebooks.list()
                     if notebooks:
                         nb = notebooks[0]
@@ -1279,9 +1357,9 @@ class NLMAutoSummarizeWorker(QThread):
                         nb_id = getattr(nb, "id", None) or getattr(nb, "notebook_id", "")
                     source = await client.sources.add_file(nb_id, Path(self.file_path), wait=True)
                     sid = getattr(source, "source_id", None) or getattr(source, "id", None)
-                    result_orig = await client.chat.ask(nb_id, _SUMMARIZE_PROMPT, source_ids=[sid])
+                    result_orig = await _nlm_ask(client, nb_id, _SUMMARIZE_PROMPT, source_ids=[sid])
                     summary_orig = (getattr(result_orig, "answer", None) or str(result_orig)).strip()
-                    result_vi = await client.chat.ask(nb_id, _TRANSLATE_VI_PROMPT, source_ids=[sid])
+                    result_vi = await _nlm_ask(client, nb_id, _TRANSLATE_VI_PROMPT, source_ids=[sid])
                     summary_vi = (getattr(result_vi, "answer", None) or str(result_vi)).strip()
                     await client.sources.delete(nb_id, sid)
                     separator = "\n\n" + "─" * 48 + "\n🇻🇳  BẢN TIẾNG VIỆT\n" + "─" * 48 + "\n\n"
@@ -1667,10 +1745,9 @@ class MindMapWorker(QThread):
 
     def run(self):
         try:
-            from notebooklm import NotebookLMClient
             import os
             async def _work():
-                async with await NotebookLMClient.from_storage() as client:
+                async with await _nlm_chat_client() as client:
                     # Use a dedicated temp notebook so only this file is in scope
                     title = os.path.basename(self.file_path)
                     nb = await client.notebooks.create(title=f"[MindMap] {title}")
@@ -1678,7 +1755,7 @@ class MindMapWorker(QThread):
                     try:
                         source = await client.sources.add_file(nb_id, Path(self.file_path), wait=True)
                         sid = getattr(source, "source_id", None) or getattr(source, "id", None)
-                        result = await client.chat.ask(nb_id, _build_mindmap_prompt(self.lang), source_ids=[sid] if sid else None)
+                        result = await _nlm_ask(client, nb_id, _build_mindmap_prompt(self.lang), source_ids=[sid] if sid else None)
                         raw_text = (getattr(result, "answer", None) or str(result)).strip()
                         # Parse JSON — strip any accidental markdown fences
                         import json, re
@@ -1711,17 +1788,16 @@ class MindMapWorkerOnline(QThread):
 
     def run(self):
         try:
-            from notebooklm import NotebookLMClient
             async def _work():
-                async with await NotebookLMClient.from_storage() as client:
+                async with await _nlm_chat_client() as client:
                     # source_id có thể là "" (tất cả), 1 ID, hoặc nhiều ID phân tách bằng ","
                     if self.source_id:
                         parts = [s.strip() for s in self.source_id.split(",") if s.strip()]
                         sid = parts if parts else None
                     else:
                         sid = None
-                    result = await client.chat.ask(self.notebook_id, _build_mindmap_prompt(self.lang),
-                                                   source_ids=sid)
+                    result = await _nlm_ask(client, self.notebook_id, _build_mindmap_prompt(self.lang),
+                                            source_ids=sid)
                     raw_text = (getattr(result, "answer", None) or str(result)).strip()
                     import json, re
                     m = re.search(r'\{.*\}', raw_text, re.DOTALL)
@@ -1745,14 +1821,14 @@ class NLMSummarizeWorker(QThread):
 
     def run(self):
         try:
-            from notebooklm import NotebookLMClient
             async def _work():
-                async with await NotebookLMClient.from_storage() as client:
+                async with await _nlm_chat_client() as client:
                     source = await client.sources.add_file(
                         self.notebook_id, Path(self.file_path), wait=True
                     )
                     sid = getattr(source, "source_id", None) or getattr(source, "id", None)
-                    result = await client.chat.ask(
+                    result = await _nlm_ask(
+                        client,
                         self.notebook_id,
                         _SUMMARIZE_PROMPT,
                         source_ids=[sid],
@@ -1777,10 +1853,9 @@ class ChatWorker(QThread):
 
     def run(self):
         try:
-            from notebooklm import NotebookLMClient
             async def _chat():
-                async with await NotebookLMClient.from_storage() as client:
-                    result = await client.chat.ask(self.notebook_id, self.question)
+                async with await _nlm_chat_client() as client:
+                    result = await _nlm_ask(client, self.notebook_id, self.question)
                     # Build source_id → title map
                     src_map = {}
                     try:
@@ -1810,7 +1885,7 @@ class ChatWorker(QThread):
 
 
 class MultiChatWorker(QThread):
-    """Query nhiều notebook song song, hiển thị từng cái có nội dung liên quan."""
+    """Ask the ticked notebooks, _CHAT_PARALLEL at a time; one answer each."""
     done  = Signal(list)   # [(nb_title, answer_text, citations_list), ...]
     error = Signal(str)
 
@@ -1822,12 +1897,11 @@ class MultiChatWorker(QThread):
     def run(self):
         try:
             import asyncio
-            from notebooklm import NotebookLMClient
 
             async def _ask_one(nb_id: str, nb_title: str):
                 try:
-                    async with await NotebookLMClient.from_storage() as client:
-                        result = await client.chat.ask(nb_id, self.question)
+                    async with await _nlm_chat_client() as client:
+                        result = await _nlm_ask(client, nb_id, self.question)
                         src_map = {}
                         try:
                             sources = await client.sources.list(nb_id)
@@ -1854,7 +1928,13 @@ class MultiChatWorker(QThread):
                     return nb_title, f"⚠ Lỗi: {e}", []
 
             async def _run_all():
-                tasks = [_ask_one(nb_id, nb_title) for nb_id, nb_title in self.notebooks]
+                gate = asyncio.Semaphore(_CHAT_PARALLEL)
+
+                async def _gated(nb_id: str, nb_title: str):
+                    async with gate:
+                        return await _ask_one(nb_id, nb_title)
+
+                tasks = [_gated(nb_id, nb_title) for nb_id, nb_title in self.notebooks]
                 return await asyncio.gather(*tasks)
 
             raw_results = list(_run_async(_run_all()))
@@ -2037,10 +2117,9 @@ class ImageChatWorker(QThread):
                 f"{self.question}"
             )
 
-            from notebooklm import NotebookLMClient
             async def _chat():
-                async with await NotebookLMClient.from_storage() as client:
-                    result = await client.chat.ask(self.notebook_id, enriched)
+                async with await _nlm_chat_client() as client:
+                    result = await _nlm_ask(client, self.notebook_id, enriched)
                     src_map = {}
                     try:
                         sources = await client.sources.list(self.notebook_id)
@@ -2110,11 +2189,10 @@ class SuggestQuestionsWorker(QThread):
     def run(self):
         try:
             import re
-            from notebooklm import NotebookLMClient
             prompt = f"Previous answer:\n{self.last_answer[:2000]}\n\n{_SUGGEST_PROMPT}"
             async def _ask():
-                async with await NotebookLMClient.from_storage() as client:
-                    result = await client.chat.ask(self.notebook_id, prompt)
+                async with await _nlm_chat_client() as client:
+                    result = await _nlm_ask(client, self.notebook_id, prompt)
                     return getattr(result, "answer", None) or getattr(result, "message", None) or str(result)
             raw = _run_async(_ask())
             questions = []
@@ -2598,6 +2676,11 @@ class ChatDisplay(QTextEdit):
                 self.question_clicked.emit(q)
             except Exception:
                 pass
+        elif anchor and anchor.startswith(("obsidian://", "file:")):
+            # A note saved to Obsidian: opens in Obsidian, or as a file without it.
+            from PySide6.QtGui import QDesktopServices
+            from PySide6.QtCore import QUrl
+            QDesktopServices.openUrl(QUrl(anchor))
         else:
             super().mousePressEvent(e)
 
@@ -2616,6 +2699,9 @@ class NotebookLMWidget(QWidget):
         self._citation_refs: list = []
         self._current_language: str = "en"
         self._last_answer: str = ""
+        self._last_turn: dict | None = None    # the answer the Obsidian button saves
+        self._pending_turn: dict = {}          # question + notebooks being asked now
+        self._current_notebook_title: str = ""
 
         self._current_notebook_id = None
         self._checked_notebook_ids: dict[str, str] = {}  # {nb_id: title}
@@ -2822,9 +2908,18 @@ class NotebookLMWidget(QWidget):
         self.btn_save_note.setEnabled(False)
         self.btn_save_note.setToolTip("Save this chat response as a note")
         self.btn_save_note.clicked.connect(self._save_chat_as_note)
+        self.btn_obsidian = QPushButton("📝 Obsidian")
+        self.btn_obsidian.setFixedHeight(36)
+        self.btn_obsidian.setEnabled(False)
+        self.btn_obsidian.setToolTip("Save this answer as a note in your Obsidian vault\n"
+                                     "Right-click to choose the vault")
+        self.btn_obsidian.clicked.connect(lambda: self._save_to_obsidian())
+        self.btn_obsidian.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.btn_obsidian.customContextMenuRequested.connect(lambda _pos: self._obsidian_menu())
         input_row.addWidget(self.chat_input, 1)
         input_row.addWidget(self.btn_send)
         input_row.addWidget(self.btn_save_note)
+        input_row.addWidget(self.btn_obsidian)
         chat_lay.addLayout(input_row)
 
         right.addTab(chat_widget, "💬 Chat")
@@ -3249,6 +3344,8 @@ class NotebookLMWidget(QWidget):
         self._current_notebook_id = current.data(0, Qt.UserRole)
         title = current.text(0).split("  ", 1)[-1]
         self.lbl_nb_name.setText(f"📓 {title}")
+        self._current_notebook_title = title
+        self._clear_turn()
         self.btn_del_nb.setEnabled(True)
         self.btn_send.setEnabled(True)
         self.btn_save_note.setEnabled(True)
@@ -3662,6 +3759,8 @@ class NotebookLMWidget(QWidget):
                 self.lst_notebooks.setCurrentItem(item)
                 self._current_notebook_id = nb_id
                 self.lbl_nb_name.setText(f"📓 {nb_title}")
+                self._current_notebook_title = nb_title
+                self._clear_turn()
                 self.btn_send.setEnabled(True)
                 self.btn_save_note.setEnabled(True)
                 self._load_sources()
@@ -3681,6 +3780,8 @@ class NotebookLMWidget(QWidget):
         self.lst_notebooks.setCurrentItem(item)
         self._current_notebook_id = nb_id
         self.lbl_nb_name.setText(f"📓 {nb_title}")
+        self._current_notebook_title = nb_title
+        self._clear_turn()
         self.btn_del_nb.setEnabled(True)
         self.btn_send.setEnabled(True)
         self.btn_save_note.setEnabled(True)
@@ -3771,6 +3872,13 @@ class NotebookLMWidget(QWidget):
         self.chat_input.clear()
         self.btn_send.setEnabled(False)
         self.btn_save_note.setEnabled(False)
+        self._clear_turn()
+        multi = bool(self._checked_notebook_ids) and not img_bytes
+        self._pending_turn = {
+            "question": question,
+            "notebooks": (list(self._checked_notebook_ids.values()) if multi
+                          else [self._current_notebook_title]),
+        }
         self._start_thinking()
 
         if self._checked_notebook_ids and not img_bytes:
@@ -3796,6 +3904,7 @@ class NotebookLMWidget(QWidget):
         self._last_answer = text
         self._stop_thinking()
         self._citation_refs = citations
+        self._finish_turn(text, citations)
         html = self._md_to_html(text)
         self.chat_display.append(f"<b style='color:{_ink_green()}'>Mr Finder:</b><br>{html}")
         if citations:
@@ -3876,6 +3985,7 @@ class NotebookLMWidget(QWidget):
                     seen.add(key)
                     cites.append({"text": quote, "source": source, "notebook": nb_title})
         self._citation_refs = cites
+        self._finish_turn(text, cites, [t for t, _a, _c in (getattr(self, "_pending_multi", []) or [])])
 
         if cites:
             parts = []
@@ -3946,8 +4056,105 @@ class NotebookLMWidget(QWidget):
 
         self._last_answer   = "\n\n---\n\n".join(combined_text)
         self._citation_refs = []
+        self._finish_turn(
+            "\n\n".join(f"### 📓 {t}\n\n{a}" for t, a, _c in relevant),
+            [dict(c, notebook=t) for t, _a, cs in relevant for c in (cs or [])],
+            [t for t, _a, _c in relevant])
         self.btn_send.setEnabled(True)
         self.btn_save_note.setEnabled(True)
+
+    # ── Save to Obsidian ───────────────────────────────────────────
+    def _clear_turn(self):
+        self._last_turn = None
+        self.btn_obsidian.setEnabled(False)
+
+    def _finish_turn(self, answer: str, citations: list, notebooks: list | None = None):
+        """Keep the answer just shown, for the Obsidian button."""
+        turn = dict(self._pending_turn, answer=answer, citations=list(citations or []))
+        if notebooks:
+            turn["notebooks"] = notebooks
+        self._last_turn = turn if answer.strip() else None
+        self.btn_obsidian.setEnabled(self._last_turn is not None)
+
+    def _choose_obsidian_vault(self) -> str | None:
+        """Ask for the vault folder; keep it without its drive letter. None if cancelled."""
+        from core import obsidian_note as ob
+        folder = QFileDialog.getExistingDirectory(self, "Choose the Obsidian vault folder")
+        if not folder:
+            return None
+        folder = os.path.normpath(folder)
+        if not ob.is_vault(folder):
+            QMessageBox.warning(
+                self, "Obsidian",
+                "That folder is not an Obsidian vault: it has no .obsidian folder.\n"
+                "Choose the vault's top folder, the one Obsidian opens.")
+            return None
+        cfg = ob.load_config()
+        cfg["vault"] = ob.without_drive(folder)
+        cfg["drive"] = os.path.splitdrive(folder)[0].upper()
+        cfg.setdefault("folder", ob.DEFAULT_FOLDER)
+        try:
+            ob.save_config(cfg)
+        except OSError as e:
+            QMessageBox.warning(self, "Obsidian", f"Could not save the vault setting:\n{e}")
+            return None
+        return folder
+
+    def _obsidian_menu(self):
+        from PySide6.QtWidgets import QMenu
+        from PySide6.QtGui import QCursor
+        from core import obsidian_note as ob
+        cfg = ob.load_config()
+        vault, _drive = ob.find_vault(cfg)
+        menu = QMenu(self)
+        where = vault or (f"{cfg['vault']} (not found on this computer)" if cfg.get("vault")
+                          else "no vault chosen yet")
+        info = menu.addAction(f"Vault: {where}")
+        info.setEnabled(False)
+        menu.addAction("Choose vault folder…", lambda: self._choose_obsidian_vault())
+        menu.exec(QCursor.pos())
+
+    def _save_to_obsidian(self):
+        """Write the last answer into the vault's inbox, as the vault's notes are written."""
+        import html as _html
+        from PySide6.QtCore import QUrl
+        from core import obsidian_note as ob
+        turn = self._last_turn
+        if not turn:
+            return
+        cfg = ob.load_config()
+        vault, drive = ob.find_vault(cfg)
+        if not vault:
+            if cfg.get("vault"):
+                QMessageBox.information(
+                    self, "Obsidian",
+                    f"The vault \"{cfg['vault']}\" is on no drive of this computer.\n"
+                    "If it is on Google Drive, check that Google Drive is running and signed in, "
+                    "or choose the vault folder now.")
+            vault = self._choose_obsidian_vault()
+            if not vault:
+                return
+            cfg = ob.load_config()
+            drive = cfg.get("drive", "")
+        try:
+            note = ob.save_note(turn, vault, cfg.get("folder") or ob.DEFAULT_FOLDER,
+                                map_folder=cfg.get("map_folder") or ob.MAP_FOLDER)
+        except OSError as e:
+            QMessageBox.warning(self, "Obsidian", f"Could not save the note:\n{e}")
+            return
+        if drive and drive != cfg.get("drive"):
+            cfg["drive"] = drive                 # this machine's letter, tried first next time
+            try:
+                ob.save_config(cfg)
+            except OSError:
+                pass
+        self.btn_obsidian.setEnabled(False)      # one note per answer
+        rel = os.path.relpath(note, vault).replace("\\", "/")
+        href = (ob.obsidian_uri(vault, note) if ob.obsidian_installed()
+                else QUrl.fromLocalFile(note).toString())
+        self.chat_display.append(
+            f"<span style='color:{_ink_muted()};font-size:13px'>📝 Saved to Obsidian: "
+            f"<a href='{_html.escape(href, quote=True)}'>{_html.escape(rel)}</a></span>")
 
     def _on_suggestions_done(self, questions: list[str]):
         if not questions:

@@ -129,6 +129,22 @@ def parse(filename: str) -> DocName | None:
     )
 
 
+def find_all(text: str) -> list[DocName]:
+    """Every document number written in a running text, once each, first seen first.
+
+    The revision is left empty: in prose the next "Rev" may belong to the next
+    document, so only parse(), on a file name, reads one."""
+    seen, out = set(), []
+    for match in _DOC_ID.finditer(text or ""):
+        unit, scope, discipline, system, number = (g.upper() for g in match.groups())
+        doc = DocName(unit=unit, scope=scope, discipline=discipline,
+                      system=system, number=number, revision="")
+        if doc.doc_id not in seen:
+            seen.add(doc.doc_id)
+            out.append(doc)
+    return out
+
+
 def _find_revision(filename: str, after: int) -> str:
     """Read the revision code, whichever of the two spellings was used."""
     tail = filename[after:]

@@ -91,6 +91,8 @@ STATS_FILE     = os.path.join(DATA_DIR, "file_stats.json")
 SUMMARIES_FILE = os.path.join(DATA_DIR, "summaries.json")
 NLM_SOURCE_MAP = os.path.join(DATA_DIR, "nlm_source_map.json")
 CLAUDE_DB_FILE = os.path.join(DATA_DIR, "claude_db.json")
+# Which Obsidian vault NotebookLM answers are saved to (core/obsidian_note.py).
+OBSIDIAN_CONFIG = os.path.join(DATA_DIR, "obsidian_config.json")
 MINDMAP_DIR    = os.path.join(DATA_DIR, "mindmaps")
 PARENTS_FILE   = os.path.join(DATA_DIR, "container_parents.json")
 UI_STATE_FILE  = os.path.join(DATA_DIR, "ui_state.json")
@@ -112,7 +114,7 @@ _USER_DATA_NAMES = (
     "containers_data.json", "container_parents.json", "exe_addons.json",
     "synonyms.json", "file_stats.json", "summaries.json", "nlm_source_map.json",
     "claude_db.json", "db_list.json", "llm_config.json", "ui_state.json",
-    "sync_config.json", "gsheet_config.json", "diagnosis_history.json",
+    "sync_config.json", "gsheet_config.json", "diagnosis_history.json", "obsidian_config.json",
     "databrain_history.db", "Notes.xlsm", "images", "mindmaps", "reports", "claude_data",
 )
 

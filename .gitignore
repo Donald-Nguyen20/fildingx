@@ -164,6 +164,7 @@ exe_addons.json
 nlm_source_map.json
 nlm_cookies.json
 claude_db.json
+obsidian_config.json
 browser_profile/
 
 # ###########################################################################
