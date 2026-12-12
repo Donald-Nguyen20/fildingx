@@ -105,22 +105,26 @@ if getattr(sys, "frozen", False) or "__compiled__" in globals():
 
 # ── Helper CLI mode: the exe is its own interpreter ───────────────
 # The Data Brain agent reads the databases by running db_query.py and
-# logic_query.py through Bash. A packaged build has no python.exe beside it,
-# so the agent calls this exe with --db-query / --logic-query instead and the
-# arguments go straight to the matching script. The two imports are spelt out
-# rather than resolved through importlib because that is also what makes
-# PyInstaller bundle the modules. Placed above the PySide6 import so a query
-# never loads Qt, and sys.argv is rewritten rather than the scripts changed,
-# so both still run on their own from source.
-_HELPER_FLAGS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py"}
+# logic_query.py through Bash, and looks at a document page with page_image.py.
+# A packaged build has no python.exe beside it, so the agent calls this exe with
+# --db-query / --logic-query / --page-image instead and the arguments go
+# straight to the matching script. The imports are spelt out rather than
+# resolved through importlib because that is also what makes PyInstaller bundle
+# the modules. Placed above the PySide6 import so a query never loads Qt, and
+# sys.argv is rewritten rather than the scripts changed, so each still runs on
+# its own from source.
+_HELPER_FLAGS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py",
+                 "--page-image": "page_image.py"}
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in _HELPER_FLAGS:
     _helper_name = _HELPER_FLAGS[sys.argv[1]]
     if sys.argv[1] == "--db-query":
         import db_query as _helper
+    elif sys.argv[1] == "--page-image":
+        import page_image as _helper
     else:
         import logic_query as _helper
-    sys.argv = [_helper_name, *sys.argv[2:]]   # both helpers read sys.argv directly
+    sys.argv = [_helper_name, *sys.argv[2:]]   # each helper reads sys.argv directly
     _helper.main()
     sys.exit(0)
 

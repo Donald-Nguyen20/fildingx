@@ -32,7 +32,7 @@ The app is normally running live under the VS Code debugger while you work — n
 
 **OCR changes are measured, not tested**, with `ocr_bench.py` — how and when is in `core/CLAUDE.md`.
 
-**The two read-only CLI helpers.** These exist so the Data Brain agent can drive them through `Bash`, and they are also the fastest way for you to inspect the data yourself:
+**The three read-only CLI helpers.** These exist so the Data Brain agent can drive them through `Bash`, and they are also the fastest way for you to inspect the data yourself:
 
 ```bash
 python db_query.py "<db path>" "SELECT ..."       # SELECT only; opens file:...?mode=ro
@@ -41,11 +41,13 @@ python logic_query.py find  <dcs_folder> <signal>
 python logic_query.py why   <dcs_folder> <signal>   # what makes this signal go true
 python logic_query.py tree  <dcs_folder> <signal>
 python logic_query.py trace <dcs_folder> <signal>
+python page_image.py "<db path>" <file id|doc_number> <page> [RxC:n]   # a page as a PNG for the agent's Read
+python page_image.py --file "<pdf or picture>" <page> [RxC:n]          # the same for a file in no DB (an attachment)
 ```
 
 Each prints exactly one JSON object on stdout; failures print `{"error": ...}` and exit non-zero. Signals are addressed by name or by `ref` = `"<db file>|<sheet>|<net>"`.
 
-A packaged build ships no `python.exe`, so `python db_query.py …` cannot run there. The exe dispatches both scripts itself: `Finding9.py` checks for `--db-query` / `--logic-query` before Qt is imported and hands the remaining arguments to the same `main()`, and the literal `import db_query` / `import logic_query` in that block is also what makes PyInstaller bundle them. **Prompts must build the command from `paths.db_query_cmd()` / `paths.logic_query_cmd()`**, never spell out `python db_query.py`, or they break in the frozen app. Both return the `python …` form from source, so the scripts stay usable on their own and dev behaviour is unchanged.
+A packaged build ships no `python.exe`, so `python db_query.py …` cannot run there. The exe dispatches the scripts itself: `Finding9.py` checks for `--db-query` / `--logic-query` / `--page-image` before Qt is imported and hands the remaining arguments to the same `main()`, and the literal imports in that block are also what makes PyInstaller bundle them. **Prompts must build the command from `paths.db_query_cmd()` / `paths.logic_query_cmd()` / `paths.page_image_cmd()`**, never spell out `python db_query.py`, or they break in the frozen app. From source the first two return the `python …` form, so the scripts stay usable on their own; `page_image_cmd()` names the running interpreter instead, because it needs PyMuPDF and Pillow. `page_image.py` writes its PNG to `paths.DATABRAIN_SCRATCH` (system temp), the folder the agent's `Read` gate opens.
 
 ## Architecture
 

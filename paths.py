@@ -4,6 +4,7 @@ Tất cả module khác import từ đây, không hardcode đường dẫn.
 """
 import os
 import sys
+import tempfile
 
 
 def _nuitka_exe() -> str:
@@ -101,6 +102,12 @@ GSHEET_CONFIG_FILE    = os.path.join(DATA_DIR, "gsheet_config.json")
 DB_LIST_FILE   = os.path.join(DATA_DIR, "db_list.json")
 # Every Data Brain question and its answer (ui/claude_assistant/history.py).
 DATABRAIN_HISTORY = os.path.join(DATA_DIR, "databrain_history.db")
+# Data Brain's throwaway files: attachments turned into text the agent can
+# read, and document pages rendered for it to look at (page_image.py). In the
+# system temp folder, not DATA_DIR: they are copies, remade on demand, nothing
+# the user keeps -- and the one folder the agent's Read gate opens to it
+# (ui/claude_assistant/agent.py).
+DATABRAIN_SCRATCH = os.path.join(tempfile.gettempdir(), "fildingx_databrain")
 
 
 # ── Carry a user's existing config into DATA_DIR on first launch ──
@@ -186,3 +193,15 @@ def logic_query_cmd() -> str:
     if is_frozen():
         return f'"{program_exe()}" --logic-query'
     return "python logic_query.py"
+
+
+def page_image_cmd() -> str:
+    """Command prefix that runs page_image.py -- frozen or from source.
+
+    From source it names the interpreter running the app rather than a bare
+    "python": the other two helpers need nothing past the standard library,
+    but this one renders with PyMuPDF and Pillow, which whatever "python" the
+    agent's shell finds first need not have."""
+    if is_frozen():
+        return f'"{program_exe()}" --page-image'
+    return f'"{sys.executable}" page_image.py'

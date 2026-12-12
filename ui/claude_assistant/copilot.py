@@ -17,7 +17,7 @@ import time
 from contextlib import closing
 from typing import Optional
 
-from paths import DATA_DIR, db_query_cmd, logic_query_cmd
+from paths import DATA_DIR, db_query_cmd, logic_query_cmd, page_image_cmd
 
 _HISTORY_FILE = os.path.join(DATA_DIR, "diagnosis_history.json")
 _HISTORY_MAX = 50
@@ -94,6 +94,47 @@ ANSWERING WITH A TREE
 - If any branch is `unresolved` or was cut, say so and give its ref from
   `inputs`. An interlock read off a tree with an unread branch is not a complete
   answer — state what you could not see rather than filling it in.
+"""
+
+
+# ── System prompt: looking at a document's page ───────────────────────────
+
+def build_page_block(db_path: str) -> str:
+    """Instructions for page_image.py, appended in every mode that has a DB.
+
+    The DB carries each document's text, and for a drawing or a scan that text
+    is what OCR read off it -- the words without the drawing. This lets the
+    agent look at the page when the text falls short. The Read tool it needs
+    is given to every DB mode, gated to the pictures (agent.read_gate).
+
+    Returns '' when no DB is set, so callers can concatenate unconditionally.
+    """
+    if not db_path:
+        return ""
+    return f"""
+ORIGINAL PAGES
+The DB holds each document's text -- for a drawing or a scan, what OCR read off
+it, which keeps the words and loses the drawing: symbols, lines, which value
+sits beside which tag, a table that came out garbled. When that text is not
+enough to answer, look at the page itself. This command is allowed beside the
+DB query (read-only):
+
+  {page_image_cmd()} "{db_path}" <file id | doc_number> <page> [tile]
+
+- The file id is files.id; the page is chunks.page_start, counted from 1. A
+  doc_number shared by several revisions answers with the candidates -- pass the
+  id of the one you mean, normally the latest revision.
+- It prints JSON with "image", a PNG path. Open that path with the Read tool to
+  see the page.
+- A drawing sheet is large and the picture about 1,600 px across, so its small
+  print will not be legible whole. Look at the whole page first, then zoom with
+  a tile: "2x2:1" to "2x2:4", or "3x3:1" to "3x3:9", left to right, top to
+  bottom.
+- Look only when the text falls short, and at a few pictures per question at
+  most: each one costs as much as several queries.
+- Say which document and page you looked at. A value read off a picture is your
+  reading of it: say so when it is hard to make out, and never present it as
+  text quoted from the DB.
 """
 
 

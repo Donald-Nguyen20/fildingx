@@ -305,12 +305,18 @@ def _render_list(items: list[tuple[int, str]], ordered: bool,
     return "".join(out)
 
 
-def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset()) -> str:
+def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset(),
+                     code_block=None) -> str:
     """Markdown as Claude writes it → HTML as Qt renders it.
 
     Block-level, one pass, no lookahead beyond the block being read. Anything the
     converter does not recognise falls through to a paragraph, so an unsupported
     construct degrades to readable text instead of disappearing.
+
+    ``code_block``, if given, is offered each fenced block's lines first and may
+    return HTML to show instead -- how a logic tree becomes a drawn circuit
+    without this module having to know about Qt. Returning None keeps the
+    block as text.
     """
     lines = (md or "").replace("\r\n", "\n").split("\n")
     parts: list[str] = []
@@ -326,7 +332,8 @@ def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset()) -> str:
                 block.append(lines[i])
                 i += 1
             i += 1  # closing fence, or the end of the text
-            parts.append(_render_code_block(block, doc_codes))
+            drawn = code_block(block) if code_block is not None else None
+            parts.append(drawn or _render_code_block(block, doc_codes))
             continue
 
         if line.lstrip().startswith("|"):
@@ -385,18 +392,22 @@ def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset()) -> str:
     return "".join(parts)
 
 
-def user_turn_html(message: str) -> str:
+def user_turn_html(message: str, attached=()) -> str:
     """The question, as a tinted block that reads as the start of a turn.
 
     A question and its answer used to run together in one column of text; giving
     the question a block of its own is what makes a scrolled-back conversation
-    separable into turns.
+    separable into turns. Files attached to it are named on a line beneath.
     """
+    files = ""
+    if attached:
+        files = (f'<br><span style="color:{_USER_RULE};font-size:11px">'
+                 f'📎 {_esc(" · ".join(attached))}</span>')
     return (
         f'<table width="100%" cellspacing="0" cellpadding="9" '
         f'bgcolor="{_USER_BG}"><tr>'
         f'<td width="3" bgcolor="{_USER_RULE}"></td>'
-        f'<td style="color:{_USER_TEXT};font-size:13px">{_esc(message)}</td>'
+        f'<td style="color:{_USER_TEXT};font-size:13px">{_esc(message)}{files}</td>'
         f"</tr></table>"
     )
 

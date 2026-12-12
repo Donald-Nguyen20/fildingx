@@ -19,9 +19,9 @@ import paths
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter,
     QPushButton, QToolButton, QLabel, QLineEdit, QTextEdit, QFileDialog,
-    QDialog, QMessageBox, QSizePolicy, QTextBrowser,
+    QDialog, QMessageBox, QSizePolicy, QTextBrowser, QApplication,
 )
-from PySide6.QtCore import Qt, QRectF, QSize, QTimer, QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QEvent, QRectF, QSize, QTimer, QThread, QUrl, Signal
 from PySide6.QtGui import (
     QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPixmap, QTextCursor,
 )
@@ -37,7 +37,9 @@ from ui.claude_assistant.neural_orb_widget import (
 from ui.claude_assistant.orb_controls import OrbControls
 from ui.claude_assistant.sources_panel import CitedSource, CitedSourcesPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
-from ui.claude_assistant import chat_render, copilot, history, trend_import, web_research
+from ui.claude_assistant import (attachments, chat_render, copilot, history,
+                                 trend_import, web_research)
+from ui.claude_assistant import logic_diagram
 
 def _load_saved_paths() -> dict:
     """Đọc các đường dẫn đã lưu, bỏ đường dẫn không còn tồn tại."""
@@ -753,6 +755,13 @@ class ClaudeAssistantWidget(QWidget):
         self._resp_buffer: str = ""       # gom full text để parse JSON chẩn đoán
         self._diag_retried: bool = False  # đã thử retry JSON 1 lần chưa
         self._cur_symptom: str = ""       # triệu chứng của lượt chẩn đoán hiện tại
+        # Files attached to the questions. Kept from one question to the next
+        # until removed: every question here starts a fresh agent that remembers
+        # nothing of the last, so a file attached once is handed over again with
+        # each follow-up.
+        self._attachments: list[attachments.Attachment] = []
+        self._attach_dir: str = ""
+        attachments.prune_scratch()
 
         # Where in the chat document the answer being streamed begins, so that
         # the plain text shown while it arrives can be swapped for the rendered
@@ -911,8 +920,37 @@ class ClaudeAssistantWidget(QWidget):
         """)
         r_lay.addWidget(self._chat, 1)
 
+        # Attached files, one chip each, just above the input; hidden while empty.
+        self._attach_bar = QWidget()
+        # Its own rule, or the panel's QWidget style paints a band behind it.
+        self._attach_bar.setObjectName("attachBar")
+        self._attach_bar.setStyleSheet("#attachBar { background: transparent; border: none; }")
+        self._attach_lay = QHBoxLayout(self._attach_bar)
+        self._attach_lay.setContentsMargins(0, 0, 0, 0)
+        self._attach_lay.setSpacing(6)
+        self._attach_bar.hide()
+        r_lay.addWidget(self._attach_bar)
+
         # Input bar
         input_row = QHBoxLayout()
+        self._btn_attach = QPushButton("📎")
+        self._btn_attach.setFixedSize(36, 36)
+        self._btn_attach.setToolTip(
+            "Attach files to the question — PDF, pictures, text, Word, Excel.\n"
+            "Or drop them on the chat. They stay attached until removed.")
+        self._btn_attach.setStyleSheet("""
+            QPushButton {
+                background: #f1f5f9; border: 1px solid #e2e8f0;
+                border-radius: 8px; color: #64748b; font-size: 14px;
+            }
+            QPushButton:hover {
+                background: #e0e7ff; color: #4338ca; border-color: #a5b4fc;
+            }
+        """)
+        self._btn_attach.clicked.connect(lambda: self._on_attach())
+        # Dropping files: the chat and the input box both take them.
+        self._chat.setAcceptDrops(True)
+        self._chat.viewport().installEventFilter(self)
         self._inp_msg = QLineEdit()
         self._inp_msg.setPlaceholderText("Type a question… (Enter to send)")
         self._inp_msg.setFixedHeight(36)
@@ -925,6 +963,7 @@ class ClaudeAssistantWidget(QWidget):
             QLineEdit:focus { border-color: #6366f1; }
         """)
         self._inp_msg.returnPressed.connect(self._on_send)
+        self._inp_msg.installEventFilter(self)
 
         self._btn_send = QPushButton("📤  Send")
         self._btn_send.setFixedSize(88, 36)
@@ -958,7 +997,8 @@ class ClaudeAssistantWidget(QWidget):
 
         self._btn_clear = QPushButton("🗑")
         self._btn_clear.setFixedSize(36, 36)
-        self._btn_clear.setToolTip("Clear chat — answers stay in 🕘 History")
+        self._btn_clear.setToolTip(
+            "Clear the chat and the attached files — answers stay in 🕘 History")
         self._btn_clear.setStyleSheet("""
             QPushButton {
                 background: #f1f5f9; border: 1px solid #e2e8f0;
@@ -968,8 +1008,9 @@ class ClaudeAssistantWidget(QWidget):
                 background: #fee2e2; color: #dc2626; border-color: #fca5a5;
             }
         """)
-        self._btn_clear.clicked.connect(self._clear_chat)
+        self._btn_clear.clicked.connect(lambda: self._on_clear())
 
+        input_row.addWidget(self._btn_attach)
         input_row.addWidget(self._inp_msg, 1)
         input_row.addWidget(self._btn_send)
         input_row.addWidget(self._btn_history)
@@ -1582,6 +1623,13 @@ class ClaudeAssistantWidget(QWidget):
         if text.startswith("file:"):         # the .docx a saved report made
             QDesktopServices.openUrl(QUrl(text))
             return
+        if text.startswith(logic_diagram.LINK_SCHEME):   # a drawn logic tree
+            if not logic_diagram.open_viewer(self, text):
+                QMessageBox.information(
+                    self, "Diagram",
+                    "This diagram is no longer held in memory. Reopen the "
+                    "answer from History to draw it again.")
+            return
         if not text.startswith(chat_render.DOC_LINK_SCHEME):
             return
         code = text[len(chat_render.DOC_LINK_SCHEME):]
@@ -1627,6 +1675,121 @@ class ClaudeAssistantWidget(QWidget):
         except Exception:
             pass
         return ""
+
+    def _logic_block(self, lines: list[str]) -> str | None:
+        """A fenced logic tree, drawn as a circuit; None leaves it as text.
+
+        Sized to the pane as it is now. A drawing that fails for any reason
+        falls back to the text block: the tree is evidence the answer rests on,
+        and a bug in the picture must not take it off the screen.
+        """
+        try:
+            return logic_diagram.chat_html(
+                lines, self._chat.viewport().width() - 40,
+                self._chat.devicePixelRatioF())
+        except Exception as e:
+            print(f"[logic_diagram] drawing failed, showing text: {e!r}",
+                  file=sys.stderr)
+            return None
+
+    # ── Attachments ───────────────────────────────────────────────────
+    def _on_attach(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Attach files to the question", self._attach_dir,
+            attachments.FILE_FILTER)
+        if files:
+            self._attach_dir = os.path.dirname(files[0])
+            self._add_attachments(files)
+
+    def _add_attachments(self, files: list[str]) -> None:
+        """Attach files, converting the ones Read cannot take as they are.
+
+        A file that cannot be attached is reported in the chat rather than in
+        a dialog: a drop of ten files with one bad one should not stop on it.
+        """
+        have = {os.path.normcase(os.path.abspath(a.source)) for a in self._attachments}
+        problems: list[str] = []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for path in files:
+                key = os.path.normcase(os.path.abspath(path))
+                if key in have:
+                    continue
+                if len(self._attachments) >= attachments.MAX_FILES:
+                    problems.append(
+                        f"At most {attachments.MAX_FILES} files can be attached; "
+                        "the rest were left out.")
+                    break
+                try:
+                    self._attachments.append(attachments.prepare(path))
+                    have.add(key)
+                except attachments.AttachmentError as e:
+                    problems.append(str(e))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._refresh_attach_bar()
+        if problems:
+            self._append(
+                '<p style="color:#b45309;font-size:11px;margin:2px 0">📎 '
+                + "<br>".join(_esc_html(p) for p in problems) + "</p>")
+
+    def _remove_attachment(self, att) -> None:
+        self._attachments = [a for a in self._attachments if a is not att]
+        self._refresh_attach_bar()
+
+    def _refresh_attach_bar(self) -> None:
+        while self._attach_lay.count():
+            item = self._attach_lay.takeAt(0)
+            old = item.widget()
+            if old is not None:
+                # Off the bar now: deleteLater alone leaves it painted there
+                # until the event loop next runs.
+                old.setParent(None)
+                old.deleteLater()
+        for att in self._attachments:
+            icon = "🖼" if att.kind.startswith(("picture", "scan")) else "📄"
+            name = att.name if len(att.name) <= 36 else att.name[:33] + "…"
+            chip = QPushButton(f"{icon} {name}   ✕")
+            chip.setToolTip(
+                f"{att.source}\n{att.kind}"
+                + (f" · {att.detail}" if att.detail else "")
+                + "\nClick to remove.")
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setStyleSheet("""
+                QPushButton {
+                    background: #eef2ff; border: 1px solid #c7d2fe;
+                    border-radius: 11px; color: #3730a3;
+                    padding: 3px 10px; font-size: 11px;
+                }
+                QPushButton:hover {
+                    background: #fee2e2; border-color: #fca5a5; color: #b91c1c;
+                }
+            """)
+            chip.clicked.connect(lambda _=False, a=att: self._remove_attachment(a))
+            self._attach_lay.addWidget(chip)
+        self._attach_lay.addStretch(1)
+        self._attach_bar.setVisible(bool(self._attachments))
+
+    def _on_clear(self) -> None:
+        """🗑: a fresh conversation -- the transcript and the attached files go."""
+        self._clear_chat()
+        self._attachments = []
+        self._refresh_attach_bar()
+
+    def eventFilter(self, obj, event):
+        """Files dropped on the chat or on the input box become attachments."""
+        kind = event.type()
+        if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            mime = event.mimeData()
+            files = ([u.toLocalFile() for u in mime.urls() if u.isLocalFile()
+                      and os.path.isfile(u.toLocalFile())]
+                     if mime is not None and mime.hasUrls() else [])
+            if files:
+                if kind == QEvent.Type.Drop:
+                    self._add_attachments(files)
+                event.acceptProposedAction()
+                return True
+        return super().eventFilter(obj, event)
 
     def _append(self, html: str):
         self._chat.moveCursor(QTextCursor.End)
@@ -1745,8 +1908,17 @@ class ClaudeAssistantWidget(QWidget):
             return
 
         self._inp_msg.clear()
-        self._echo_user(msg)
-        self._begin_turn(msg, self._mode)
+        # Web Ask answers from pages it can cite, and its tool set is the two
+        # web tools only: an attached file has no place in it.
+        attached = [] if self._mode == "web" else list(self._attachments)
+        names = [a.name for a in attached]
+        self._echo_user(msg, names)
+        self._begin_turn(msg, self._mode, **({"attachments": names} if names else {}))
+        if self._mode == "web" and self._attachments:
+            self._append(
+                '<p style="color:#94a3b8;font-size:11px;margin:2px 0">'
+                '📎 Attached files are not used in Web Ask — they stay attached '
+                'for the next question in another mode.</p>')
         # The previous answer's sources belong to the previous answer, and so
         # does anything the control band was still pointing at: the question
         # about to be sent is what the orb answers from here.
@@ -1810,6 +1982,10 @@ class ClaudeAssistantWidget(QWidget):
         else:
             merged_system = system
             prompt = msg
+        # The page_image command needs Bash, which make_options gives only with
+        # a DB or a DCS folder; without one the agent has Read alone.
+        prompt += attachments.prompt_block(
+            attached, zoom=bool(self._db_path or self._dcs_folder))
 
         if self._mode == "web":
             options = self._web_options(merged_system)
@@ -1818,9 +1994,10 @@ class ClaudeAssistantWidget(QWidget):
             # is explained by the manual and asserted by the logic, and the
             # answer is only right when both are on the table. Empty when no
             # folder is set.
-            options = make_options(system_prompt=self._with_logic(merged_system),
+            options = make_options(system_prompt=self._with_tool_blocks(merged_system),
                                    db_path=self._db_path,
-                                   dcs_folder=self._dcs_folder)
+                                   dcs_folder=self._dcs_folder,
+                                   read_paths=attachments.read_paths(attached))
         self._run_agent(prompt, options)
 
     def _web_options(self, system: str):
@@ -1834,10 +2011,13 @@ class ClaudeAssistantWidget(QWidget):
         return make_options(system_prompt=system,
                             allowed_tools=["WebSearch", "WebFetch"])
 
-    def _with_logic(self, system: str) -> str:
-        """The system prompt plus the control-logic instructions, if a folder is set."""
-        logic = copilot.build_logic_block(self._dcs_folder)
-        return (system + "\n" + logic).strip() if logic else system
+    def _with_tool_blocks(self, system: str) -> str:
+        """The system prompt plus the instructions for the lookups that apply:
+        the control logic when a DCS folder is set, the page pictures when a
+        document DB is. Each block is empty when its source is not loaded."""
+        blocks = [b for b in (copilot.build_logic_block(self._dcs_folder),
+                              copilot.build_page_block(self._db_path)) if b]
+        return "\n".join([system, *blocks]).strip() if blocks else system
 
     def _run_trend_diagnosis(self, symptom: str, data_text: str):
         """📈 Trend Data: chẩn đoán kèm dữ liệu trend/log — tái dùng pipeline diagnose."""
@@ -1845,8 +2025,11 @@ class ClaudeAssistantWidget(QWidget):
         self._show_diag_panel(True)
 
         n_lines = len([ln for ln in data_text.splitlines() if ln.strip()])
-        self._echo_user(f"📈 {symptom}  (+ {n_lines} lines of trend/log data)")
-        self._begin_turn(symptom, "trend", trend_lines=n_lines)
+        attached = list(self._attachments)
+        names = [a.name for a in attached]
+        self._echo_user(f"📈 {symptom}  (+ {n_lines} lines of trend/log data)", names)
+        self._begin_turn(symptom, "trend", trend_lines=n_lines,
+                         **({"attachments": names} if names else {}))
 
         self._diag_retried = False
         self._cur_symptom = symptom
@@ -1856,13 +2039,16 @@ class ClaudeAssistantWidget(QWidget):
         domain_md = self._load_domain_md()
         diag_system = copilot.build_diagnosis_system_prompt(self._db_path, domain_md)
         merged_system = (diag_system + "\n" + system).strip()
-        options = make_options(system_prompt=self._with_logic(merged_system),
+        options = make_options(system_prompt=self._with_tool_blocks(merged_system),
                                db_path=self._db_path,
-                               dcs_folder=self._dcs_folder)
+                               dcs_folder=self._dcs_folder,
+                               read_paths=attachments.read_paths(attached))
 
         precedent = copilot.build_precedent_block(symptom)
         trend = copilot.build_trend_block(data_text)
         prompt = copilot.build_diagnosis_prompt(symptom, precedent, trend)
+        prompt += attachments.prompt_block(
+            attached, zoom=bool(self._db_path or self._dcs_folder))
         self._run_agent(prompt, options)
 
     def _on_generate_report(self, diagnosis: dict):
@@ -1886,7 +2072,7 @@ class ClaudeAssistantWidget(QWidget):
         options = make_options(system_prompt=system)   # không db_path → không Bash
         self._run_agent(prompt, options)
 
-    def _echo_user(self, msg: str):
+    def _echo_user(self, msg: str, attached: list[str] | None = None):
         """Print the question as its own block and open a turn for the answer.
 
         Nothing is opened for the answer here: it is streamed as plain text and
@@ -1902,7 +2088,8 @@ class ClaudeAssistantWidget(QWidget):
         self._tool_calls = []
         self._cited_codes = frozenset()
         self._ans_start = -1
-        self._append(chat_render.user_turn_html(msg) + chat_render.spacer_html(8))
+        self._append(chat_render.user_turn_html(msg, attached or ())
+                     + chat_render.spacer_html(8))
 
     def _run_agent(self, prompt: str, options):
         self._stream_chars = 0
@@ -1997,7 +2184,8 @@ class ClaudeAssistantWidget(QWidget):
         stripped = grab is not None and grab(text) is not None
         if stripped:
             text = copilot.strip_json_fences(text)
-        body = chat_render.markdown_to_html(text, self._cited_codes)
+        body = chat_render.markdown_to_html(text, self._cited_codes,
+                                            code_block=self._logic_block)
         if stripped and not body:
             # The reformat retry answers with the block and nothing else, so
             # there is no prose left once it goes. Say where the result went
@@ -2379,7 +2567,8 @@ class ClaudeAssistantWidget(QWidget):
             '<p style="color:#94a3b8;font-size:11px;margin:0 0 6px 0">'
             f'🕘 Saved answer · {_esc_html(when)} · {_esc_html(where)}</p>'
         )
-        self._append(chat_render.user_turn_html(rec.get("question") or "")
+        self._append(chat_render.user_turn_html(rec.get("question") or "",
+                                                extra.get("attachments") or ())
                      + chat_render.spacer_html(8))
 
         # Code links and orb markers resolve against the DB loaded now, the
@@ -2393,7 +2582,8 @@ class ClaudeAssistantWidget(QWidget):
         text = answer
         if grab is not None and grab(answer) is not None:
             text = copilot.strip_json_fences(answer)
-        body = chat_render.markdown_to_html(text, self._cited_codes)
+        body = chat_render.markdown_to_html(text, self._cited_codes,
+                                            code_block=self._logic_block)
         counts = dict(Counter(name for name, _args in (rec.get("tools") or [])))
         self._append(chat_render.tool_chip_html(counts) + body
                      + chat_render.spacer_html(8))
