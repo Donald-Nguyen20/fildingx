@@ -13,6 +13,7 @@ Ctrl+wheel zooms it about the mouse, and draws it again finer once the wheel
 stops.
 """
 import collections
+import html
 import math
 import os
 import json
@@ -24,13 +25,14 @@ from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
     QLineEdit, QTreeWidget, QTreeWidgetItem, QFileDialog,
     QMessageBox, QApplication, QLabel, QCheckBox, QStyledItemDelegate,
-    QSplitter, QScrollArea,
+    QSplitter, QScrollArea, QTextBrowser,
 )
 from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QRect, QSize, QThread, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QTextDocument
 
 import paths
-from core import doc_source, fts_search, hit_preview, kks
+from core import (doc_category, doc_source, fts_search, hit_preview, kks, tag_data,
+                  tag_dcs, tag_sheets)
 from core.ai_grouper import GroupWorker
 from ui import themes
 from ui.hud_widgets import qss_hud_metal_header_feel, qss_white_results
@@ -54,20 +56,29 @@ _REQUIRED_CHUNK_COLUMNS = ("page_start", "page_end")
 # Qt.UserRole on a result item holds its database; this holds its path there.
 _PATH_ROLE = Qt.UserRole + 1
 
-# The Create DB search's columns, less Lot, Disc, Type and Path (the path is on
-# the Name tooltip, and double-click still opens the file). Every column can be
+# The Create DB search's columns, less Lot, Disc, Type, Source and Path: the
+# path and the source (text layer or OCR) are on the Name tooltip, and double-click still opens the file. Every column can be
 # resized and dragged to another place, and a click on its header sorts by it.
-_COLUMNS = ["Name", "System", "Rev", "Source", "Pages"]
+_COLUMNS = ["Name", "System", "Rev", "Pages"]
 _COL_REV = _COLUMNS.index("Rev")
-_COL_SOURCE = _COLUMNS.index("Source")
 _COL_PAGES = _COLUMNS.index("Pages")
-_COL_WIDTHS = {0: 460, 1: 80, 2: 110, 3: 90}   # starting widths; Pages takes the rest
+_COL_WIDTHS = {0: 460, 1: 80, 2: 110}   # starting widths; Pages takes the rest
 
 # Pages sorts by how many pages carry the keyword -- the document that mentions
 # it most -- rather than by the text "1–7, 9" (which would compare "1" with "3").
 _PAGE_COUNT_ROLE = Qt.UserRole + 2
 # The _Hit a row shows, for the preview.
 _HIT_ROLE = Qt.UserRole + 3
+# The DCS signal a row of the "Logic in the DCS" group shows (logic_query's
+# find result: name, cpu, sheet, ref).
+_LOGIC_ROLE = Qt.UserRole + 4
+# Grouped by function, a group opens by itself when it is small, or when the
+# whole result is; a larger one shows its header and count, a click away.
+_GROUP_OPEN_MAX = 15
+_GROUP_ALL_OPEN = 60
+# Signals of the DCS logic listed for one search; a name as short as "PUMP"
+# would otherwise list thousands.
+_DCS_LIMIT = 60
 # The preview's caption; amber, readable on the light and the dark themes, when
 # the page is shown whole because the hit could not be marked on it.
 _CAPTION_PLAIN = "font-size: 12px;"
@@ -85,6 +96,9 @@ _DIGITS = re.compile(r"(\d+)")
 # A file that holds every word of the keyword, but not together, is listed
 # after the phrase hits in grey italics.
 _LOOSE_INK = "#8A94A3"
+# The two set points that matter most, in the Properties panel; both read on a
+# white page and on a dark one.
+_POINT_INK = {"Trip": "#DC2626", "Alarm": "#D97706"}
 _LOOSE_TIP = "Has every word of the search, but not together as a phrase"
 
 
@@ -121,15 +135,46 @@ class _RemovableDbs(QStyledItemDelegate):
         painter.restore()
 
 
+def _list_title(name: str) -> str:
+    """A list document's title without its number, or its file name when the
+    number did not come off (rather than that name with its dashes blanked)."""
+    stem = os.path.splitext(name)[0]
+    title = doc_category.title_of(name)
+    return title if title and title != re.sub(r"[_\-]+", " ", stem).strip() else stem
+
+
+def _descending(item: QTreeWidgetItem) -> bool:
+    tree = item.treeWidget()
+    return tree is not None and \
+        tree.header().sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
+
+
 class _Row(QTreeWidgetItem):
     """A file row: sorts naturally by text, and by page count in Pages."""
 
     def __lt__(self, other):
+        if isinstance(other, _Group):           # rows above the groups, either way round
+            return not _descending(self)
         tree = self.treeWidget()
         col = tree.sortColumn() if tree else 0
         if col == _COL_PAGES:
             return (self.data(col, _PAGE_COUNT_ROLE) or 0) < (other.data(col, _PAGE_COUNT_ROLE) or 0)
         return _natural(self.text(col)) < _natural(other.text(col))
+
+
+class _Group(QTreeWidgetItem):
+    """A group's header row. The groups keep the order of
+    doc_category.CATEGORIES whichever column is clicked: Qt reverses what
+    __lt__ says for a descending sort, so the answer is reversed here first.
+    Only the files inside a group are sorted."""
+
+    def __init__(self, rank: int, text: str):
+        super().__init__([text])
+        self.rank = rank
+
+    def __lt__(self, other):
+        theirs = other.rank if isinstance(other, _Group) else -1
+        return (self.rank < theirs) != _descending(self)
 
 # files columns every hit carries besides its id; ocr is spliced in per database.
 _FILE_FIELDS = "f.name, f.path, f.type, f.system_code, f.is_scanned"
@@ -149,18 +194,45 @@ class _Hit(NamedTuple):
     superseded: bool   # a later revision of the same document is indexed too
     pages: str         # where the keyword is, e.g. "3, 7–8"; "" when unknown
     loose: bool = False   # has every word of the keyword, but not as a phrase
+    copies: tuple = ()    # paths of identical copies folded into this row (_fold_copies)
+    category: str = "other"   # what the document is for (core/doc_category.py)
 
 
 def _file_select(conn: sqlite3.Connection) -> str:
     """The files columns a _Hit is built from, after f.id."""
-    return f"{_FILE_FIELDS}, {doc_source.ocr_column(conn, 'f.')}, f.page_count"
+    return (f"{_FILE_FIELDS}, {doc_source.ocr_column(conn, 'f.')}, f.page_count, "
+            "f.file_size_kb")
 
 
-def _hit(row, db_path: str, revision: tuple, pages: str, loose: bool = False) -> _Hit:
+def _hit(row, db_path: str, revision: tuple, pages: str, loose: bool = False,
+         copies: tuple = (), category: str = "other") -> _Hit:
     """row starts (id, *the _file_select columns); revision is (revision, superseded)."""
     _fid, name, path, ftype, sysc, scanned, ocr, page_count = row[:8]
+    rev, superseded = revision
     return _Hit(name, path, ftype or "", sysc or "",
-                scanned or 0, ocr, page_count or 0, db_path, *revision, pages, loose)
+                scanned or 0, ocr, page_count or 0, db_path, rev, superseded, pages,
+                loose, copies, category)
+
+
+def _fold_copies(rows) -> list:
+    """rows -- (id, *the _file_select columns, ...) -- as [(row, copies)]: a file
+    that is an identical copy of one before it, the same name, size and page
+    count kept in another folder, is folded into that one and its path added
+    to the copies. The plant's library holds 432 such second copies, 9% of its
+    pages; listed apart they say the same thing twice and push other documents
+    off the list. A file of unknown size is never folded."""
+    first, out = {}, []
+    for row in rows:
+        name, path, page_count, size = row[1], row[2], row[7], row[8]
+        key = (name.lower(), size, page_count)
+        if size and key in first:
+            first[key].append(path)
+            continue
+        copies = []
+        if size:
+            first[key] = copies
+        out.append((row, copies))
+    return [(row, tuple(copies)) for row, copies in out]
 
 
 class _OutdatedDB(Exception):
@@ -185,6 +257,38 @@ def _save_db_list(paths_list: list):
     try:
         with open(_DB_LIST_FILE, "w", encoding="utf-8") as f:
             json.dump(paths_list, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+# Two ticks kept in ui_state.json, both on unless turned off. "Latest revision
+# only": a superseded revision answers with old settings, and 1,087 of the
+# plant library's 7,883 files are one. "Group by function": see _show_rows.
+_LATEST_KEY = "db_search_latest_only"
+_GROUP_KEY = "db_search_group_by_function"
+
+
+def _saved_flag(key: str) -> bool:
+    try:
+        with open(paths.UI_STATE_FILE, "r", encoding="utf-8") as f:
+            return bool(json.load(f).get(key, True))
+    except Exception:
+        return True
+
+
+def _save_flag(key: str, on: bool):
+    # Read again and merged, as the main window does, so its own keys stay.
+    try:
+        with open(paths.UI_STATE_FILE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except Exception:
+        state = {}
+    state[key] = on
+    try:
+        tmp = paths.UI_STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, paths.UI_STATE_FILE)
     except Exception:
         pass
 
@@ -222,21 +326,155 @@ class _PreviewJob(QThread):
             path = _absolute_path(self.hit.db, self.hit.path)
             if not path or not os.path.exists(path):
                 raise FileNotFoundError(path or self.hit.path)
-            spots = self.spots
-            if spots is None:
-                spots = hit_preview.locate(self.hit.db, path, self.hit.path, self.query,
-                                           self.hit.pages, self.hit.loose)
-            spot = spots[self.index]
-            if self.whole:                      # every place on the page, not just this one
-                spot = spot._replace(rects=tuple(
-                    r for s in spots if s.page == spot.page for r in s.rects))
-            image = hit_preview.render(path, spot, self.whole, self.scale)
+            with hit_preview.FITZ_LOCK:
+                spots = self.spots
+                if spots is None:
+                    spots = hit_preview.locate(self.hit.db, path, self.hit.path, self.query,
+                                               self.hit.pages, self.hit.loose)
+                spot = spots[self.index]
+                if self.whole:                  # every place on the page, not just this one
+                    spot = spot._replace(rects=tuple(
+                        r for s in spots if s.page == spot.page for r in s.rects))
+                image = hit_preview.render(path, spot, self.whole, self.scale)
             self.done.emit(self.seq, spots, self.index, image, self.scale)
         except FileNotFoundError as e:
             self.done.emit(self.seq, None, 0, f"File not found: {e}", self.scale)
         except Exception as e:
             self.done.emit(self.seq, None, 0, f"No preview: {type(e).__name__}: {e}",
                            self.scale)
+
+
+def _dcs_folder() -> str:
+    """The folder of DCS logic databases Data Brain was given (claude_db.json),
+    or "" when none is set or it is gone."""
+    try:
+        with open(paths.CLAUDE_DB_FILE, "r", encoding="utf-8") as f:
+            folder = json.load(f).get("dcs_folder") or ""
+    except Exception:
+        return ""
+    return folder if os.path.isdir(folder) else ""
+
+
+class _DcsFind(QThread):
+    """The DCS signals whose name holds the keyword (logic_query find), off
+    the UI thread: the first search of a folder builds its signal index."""
+    done = Signal(int, object)           # seq, [signal dicts]; [] for none or a failure
+
+    def __init__(self, seq: int, folder: str, text: str):
+        super().__init__()
+        self.seq, self.folder, self.text = seq, folder, text
+
+    def run(self):
+        try:
+            import logic_query
+            found = logic_query.cmd_find(self.folder, self.text, _DCS_LIMIT)["matches"]
+        except Exception:
+            found = []
+        self.done.emit(self.seq, found)
+
+
+class _DcsTree(QThread):
+    """The logic behind one DCS signal, as the outline logic_query tree prints
+    and ui/claude_assistant/logic_diagram.py draws."""
+    done = Signal(int, object, object, str)   # seq, signal, outline or None, error
+
+    def __init__(self, seq: int, folder: str, signal: dict):
+        super().__init__()
+        self.seq, self.folder, self.signal = seq, folder, signal
+
+    def run(self):
+        try:
+            import logic_query
+            tree = logic_query.cmd_tree(self.folder, self.signal["ref"]).get("tree") or ""
+            self.done.emit(self.seq, self.signal, tree, "")
+        except Exception as e:
+            self.done.emit(self.seq, self.signal, None, f"{type(e).__name__}: {e}")
+
+
+class _TagCardJob(QThread):
+    """What the lists say about a searched KKS tag (core/tag_data.py), off the
+    UI thread: a dozen list pages are opened and read."""
+    done = Signal(int, object, str)      # seq, [(db, Card)], errors
+
+    def __init__(self, seq: int, dbs: list, tag: str, latest_only: bool):
+        super().__init__()
+        self.seq, self.dbs, self.tag, self.latest_only = seq, dbs, tag, latest_only
+
+    def run(self):
+        cards, errors = [], []
+        for db in self.dbs:
+            try:
+                cards.append((db, tag_data.gather(db, self.tag, self.latest_only)))
+            except Exception as e:
+                errors.append(f"{os.path.basename(db)}: {type(e).__name__}: {e}")
+        self.done.emit(self.seq, cards, "; ".join(errors))
+
+
+class _TagSheetsJob(QThread):
+    """The data sheets of the searched tag and of the machine it sits on
+    (core/tag_sheets.py), after the card, whose lists cite some by number."""
+    done = Signal(int, object)           # seq, [(db, Sheet)]
+
+    def __init__(self, seq: int, cards: list, tag: str, latest_only: bool):
+        super().__init__()
+        self.seq, self.cards, self.tag, self.latest_only = seq, cards, tag, latest_only
+
+    def run(self):
+        sheets, seen = [], set()
+        for db, card in self.cards:
+            try:
+                found = tag_sheets.find(db, self.tag, card.cited, self.latest_only)
+            except Exception:
+                continue
+            for sheet in found:
+                if (sheet.tag, sheet.doc) not in seen:      # two databases of one library
+                    seen.add((sheet.tag, sheet.doc))
+                    sheets.append((db, sheet))
+        self.done.emit(self.seq, sheets)
+
+
+class _TagLogicJob(QThread):
+    """What stops, inhibits or starts the searched tag in the DCS logic, or
+    its alarm settings there (core/tag_dcs.py), off the UI thread: the first
+    search of a folder reads its blocks."""
+    done = Signal(int, object, str)      # seq, [Condition], why there are none
+
+    def __init__(self, seq: int, folder: str, tag: str):
+        super().__init__()
+        self.seq, self.folder, self.tag = seq, folder, tag
+
+    def run(self):
+        try:
+            conditions, why = tag_dcs.logic(self.folder, self.tag)
+        except Exception as e:
+            conditions, why = [], f"{type(e).__name__}: {e}"
+        self.done.emit(self.seq, conditions, why)
+
+
+class _PropsView(QTextBrowser):
+    """The Properties panel. An image "sheet:<n>" is picture n scaled to
+    the width the page gives it, in the screen's own pixels."""
+
+    def __init__(self):
+        super().__init__()
+        self.pictures: list = []            # QImage, as rendered
+        self.setOpenLinks(False)
+
+    def picture_width(self) -> int:
+        # The scroll bar is counted whether it shows or not, or the pictures
+        # that make it show would then be too wide.
+        room = self.width() - 2 * self.frameWidth() - self.verticalScrollBar().sizeHint().width()
+        return max(80, room - 2 * round(self.document().documentMargin()) - 2)
+
+    def loadResource(self, kind, url):
+        if kind == QTextDocument.ImageResource and url.scheme() == "sheet":
+            try:
+                picture = self.pictures[int(url.path())]
+            except (ValueError, IndexError):
+                return None
+            return picture.scaledToWidth(round(self.picture_width() * self.devicePixelRatioF()),
+                                         Qt.SmoothTransformation)
+        return super().loadResource(kind, url)
 
 
 class _PreviewCanvas(QWidget):
@@ -394,13 +632,16 @@ def search_database(db_path: str, keyword: str, latest_only: bool = False) -> tu
         rows = rows[:_RESULT_LIMIT]
         if not rows:
             return [], False
-        ids = [r[0] for r in rows]
+        folded = _fold_copies(rows)
+        ids = [r[0] for r, _ in folded]
         revisions = _revisions(conn, ids)
-        pages = fts_search.hit_pages(conn, [r[0] for r in rows if not r[-1]],
-                                     [r[0] for r in rows if r[-1]], keyword, globs)
+        pages = fts_search.hit_pages(conn, [r[0] for r, _ in folded if not r[-1]],
+                                     [r[0] for r, _ in folded if r[-1]], keyword, globs)
+        kinds = doc_category.categorize(conn, [r[:3] for r, _ in folded])
         hits = [_hit(r, db_path, revisions.get(r[0], ("", False)),
-                     doc_source.page_text(pages.get(r[0])), bool(r[-1]))
-                for r in rows]
+                     doc_source.page_text(pages.get(r[0])), bool(r[-1]), copies,
+                     kinds.get(r[0], "other"))
+                for r, copies in folded]
         return hits, capped
     finally:
         conn.close()
@@ -472,13 +713,16 @@ def search_database_semantic(db_path: str, keyword: str,
             f"SELECT f.id, {_file_select(conn)} FROM files f WHERE f.id IN ({marks2})",
             order)}
         revisions = _revisions(conn, order)
+        ranked = [frows[fid] for fid in order    # keep score order
+                  if fid in frows and frows[fid][1] != 'BASE_PATH']
+        folded = _fold_copies(ranked)
+        kinds = doc_category.categorize(conn, [fr[:3] for fr, _ in folded])
         hits = []
-        for fid in order:                        # keep score order
-            fr = frows.get(fid)
-            if fr is None or fr[1] == 'BASE_PATH':
-                continue
+        for fr, copies in folded:
+            fid = fr[0]
             hits.append(_hit(fr, db_path, revisions.get(fid, ("", False)),
-                             doc_source.page_text(fpages[fid])))
+                             doc_source.page_text(fpages[fid]), copies=copies,
+                             category=kinds.get(fid, "other")))
         return hits, capped
     finally:
         conn.close()
@@ -496,6 +740,34 @@ class IndexSearchWidget(QWidget):
         self._no_embed_reported: set = set()   # databases without a semantic index
         self._last_keyword = ""
         self._last_semantic = False
+        # The DCS signals found for the last search, the search they belong to,
+        # the threads still running, and the diagram on show: (ref, Diagram,
+        # outline). open_logic is a signal double-clicked before it was drawn.
+        self._last_dcs: list = []
+        self._dcs_seq = 0
+        self._dcs_jobs: list = []
+        self._logic_shown = None
+        self._open_logic = None
+        # The Properties panel: the tag searched, its cards once read
+        # ([(db, Card)], None while reading), the rows its links point at, and
+        # the hit made for the link last followed.
+        self._card_seq = 0
+        self._card_tag = ""
+        self._cards = None
+        self._card_error = ""
+        self._card_rows: list = []
+        self._card_latest = True
+        self._sheets = None                 # [(db, Sheet)]; None until looked for
+        self._logic = None                  # [tag_dcs.Condition]; None while read
+        self._logic_why = ""                # why there are none
+        self._logic_on = False              # a DCS folder is set, so it is looked for
+        self._linked = None                 # the _Hit of a page opened from the panel
+        self._linked_sheet = False          # ... which is a data sheet's
+        self._props_width = 0               # the width they were last drawn at
+        self._props_timer = QTimer(self)    # the sheets are drawn again at a new width
+        self._props_timer.setSingleShot(True)
+        self._props_timer.setInterval(150)
+        self._props_timer.timeout.connect(self._refit_props)
         # The preview: a running job, at most one waiting (the latest asked
         # for -- keyboard scrolling skips the rows in between), and what the
         # panel shows. seq tells a stale answer from the one wanted.
@@ -559,7 +831,18 @@ class IndexSearchWidget(QWidget):
 
         self.chk_latest = QCheckBox("Latest revision only")
         self.chk_latest.setToolTip(
-            "Hide files that a later revision of the same document supersedes")
+            "Hide files that a later revision of the same document supersedes.\n"
+            "On by default; turned off, it stays off until you tick it again.")
+        self.chk_latest.setChecked(_saved_flag(_LATEST_KEY))
+
+        self.chk_group = QCheckBox("Group by function")
+        self.chk_group.setToolTip(
+            "Group the results by what each document is for: P&ID, piping, logic,\n"
+            "instruments & control, manuals, equipment, electrical, tests, layout.\n"
+            "With a DCS folder set in Data Brain, the DCS signals whose name holds\n"
+            "the keyword come too; click one to draw its logic.\n"
+            "Off: one list, closest match first.")
+        self.chk_group.setChecked(_saved_flag(_GROUP_KEY))
 
         self.search_btn = QPushButton("🔍 Search")
         self.search_btn.setFixedHeight(38)
@@ -578,6 +861,7 @@ class IndexSearchWidget(QWidget):
         h_layout.addWidget(self.mode_selector)
         h_layout.addWidget(self.search_input, 1)
         h_layout.addWidget(self.chk_latest)
+        h_layout.addWidget(self.chk_group)
         h_layout.addWidget(self.search_btn)
         h_layout.addWidget(self.copy_name_btn)
         h_layout.addWidget(self.btn_group)
@@ -606,7 +890,6 @@ class IndexSearchWidget(QWidget):
         head.setToolTip(1, "System code" + sort_tip)
         head.setToolTip(_COL_REV, "Revision, marked when a later one of the same "
                                   "document is indexed" + sort_tip)
-        head.setToolTip(_COL_SOURCE, doc_source.SOURCE_HELP + sort_tip)
         head.setToolTip(_COL_PAGES,
                         "Pages (PowerPoint: slides) the keyword or KKS tag was found on."
                         "\nClick to sort by how many pages that is; click again to reverse.")
@@ -660,12 +943,22 @@ class IndexSearchWidget(QWidget):
         self.preview_image.installEventFilter(self)
         self._clear_preview()
 
+        # ── Properties: what the lists say about a searched KKS tag, and its
+        # data sheets; shown only when the search is one ──
+        self.props = _PropsView()
+        self.props.installEventFilter(self)
+        self.props.anchorClicked.connect(self._on_props_link)
+        self.props.setMinimumWidth(200)
+        self.props.setVisible(False)
+
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.addWidget(self.result_table)
         self.splitter.addWidget(self.preview)
+        self.splitter.addWidget(self.props)
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 2)
-        self.splitter.setSizes([720, 480])
+        self.splitter.setStretchFactor(2, 2)
+        self.splitter.setSizes([620, 460, 380])
 
         main_layout.addLayout(h_layout)
         main_layout.addWidget(self.lbl_semantic_hint)
@@ -676,6 +969,7 @@ class IndexSearchWidget(QWidget):
         self.search_btn.clicked.connect(self._search)
         self.search_input.returnPressed.connect(self._search)
         self.chk_latest.toggled.connect(self._on_latest_toggled)
+        self.chk_group.toggled.connect(self._on_group_toggled)
         self.copy_name_btn.clicked.connect(self._copy_name)
         self.btn_group.clicked.connect(self._run_group)
         self.result_table.itemDoubleClicked.connect(self._open_file)
@@ -736,7 +1030,8 @@ class IndexSearchWidget(QWidget):
         """The ✕ in the database list: hover turns it red, a click on it takes
         that database off the list instead of selecting it. Also the preview:
         it is fitted to the panel's width, Ctrl+wheel zooms it, and a
-        double-click opens the file."""
+        double-click opens the file; and the data sheets in Properties, fitted
+        to its width."""
         scroll = getattr(self, "preview_scroll", None)   # filters run before it is built
         if scroll is not None and obj is scroll.viewport() and event.type() == QEvent.Resize:
             self._fit_preview(*(self._zoom_aim or ()))   # a scroll bar coming or going too
@@ -751,10 +1046,20 @@ class IndexSearchWidget(QWidget):
             return True
         if obj is getattr(self, "preview_image", None) and \
                 event.type() == QEvent.MouseButtonDblClick:
+            hit = self._preview_hit             # a list page opened from Properties, too
             item = self.result_table.currentItem()
-            if item is not None:
+            shown = self._logic_shown           # a drawing, from a row or from Properties
+            if shown is not None and self._preview_pixmap is not None:
+                from ui.claude_assistant import logic_diagram
+                logic_diagram.show_viewer(self, shown[1], shown[2])
+            elif hit is not None:
+                self._open_path(hit.db, hit.path)
+            elif item is not None:
                 self._open_file(item, 0)
             return True
+        if obj is getattr(self, "props", None) and event.type() == QEvent.Resize:
+            self._props_timer.start()           # its sheets are fitted to its width
+            return False
         view = self.db_selector.view()
         if obj is view.viewport() and event.type() in (
                 QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
@@ -799,7 +1104,13 @@ class IndexSearchWidget(QWidget):
             self._refresh_selector()
             self.lbl_count.setText(f"Imported {len(added)} database(s). Total: {len(self.db_paths)}")
 
-    def _on_latest_toggled(self, _checked: bool):
+    def _on_group_toggled(self, checked: bool):
+        _save_flag(_GROUP_KEY, checked)
+        if self._last_rows or self._last_dcs:
+            self._show_rows()
+
+    def _on_latest_toggled(self, checked: bool):
+        _save_flag(_LATEST_KEY, checked)
         # Search again, so the list on screen never disagrees with the box.
         if self.db_paths and self.search_input.text().strip():
             self._search()
@@ -849,7 +1160,9 @@ class IndexSearchWidget(QWidget):
         rows.sort(key=lambda hit: hit.loose)
         self._last_rows = rows
         self._last_keyword, self._last_semantic = keyword, semantic_mode
-        self._refill([self._make_item(hit) for hit in rows])
+        self._last_dcs = []
+        self._dcs_seq += 1
+        self._show_rows()
         skipped_note = (
             f" — {len(outdated)} database(s) skipped, built by an older Create DB."
             if outdated else ""
@@ -867,9 +1180,13 @@ class IndexSearchWidget(QWidget):
             apart = sum(hit.loose for hit in rows)
             apart_note = (f": {len(rows) - apart} with the phrase, {apart} in grey "
                           "with every word but not together" if apart else "")
+            folded = sum(len(hit.copies) for hit in rows)
+            copies_note = (f" — {folded} identical cop{'y' if folded == 1 else 'ies'} "
+                           "in other folders shown once (see a row's tooltip)"
+                           if folded else "")
             self.lbl_count.setText(
                 f"Found {len(rows)} result(s) for \"{keyword}\"{latest_note}"
-                f"{apart_note}{capped_note}{skipped_note}"
+                f"{apart_note}{copies_note}{capped_note}{skipped_note}"
             )
             self.btn_group.setEnabled(True)
         else:
@@ -877,6 +1194,336 @@ class IndexSearchWidget(QWidget):
             self.btn_group.setEnabled(False)
         self._report_outdated(outdated)
         self._report_no_embeddings(no_embed)
+        folder = _dcs_folder()
+        if folder:
+            self._start_job(_DcsFind(self._dcs_seq, folder, keyword), self._on_dcs_found)
+        self._card_seq += 1
+        self._card_tag = "" if semantic_mode else tag_data.tag_of(keyword)
+        self._cards, self._card_error, self._sheets = None, "", None
+        self._card_latest = latest_only
+        if self._card_tag:
+            dbs = [db for db in targets if db not in outdated and db not in no_embed]
+            self._start_job(_TagCardJob(self._card_seq, dbs, self._card_tag, latest_only),
+                            self._on_card)
+        self._logic, self._logic_why = None, ""
+        self._logic_on = bool(self._card_tag and folder)
+        if self._logic_on:
+            self._start_job(_TagLogicJob(self._card_seq, folder, self._card_tag), self._on_logic)
+        self._render_props()
+
+    # ── Grouped by function ──────────────────────────────────────
+
+    def _show_rows(self):
+        """Put the last search in the list: grouped by what each document is
+        for (core/doc_category.py), in the order of its CATEGORIES, or as one
+        list, closest match first. Within a group the search's order holds."""
+        rows = self._last_rows
+        if not self.chk_group.isChecked():
+            self._refill([self._make_item(hit) for hit in rows])
+        else:
+            kinds = collections.defaultdict(list)
+            for hit in rows:
+                kinds[hit.category].append(hit)
+            tops = []
+            for cat in doc_category.CATEGORIES:
+                hits = kinds.get(cat.key)
+                if hits:
+                    group = self._make_group(cat, str(len(hits)))
+                    group.addChildren([self._make_item(hit) for hit in hits])
+                    tops.append(group)
+            self._refill(tops)
+            total = len(rows)
+            for i in range(self.result_table.topLevelItemCount()):
+                self._settle_group(self.result_table.topLevelItem(i), total)
+        if self._last_dcs:
+            self._add_dcs_group()
+
+    def _make_group(self, cat, count: str) -> _Group:
+        group = _Group(doc_category.RANK[cat.key], f"{cat.icon}  {cat.label}  ({count})")
+        group.setToolTip(0, cat.tip)
+        font = group.font(0)
+        font.setBold(True)
+        group.setFont(0, font)
+        return group
+
+    def _settle_group(self, group, total: int):
+        """Once in the tree (before, Qt ignores both): the header across every
+        column, and open when it is small or the whole result is."""
+        if isinstance(group, _Group):
+            group.setFirstColumnSpanned(True)
+            group.setExpanded(total <= _GROUP_ALL_OPEN or group.childCount() <= _GROUP_OPEN_MAX)
+
+    def _start_job(self, job: QThread, slot):
+        """Run a background job (DCS lookup, logic drawing, tag card, data
+        sheets); kept referenced until it finishes."""
+        self._dcs_jobs = [j for j in self._dcs_jobs if not j.isFinished()]
+        job.done.connect(slot)
+        self._dcs_jobs.append(job)
+        job.start()
+
+    def _on_dcs_found(self, seq: int, signals: list):
+        if seq != self._dcs_seq or not signals:
+            return                              # another search since, or nothing
+        self._last_dcs = signals
+        self._add_dcs_group()
+        more = "+" if len(signals) >= _DCS_LIMIT else ""
+        self.lbl_count.setText(f"{self.lbl_count.text()} — {len(signals)}{more} "
+                               "signal(s) in the DCS logic")
+
+    def _add_dcs_group(self):
+        """The DCS signals found, as a group of their own: after Logic when the
+        list is grouped, at the end when it is not."""
+        signals = self._last_dcs
+        more = "+" if len(signals) >= _DCS_LIMIT else ""
+        group = self._make_group(doc_category.BY_KEY["dcs"],
+                                 f"{len(signals)}{more} signal{'' if len(signals) == 1 else 's'}")
+        group.addChildren([self._make_signal_item(sig) for sig in signals])
+        table = self.result_table
+        at = table.topLevelItemCount()
+        if self.chk_group.isChecked():
+            for i in range(table.topLevelItemCount()):
+                other = table.topLevelItem(i)
+                if isinstance(other, _Group) and other.rank > group.rank:
+                    at = i
+                    break
+        table.setSortingEnabled(False)          # or the insert lands where the sort says
+        table.insertTopLevelItem(at, group)
+        self._settle_group(group, len(signals))
+        table.setSortingEnabled(True)
+
+    def _make_signal_item(self, sig: dict) -> QTreeWidgetItem:
+        cpu, sheet = sig.get("cpu") or "", sig.get("sheet") or ""
+        item = _Row([sig.get("name") or "", cpu, "", f"sheet {sheet}"])
+        item.setData(0, _LOGIC_ROLE, sig)
+        item.setToolTip(0, f"Controller {cpu}, sheet {sheet}\n{sig.get('ref')}\n"
+                           "Click to draw the logic behind it; double-click to open it large.")
+        return item
+
+    def _preview_logic(self, sig: dict):
+        """Draw the logic behind a DCS signal in the preview panel."""
+        folder = _dcs_folder()
+        if not folder:
+            self._clear_preview("No DCS folder is set in Data Brain any more.")
+            return
+        self._clear_preview(f"Drawing the logic behind {sig.get('name')}…")
+        self._logic_shown = None
+        self._start_job(_DcsTree(self._preview_seq, folder, sig), self._on_logic_tree)
+
+    def _on_logic_tree(self, seq: int, sig: dict, tree, error: str):
+        if seq != self._preview_seq:
+            return                              # the selection has moved on
+        name = sig.get("name")
+        if not tree:
+            self._clear_preview(f"No logic to draw for {name}: " + (
+                error or "nothing on its sheet produces it - it is an input "
+                         "or comes from another sheet."))
+            return
+        try:
+            from ui.claude_assistant import logic_diagram
+            diagrams = logic_diagram.parse(tree)
+        except Exception:                       # Data Brain's package failed to load
+            logic_diagram, diagrams = None, None
+        if not diagrams:
+            lines = tree.splitlines()
+            self._clear_preview(f"{name} - the logic could not be drawn; as text:\n"
+                                + "\n".join(lines[:14]) + ("\n…" if len(lines) > 14 else ""))
+            return
+        diagram = diagrams[0]
+        image, _w, _h = logic_diagram.render(diagram, 1.0, 2.0)
+        image.setDevicePixelRatio(1.0)
+        # A white page under the drawing, which is transparent: the panel is
+        # dark under most themes.
+        page = QImage(image.size(), QImage.Format_RGB32)
+        page.fill(Qt.white)
+        painter = QPainter(page)
+        painter.drawImage(0, 0, image)
+        painter.end()
+        self._preview_pixmap = QPixmap.fromImage(page)
+        self._preview_base = self._preview_pixmap.size()
+        self._preview_notches, self._zoom_aim = 0.0, None
+        self._preview_scale, self._scale_cap = 1.0, math.inf
+        self._fit_preview()
+        self._logic_shown = (sig.get("ref"), diagram, tree)
+        self.lbl_preview.setText(f"{name} - {sig.get('cpu')}, sheet {sig.get('sheet')}. "
+                                 "Ctrl+wheel to zoom; double-click to open it large.")
+        if self._open_logic == sig.get("ref"):
+            self._open_logic = None
+            logic_diagram.show_viewer(self, diagram, tree)
+
+    # ── Properties ───────────────────────────────────────────────
+
+    def _on_card(self, seq: int, cards: list, error: str):
+        if seq != self._card_seq:
+            return                              # another search since
+        self._cards, self._card_error = cards, error
+        self._render_props()
+        self._start_job(_TagSheetsJob(seq, cards, self._card_tag, self._card_latest),
+                        self._on_sheets)
+
+    def _on_logic(self, seq: int, conditions: list, why: str):
+        if seq != self._card_seq:
+            return
+        self._logic, self._logic_why = conditions, why
+        self._render_props()
+
+    def _on_sheets(self, seq: int, sheets: list):
+        if seq != self._card_seq:
+            return
+        self._sheets = sheets
+        self.props.pictures = [
+            QImage(data, w, h, 3 * w, QImage.Format_RGB888).copy()
+            for data, w, h in (sheet.image for _db, sheet in sheets)]
+        self._render_props()
+
+    def _render_props(self):
+        self._card_rows = []
+        self.props.setVisible(bool(self._card_tag))
+        self._props_width = self.props.picture_width()
+        where = self.props.verticalScrollBar().value()
+        self.props.setHtml(self._card_html() + self._logic_html() + self._sheets_html()
+                           if self._card_tag else "")
+        self.props.verticalScrollBar().setValue(where)
+
+    def _refit_props(self):
+        if self._sheets and self.props.picture_width() != self._props_width:
+            self._render_props()
+
+    def _logic_html(self) -> str:
+        """The DCS logic of the tag: what stops, inhibits or starts a motor,
+        opens or closes a valve, a measurement's alarm settings. A click
+        draws the logic in the preview."""
+        if not self._logic_on:
+            return ""
+        esc = html.escape
+
+        def muted(text):
+            return f'<span style="color:{_LOOSE_INK}">{esc(text)}</span>'
+
+        if self._logic is None:
+            return f"<p>{muted('Reading the DCS logic…')}</p>"
+        if not self._logic:
+            # Said only of a tag the IO list puts in the DCS: of any other, it goes without saying.
+            known = any(k.label == "DCS" for _db, c in self._cards or [] for k in c.keys)
+            return f"<p>{muted('DCS logic: ' + self._logic_why)}</p>" if known and self._logic_why else ""
+        rows = []
+        for i, c in enumerate(self._logic):
+            ink = ("#DC2626" if c.label.startswith("Forced") else
+                   "#D97706" if "inhibited" in c.label or c.label.startswith("DCS alarm") else "")
+            style = f" style='color:{ink}'" if ink else ""
+            link = (f"<a href='dcs:{i}' title='Draw the logic in the preview'>logic</a>"
+                    if c.ref else "")
+            rows.append(f"<tr><td{style}><b>{esc(c.label)}</b></td>"
+                        f"<td>{esc(c.text)}<br>{muted(f'{c.cpu}, sheet {c.sheet}')}</td>"
+                        f"<td align='right'>{link}</td></tr>")
+        return ("<h3 style='margin-bottom:0'>DCS logic</h3>"
+                "<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows) + "</table>")
+
+    def _sheets_html(self) -> str:
+        """The first page of each data sheet; a click opens it in the preview."""
+        if not self._sheets:
+            # Said while they are looked for; nothing when there are none.
+            return (f"<p><span style='color:{_LOOSE_INK}'>Looking for data sheets…</span></p>"
+                    if self._cards is not None and self._sheets is None else "")
+        out, tag = ["<h3 style='margin-bottom:0'>Data sheet</h3>"], self._card_tag
+        for i, (_db, sheet) in enumerate(self._sheets):
+            if sheet.tag != tag:
+                tag = sheet.tag
+                kind, _group = tag_data.describe(tag)
+                out.append(f"<p style='margin-bottom:0'><b>{html.escape(tag)}</b> "
+                           f"{html.escape(kind)}</p>")
+            title = html.escape(_list_title(sheet.doc))
+            out.append(f"<p style='margin-bottom:2px'><a href='sheet:{i}'>{title}, "
+                       f"p.{sheet.spots[0].page}</a></p>"
+                       f"<p style='margin-top:0'><a href='sheet:{i}'>"
+                       f"<img src='sheet:{i}' width='{self._props_width}'></a></p>")
+        return "".join(out)
+
+    def _card_html(self) -> str:
+        """What matters most about the tag searched and nothing else: trip and
+        alarm points, a valve's or a motor's data, each with the page of the
+        list it was read from."""
+        esc = html.escape
+
+        def muted(text):
+            return f'<span style="color:{_LOOSE_INK}">{esc(text)}</span>'
+
+        def head(kind, description=""):
+            what = " · ".join(t for t in (kind, description) if t)
+            return (f"<h3 style='margin-bottom:0'>{esc(self._card_tag)}</h3>"
+                    f"<p style='margin-top:2px'>{esc(what)}</p>")
+
+        kind, _group = tag_data.describe(self._card_tag)
+        if self._cards is None:
+            return head(kind) + f"<p>{muted('Reading the lists…')}</p>"
+        cards = [(db, c) for db, c in self._cards if c.keys]
+        out = []
+        for db, card in cards:
+            out.append(head(card.kind, card.description))
+            if len(cards) > 1:
+                out.append(f"<p>{muted(os.path.basename(db))}</p>")
+            rows, sources = [], []
+            for key in card.keys:
+                self._card_rows.append((db, key.row))
+                title = _list_title(key.row.doc)
+                if title not in sources:
+                    sources.append(title)
+                ink = next((c for word, c in _POINT_INK.items() if key.label.startswith(word)), "")
+                style = f" style='color:{ink}'" if ink else ""
+                note = f"<br>{muted(key.note)}" if key.note else ""
+                rows.append(
+                    f"<tr><td{style}><b>{esc(key.label)}</b></td>"
+                    f"<td><b>{esc(key.value)}</b>{note}</td>"
+                    f"<td align='right'><a href='row:{len(self._card_rows) - 1}' "
+                    f"title='{esc(title, quote=True)}'>p.{key.row.page}</a></td></tr>")
+            out.append("<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows)
+                       + "</table><p>" + muted("From " + "; ".join(sources)) + "</p>")
+        if not cards:
+            out.append(head(kind, next((c.description for _db, c in self._cards if c.description), "")))
+            scans = sum(c.scans for _db, c in self._cards)
+            text = "No set point or rating for it in the lists of this database."
+            if scans:
+                text += f" {scans} list page{'s' if scans > 1 else ''} naming it could not be read: scanned."
+            out.append(f"<p>{muted(text)}</p>")
+        if self._card_error:
+            out.append(f"<p>{muted(self._card_error)}</p>")
+        return "".join(out)
+
+    def _on_props_link(self, url):
+        """A value's page or a data sheet: show it in the preview, the tag
+        boxed, whether or not the document is among the results."""
+        kind, _, number = url.toString().partition(":")
+        if kind == "dcs":
+            try:
+                c = (self._logic or [])[int(number)]
+            except (ValueError, IndexError):
+                return
+            self._preview_seq += 1
+            self._preview_next, self._open_logic, self._linked = None, None, None
+            self._preview_logic({"name": c.name, "ref": c.ref, "cpu": c.cpu, "sheet": c.sheet})
+            return
+        try:
+            db, source = {"row": self._card_rows, "sheet": self._sheets or []}[kind][int(number)]
+        except (KeyError, ValueError, IndexError):
+            return
+        is_sheet = kind == "sheet"
+        page = source.spots[0].page if is_sheet else source.page
+        hit = _Hit(source.doc, source.path, ".pdf", "", 0, None, 0, db, "", False, str(page))
+        self._preview_seq += 1
+        self._preview_next, self._open_logic = None, None
+        self._clear_preview(f"Opening page {page} of {_list_title(source.doc)}…")
+        self._preview_hit, self._linked, self._linked_sheet = hit, hit, is_sheet
+        self._queue_preview(_PreviewJob(self._preview_seq, hit, self._card_tag,
+                                        list(source.spots) if is_sheet else None,
+                                        whole=self._whole()))
+
+    def _on_sheet(self) -> bool:
+        """Whether the preview holds a data sheet opened from the panel; ◀ ▶
+        then turn its pages."""
+        return self._linked_sheet and self._preview_hit is not None \
+            and self._preview_hit is self._linked
+
+    def _whole(self) -> bool:
+        return self.btn_whole.isChecked() or self._on_sheet()
 
     def _on_mode_changed(self):
         semantic_mode = self.mode_selector.currentData() == "semantic"
@@ -945,37 +1592,33 @@ class IndexSearchWidget(QWidget):
     def _make_item(self, hit: _Hit, label: str = "") -> QTreeWidgetItem:
         rev = f"{hit.revision} (superseded)" if hit.superseded else hit.revision
         source = doc_source.source_label(hit.is_scanned, hit.ocr)
-        item = _Row([label or hit.name, hit.system_code, rev, source, hit.pages])
+        item = _Row([label or hit.name, hit.system_code, rev, hit.pages])
         item.setData(_COL_PAGES, _PAGE_COUNT_ROLE, len(doc_source.page_set(hit.pages)))
         item.setData(0, Qt.UserRole, hit.db)
         item.setData(0, _PATH_ROLE, hit.path)
         item.setData(0, _HIT_ROLE, hit)
-        item.setToolTip(0, hit.path)
+        tip = f"{hit.path}\nSource: {source} - " + \
+            doc_source.source_tip(hit.is_scanned, hit.ocr, hit.page_count)
+        if hit.copies:
+            tip += "\n\nIdentical copies, shown as this one row:\n" + "\n".join(hit.copies)
+        item.setToolTip(0, tip)
         if hit.pages:                             # the whole list, however narrow the column
             item.setToolTip(_COL_PAGES, hit.pages)
-        # Coloured for the page it sits on: the results tree is dark under most
-        # themes, where a colour chosen against white would not read.
-        item.setForeground(_COL_SOURCE, QColor(
-            doc_source.source_colour(source, themes.light_page())))
-        item.setToolTip(_COL_SOURCE,
-                        doc_source.source_tip(hit.is_scanned, hit.ocr, hit.page_count))
         if hit.superseded:
             item.setToolTip(_COL_REV, "A later revision of this document is in the database.")
         if hit.loose:
-            # Mid grey reads on the light and the dark results trees alike;
-            # Source keeps its own colour.
+            # Mid grey reads on the light and the dark results trees alike.
             font = item.font(0)
             font.setItalic(True)
             for col in range(len(_COLUMNS)):
                 item.setFont(col, font)
-                if col != _COL_SOURCE:
-                    item.setForeground(col, QColor(_LOOSE_INK))
-            item.setToolTip(0, f"{hit.path}\n{_LOOSE_TIP}")
+                item.setForeground(col, QColor(_LOOSE_INK))
+            item.setToolTip(0, f"{tip}\n{_LOOSE_TIP}")
         return item
 
     def _copy_name(self):
         item = self.result_table.currentItem()
-        if item:
+        if item is not None and not isinstance(item, _Group):
             QApplication.clipboard().setText(item.text(0))
             orig = self.copy_name_btn.text()
             self.copy_name_btn.setText("✅ Copied")
@@ -1063,11 +1706,23 @@ class IndexSearchWidget(QWidget):
         return header
 
     def _open_file(self, item: QTreeWidgetItem, _column: int):
+        sig = item.data(0, _LOGIC_ROLE)
+        if sig is not None:
+            shown = self._logic_shown
+            if shown is not None and shown[0] == sig.get("ref"):
+                from ui.claude_assistant import logic_diagram
+                logic_diagram.show_viewer(self, shown[1], shown[2])
+            else:
+                self._open_logic = sig.get("ref")   # opened once it is drawn
+            return
         db_path = item.data(0, Qt.UserRole)
         if not db_path:
             return  # group/dupe header row — nothing to open
+        self._open_path(db_path, item.data(0, _PATH_ROLE))
+
+    def _open_path(self, db_path: str, relative_path: str):
         try:
-            abs_path = _absolute_path(db_path, item.data(0, _PATH_ROLE))
+            abs_path = _absolute_path(db_path, relative_path)
             if abs_path:
                 if os.path.exists(abs_path):
                     os.startfile(abs_path)
@@ -1084,6 +1739,7 @@ class IndexSearchWidget(QWidget):
                                          "on its page."):
         self._preview_hit, self._spots, self._spot_index = None, [], 0
         self._preview_pixmap, self._zoom_aim = None, None
+        self._logic_shown = None
         self._sharpen_timer.stop()
         self._fit_preview()
         self.lbl_preview.setStyleSheet(_CAPTION_PLAIN)
@@ -1096,6 +1752,11 @@ class IndexSearchWidget(QWidget):
         """Show where the keyword is on the page of the row just selected."""
         self._preview_seq += 1                  # whatever is still drawing is stale now
         self._preview_next = None               # and so is whatever was waiting
+        self._open_logic = None
+        sig = item.data(0, _LOGIC_ROLE) if item is not None else None
+        if sig is not None:
+            self._preview_logic(sig)
+            return
         hit = item.data(0, _HIT_ROLE) if item is not None else None
         if hit is None:                         # nothing selected, or a group header
             self._clear_preview()
@@ -1121,7 +1782,7 @@ class IndexSearchWidget(QWidget):
         self._preview_seq += 1
         self._queue_preview(_PreviewJob(self._preview_seq, self._preview_hit,
                                         self._last_keyword, self._spots,
-                                        self._spot_index, self.btn_whole.isChecked()))
+                                        self._spot_index, self._whole()))
 
     def _queue_preview(self, job: _PreviewJob):
         """Start job, or keep it as the next one while another runs. PyMuPDF
@@ -1166,13 +1827,19 @@ class IndexSearchWidget(QWidget):
         self._fit_preview()
         self.btn_prev_spot.setEnabled(len(spots) > 1)
         self.btn_next_spot.setEnabled(len(spots) > 1)
-        self.btn_whole.setEnabled(True)
+        self.btn_whole.setEnabled(not self._on_sheet())     # always whole
         # A page shown unmarked looks like a fault unless the reason stands out.
-        self.lbl_preview.setStyleSheet(_CAPTION_PLAIN if spots[index].marked
+        self.lbl_preview.setStyleSheet(_CAPTION_PLAIN if spots[index].marked or self._on_sheet()
                                        else _CAPTION_UNMARKED)
-        self.lbl_preview.setText(self._caption(spots[index], index, len(spots)))
+        caption = self._caption(spots[index], index, len(spots))
+        if self._linked is not None and self._preview_hit is self._linked:
+            # Not the row selected: say whose page it is.
+            caption = f"{_list_title(self._linked.name)} - {caption}"
+        self.lbl_preview.setText(caption)
 
     def _caption(self, spot, index: int, count: int) -> str:
+        if self._on_sheet():
+            return f"Page {spot.page}" + (f" ({index + 1} of {count})" if count > 1 else "")
         if spot.marked:
             where = f"Page {spot.page}"
             return where + (f" - place {index + 1} of {count}" if count > 1 else "")
@@ -1253,7 +1920,7 @@ class IndexSearchWidget(QWidget):
         self._preview_seq += 1
         self._queue_preview(_PreviewJob(self._preview_seq, self._preview_hit,
                                         self._last_keyword, self._spots,
-                                        self._spot_index, self.btn_whole.isChecked(),
+                                        self._spot_index, self._whole(),
                                         scale=math.ceil(want * 2) / 2))
 
 

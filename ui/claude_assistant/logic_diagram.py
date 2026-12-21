@@ -903,10 +903,16 @@ def open_viewer(parent, href: str) -> bool:
     found = lookup(href)
     if found is None:
         return False
-    viewer = _Viewer(parent, *found)
+    show_viewer(parent, *found)
+    return True
+
+
+def show_viewer(parent, diagram: Diagram, source: str) -> None:
+    """Open diagram in its own window; source is the outline it was read
+    from, for "Copy tree as text". DB Search calls this for a DCS signal."""
+    viewer = _Viewer(parent, diagram, source)
     viewer.show()
     viewer.raise_()
-    return True
 
 
 def _viewer_class():

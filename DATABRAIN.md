@@ -52,7 +52,7 @@ CREATE TABLE files (
 
 > **Lưu ý:** Có 1 bản ghi đặc biệt `name = 'BASE_PATH'` lưu thư mục gốc — luôn loại trừ khi đếm hoặc tìm kiếm file thực.
 
-Một `doc_number` có thể ứng với **nhiều file**: nhiều revision của cùng tài liệu, hoặc cùng revision ở hai định dạng (PDF + DWG). Xem bảng `doc_revisions` để biết file nào là bản mới nhất.
+Một `doc_number` có thể ứng với **nhiều file**: nhiều revision của cùng tài liệu, cùng revision ở hai định dạng (PDF + DWG), các tập khác nhau của một bộ (Vol 1/2/3, Part 1–4 — nội dung khác nhau, **không** phải bản trùng), hoặc **bản sao y hệt** nằm ở thư mục khác (cùng tên file, cùng `file_size_kb`, cùng `page_count`). Xem bảng `doc_revisions` để biết file nào là bản mới nhất, và mục "Mặc định" dưới phần Cách Query.
 
 ### Bảng `chunks` — nội dung đã chia nhỏ (dùng cho Cowork)
 ```sql
@@ -89,7 +89,7 @@ CREATE TABLE doc_revisions (
 
 - Thứ tự revision app đang dùng: chữ cái `A` < `B` < `B1` < … < `Z`, rồi số `0` < `1` < `2` …, rồi as-built `AB0` < `AB1` … Đây là **giả định của bộ index**, chưa đối chiếu với quy trình kiểm soát tài liệu; nếu thứ tự quan trọng cho câu trả lời thì nói rõ điều đó.
 - `is_latest = NULL` khi file không có mã tài liệu, hoặc revision không xếp hạng được (vd `AE`). NULL là "không biết", **không** phải "đã cũ" — đừng loại các file này.
-- Tài liệu chỉ có một file luôn là `is_latest = 1`. Hai file cùng revision cao nhất (PDF + DWG) đều là 1.
+- Tài liệu chỉ có một file luôn là `is_latest = 1`. Hai file cùng revision cao nhất (PDF + DWG, hoặc hai bản sao y hệt) đều là 1 — lọc `is_latest` **không** loại được bản sao.
 
 ### Bảng `kks_tags` — mã thiết bị KKS tìm thấy trong nội dung
 ```sql
@@ -106,7 +106,7 @@ CREATE TABLE kks_tags (
 Mỗi tag xuất hiện **một dòng cho mỗi chunk** có nó (nhắc nhiều lần trong cùng chunk vẫn một dòng).
 
 ### `tag_boxes`
-Where a page read by OCR shows each tag: `file_id`, `page`, `tag_norm`, `x0, y0, x1, y1` (fractions 0-1 of the page). It exists so DB Search can show the spot; it holds nothing `kks_tags` does not, so answer tag questions from `kks_tags`. Databases built before it lack the table.
+Where a drawing sheet, or a page read by OCR, shows each tag: `file_id`, `page`, `tag_norm`, `x0, y0, x1, y1` (fractions 0-1 of the page). It exists so DB Search can show the spot; it holds nothing `kks_tags` does not, so answer tag questions from `kks_tags`. Databases built before it lack the table.
 
 ### Virtual tables (FTS5)
 - `files_fts` — FTS index trên `files(name, doc_number, system_code, content)`
@@ -126,7 +126,7 @@ Where a page read by OCR shows each tag: `file_id`, `page`, `tag_norm`, `x0, y0,
 | Bộ phận | 2 chữ + 2 số | `XB01` |
 
 - Chỉ tiền tố `00`, `10`, `20` được nhận là tag. KKS không dùng chữ `I` và `O`, và chỉ chữ in hoa được tính.
-- Giữa các phần có thể có dấu cách hoặc gạch ngang. Luôn query trên `tag_norm`: viết hoa, bỏ hết dấu cách và gạch ngang. Ví dụ `10hac10 aa001` → `10HAC10AA001`.
+- Giữa các phần có thể có dấu cách (kể cả hai dấu cách hoặc dấu cách không ngắt) hoặc gạch ngang. Luôn query trên `tag_norm`: viết hoa, bỏ hết dấu cách và gạch ngang. Ví dụ `10hac10 aa001` → `10HAC10AA001`.
 - Tag viết **không có** tiền tố đơn vị (vd `HBK11CP002`) không có trong `kks_tags`.
 - `_0LAC30AP010` hay `*0LAB11` là cách vendor viết "cùng tag cho cả hai tổ máy" — **không** phải tag `00`, và không có trong `kks_tags`. Tìm các dạng này bằng `chunks_fts`.
 - Phần hệ thống của tag thường trùng với `system_code` của tài liệu: `LAC` là bơm cấp, `HNC` là quạt khói, `HLB` là quạt gió. Nên với tag `10LAC…` có thể tìm thêm tài liệu `system_code = 'LAC'`.
@@ -135,12 +135,27 @@ Where a page read by OCR shows each tag: `file_id`, `page`, `tag_norm`, `x0, y0,
 
 ## Cách Query
 
+### Mặc định: chỉ bản revision mới nhất, mỗi tài liệu một lần
+**Mọi query có `files f` đều thêm điều kiện này**, như các mẫu dưới đây. Nó loại các file đã bị thay thế, nhưng giữ lại file `is_latest` NULL (không xác định được revision):
+```sql
+  AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
+```
+Chỉ bỏ điều kiện này khi:
+- người dùng hỏi về revision, lịch sử sửa đổi, hoặc so sánh các bản; hoặc
+- bản mới nhất không có kết quả. Khi đó mới tìm trong bản cũ, và nói rõ là đang trích bản đã bị thay thế.
+
+Thông số cài đặt, setpoint và quy trình phải lấy từ bản mới nhất. Nếu buộc phải trích bản cũ thì ghi rõ revision và nói là đã bị thay thế.
+
+**Bản sao y hệt là một tài liệu.** Cùng tên file, cùng `file_size_kb`, cùng `page_count`, chỉ khác thư mục: nội dung giống nhau, nên chỉ đọc và trích một bản, đừng liệt kê hai lần. Khi liệt kê theo file, gộp bằng `GROUP BY lower(f.name), f.file_size_kb, f.page_count`. Đừng gộp các tập khác nhau (Vol 1/2/3, Part 1–4): tên khác nhau nên câu gộp trên tự để riêng.
+
 ### Tìm file theo tên / doc number / system code
 ```sql
-SELECT name, path, doc_number, lot, discipline, system_code, revision, is_scanned
+SELECT MIN(name) name, MIN(path) path, doc_number, lot, discipline, system_code, revision, is_scanned
 FROM files
 WHERE id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH 'IDF*')
   AND name != 'BASE_PATH'
+  AND id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
+GROUP BY lower(name), file_size_kb, page_count
 ORDER BY lot, name
 LIMIT 20;
 ```
@@ -152,16 +167,11 @@ FROM chunks_fts
 JOIN chunks c ON c.id = chunks_fts.rowid
 JOIN files f ON f.id = c.file_id
 WHERE chunks_fts MATCH 'lube oil temperature*'
+  AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
 ORDER BY rank
 LIMIT 10;
 ```
-
-### Chỉ lấy bản revision mới nhất
-Thêm điều kiện này vào bất kỳ query nào có `files f`. Nó loại các file đã bị thay thế, nhưng giữ lại file `is_latest` NULL:
-```sql
-  AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
-```
-Thông số cài đặt, setpoint và quy trình phải lấy từ bản mới nhất. Nếu buộc phải trích bản cũ thì ghi rõ revision và nói là đã bị thay thế.
+Hai bản sao y hệt cho hai dòng giống nhau ở đây: coi là một.
 
 ### Các revision của 1 tài liệu
 ```sql
@@ -196,35 +206,41 @@ ORDER BY c.chunk_index;
 ```
 
 ### Tra mã KKS
-Tài liệu nào nhắc tới một tag, ở trang nào:
+Tài liệu nào nhắc tới một tag, ở trang nào (mỗi tài liệu một dòng; `id` dùng cho `page_image`):
 ```sql
-SELECT f.doc_number, f.name, f.revision, k.tag, k.page, dr.is_latest
+SELECT MIN(f.id) id, f.doc_number, MIN(f.name) name, f.revision,
+       GROUP_CONCAT(DISTINCT k.page) pages
 FROM kks_tags k
 JOIN files f ON f.id = k.file_id
-LEFT JOIN doc_revisions dr ON dr.file_id = f.id
 WHERE k.tag_norm = '10HAC10AA001'
-ORDER BY f.doc_number, k.page
+  AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
+GROUP BY lower(f.name), f.file_size_kb, f.page_count
+ORDER BY f.doc_number
 LIMIT 50;
 ```
 
 Cả một hệ thống — dùng `GLOB` (phân biệt hoa thường, dùng được index) với dấu `*` ở cuối:
 ```sql
-SELECT f.doc_number, f.name, COUNT(*) n, GROUP_CONCAT(DISTINCT k.page) pages
+SELECT MIN(f.id) id, f.doc_number, MIN(f.name) name, COUNT(DISTINCT k.tag_norm) n,
+       GROUP_CONCAT(DISTINCT k.page) pages
 FROM kks_tags k
 JOIN files f ON f.id = k.file_id
 WHERE k.tag_norm GLOB '10HAC10*'
-GROUP BY f.id
+  AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
+GROUP BY lower(f.name), f.file_size_kb, f.page_count
 ORDER BY n DESC
 LIMIT 20;
 ```
 
-Danh sách thiết bị dưới một hệ thống:
+Danh sách thiết bị dưới một hệ thống (`n_docs` đếm mỗi tài liệu một lần, bỏ bản cũ và bản sao):
 ```sql
-SELECT tag_norm, COUNT(DISTINCT file_id) n_docs
-FROM kks_tags
-WHERE tag_norm GLOB '10HAC10*'
-GROUP BY tag_norm
-ORDER BY tag_norm
+SELECT k.tag_norm, COUNT(DISTINCT lower(f.name)) n_docs
+FROM kks_tags k
+JOIN files f ON f.id = k.file_id
+WHERE k.tag_norm GLOB '10HAC10*'
+  AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
+GROUP BY k.tag_norm
+ORDER BY k.tag_norm
 LIMIT 100;
 ```
 
@@ -236,6 +252,7 @@ JOIN chunks c ON c.id = k.chunk_id
 JOIN files f ON f.id = k.file_id
 WHERE k.tag_norm = '10HAC10AA001'
   AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
+GROUP BY lower(f.name), f.file_size_kb, f.page_count, c.chunk_index
 LIMIT 10;
 ```
 
@@ -250,9 +267,10 @@ phần nhận được là toàn bộ.
 
 Đo độ dài trước:
 ```sql
-SELECT doc_number, LENGTH(content) n_chars
+SELECT id, doc_number, LENGTH(content) n_chars
 FROM files
-WHERE doc_number = 'VP1-C-L3-G-HNC-50056';
+WHERE doc_number = 'VP1-C-L3-G-HNC-50056'
+  AND id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0);
 ```
 
 Rồi đọc từng đoạn 4.000 ký tự bằng `substr` (đoạn 1 bắt đầu ở 1, đoạn 2 ở 4001,
@@ -260,7 +278,7 @@ Rồi đọc từng đoạn 4.000 ký tự bằng `substr` (đoạn 1 bắt đ�
 ```sql
 SELECT substr(content, 1, 4000) AS part
 FROM files
-WHERE doc_number = 'VP1-C-L3-G-HNC-50056';
+WHERE id = 1234;          -- id của bản mới nhất, lấy từ query trên
 ```
 
 Với tài liệu dài, **đọc theo `chunks` gần như luôn tốt hơn**: chunk đã được cắt
@@ -398,14 +416,16 @@ thành tên thiết bị:
 SELECT name, doc_number
 FROM files
 WHERE system_code = 'HDC'
+  AND id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
 LIMIT 15;
 ```
 
 Tên thiết bị → code, xếp theo số tài liệu:
 ```sql
-SELECT system_code, COUNT(*) n
+SELECT system_code, COUNT(DISTINCT lower(name)) n
 FROM files
 WHERE name LIKE '%condenser%'
+  AND id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
 GROUP BY system_code
 ORDER BY n DESC
 LIMIT 10;
@@ -436,6 +456,7 @@ FROM chunks_fts
 JOIN chunks c ON c.id = chunks_fts.rowid
 JOIN files f ON f.id = c.file_id
 WHERE chunks_fts MATCH '[từ khóa sự cố]*'
+  AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)
 ORDER BY rank LIMIT 15;
 ```
 Nếu sự cố gắn với một thiết bị có mã KKS, tra `kks_tags` trước (mục *Tra mã KKS*): nó chỉ thẳng tới tài liệu và trang nhắc tới thiết bị đó.
@@ -471,6 +492,6 @@ Báo cáo vận hành VP1 gồm các phần:
 - Tra thiết bị theo mã KKS bằng `kks_tags`, không bằng `MATCH`
 - Lấy thông số từ bản revision mới nhất; khi trích bản đã bị thay thế thì nói rõ
 - File `ocr > 0` có trang đọc bằng OCR (`ocr` = số trang) — nội dung các trang đó có thể có lỗi nhận dạng ký tự. `is_scanned = 1 AND ocr = 0` là bản scan **chưa** OCR: chỉ tên file tìm được, nội dung trống — đừng kết luận "tài liệu không nhắc tới X". Database cũ chưa có cột `ocr`: khi đó dùng `is_scanned`
-- A drawing sheet OCR'd with Create DB's "OCR drawings" (P&IDs whose labels are AutoCAD SHX strokes, scanned drawings) ends its page text with a `[KKS] 10MAW85 AA001 | 10MAW65 AA001 | ...` line: the tags read off the drawing, two-line labels (system part over or beside the equipment part) put back together by position. These tags are in `kks_tags` with the page, so a tag lookup finds the sheet; a tag can still be missing if OCR could not read its label
+- A drawing sheet OCR'd with Create DB's "OCR drawings" (P&IDs whose labels are AutoCAD SHX strokes, scanned drawings) ends its page text with a `[KKS] 10MAW85 AA001 | 10MAW65 AA001 | ...` line: the tags read off the drawing, two-line labels (system part over or beside the equipment part) put back together by position. A P&ID with a real text layer ends in the same line for the tags it writes as two labels; those were not read by OCR, so their characters are exact. All these tags are in `kks_tags` with the page, so a tag lookup finds the sheet; a tag can still be missing if OCR could not read its label
 - Khi trích dẫn trong báo cáo, ghi rõ: `Doc: [doc_number] Rev [revision], p. [page], Section: [heading]`. Lấy trang từ `page_start`–`page_end` của chunk, hoặc `kks_tags.page`; bỏ phần trang khi nó là NULL (Word/Excel), đừng tự đoán
 - DB không chứa hình ảnh — nếu cần bản vẽ P&ID thì phải mở file gốc

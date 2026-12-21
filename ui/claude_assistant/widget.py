@@ -37,8 +37,9 @@ from ui.claude_assistant.neural_orb_widget import (
 from ui.claude_assistant.orb_controls import OrbControls
 from ui.claude_assistant.sources_panel import CitedSource, CitedSourcesPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
-from ui.claude_assistant import (attachments, chat_render, copilot, history,
-                                 trend_import, web_research)
+from ui.claude_assistant import (attachments, chat_render, copilot, form_fill,
+                                 history, trend_import, web_research)
+from ui.claude_assistant.create_file_dialog import CreateFileDialog
 from ui.claude_assistant import logic_diagram
 
 def _load_saved_paths() -> dict:
@@ -136,13 +137,15 @@ _ACTIONS = [
     # 🪪, so it drew as an empty box. This is also the icon proposal E gives it.
     ("📇", "Quick Card",  "",                                1, "quickcard"),
     ("🔧", "Work Pack",   "",                                1, "workpackage"),
+    # Beside Work Pack, the other mode that ends in a file: this one in a form
+    # of the user's own (form_fill.py), picked in a dialog of its own.
+    ("📄", "Create File", "",                                1, "form"),
     # State 5 rather than the 2 this used to share with Diagnose: it is the warm
     # red->yellow one, and Trend Data was the mode with no look of its own.
     ("📈", "Trend Data",  "",                                5, "trend"),
     # The one mode that does not read this plant's documents at all: it answers
     # from the live web and has to show where each sentence came from. Last in
-    # the list on purpose -- it takes the full width of the grid's final row,
-    # which is also how it reads as the odd one out.
+    # the list on purpose, so it sits apart from the modes that read the DB.
     ("🌐", "Web Ask",     "",                                1, "web"),
 ]
 
@@ -178,6 +181,7 @@ _PANEL_JSON = {
     "report":      copilot.extract_report_json,
     "quickcard":   copilot.extract_quickcard_json,
     "workpackage": copilot.extract_workpackage_json,
+    "form":        form_fill.extract_spec,
 }
 
 # Saved turns that "Ask again" can repeat from the question alone. A report is
@@ -1046,9 +1050,9 @@ class ClaudeAssistantWidget(QWidget):
 
         The tiles keep the order they have in _ACTIONS, which fills the grid the
         way E has it -- Find Docs beside Make Report, Diagnose beside Quick
-        Card, Work Pack beside Trend Data. An odd tile at the end takes the whole
-        last row rather than leaving a hole beside it, which is where Web Ask
-        sits.
+        Card -- then Work Pack beside Create File, the two that end in a file,
+        and Trend Data beside Web Ask. An odd tile at the end would take the
+        whole last row rather than leave a hole beside it.
         """
         col = QWidget()
         # One step darker than the orb's ground, so the white tiles stand off it
@@ -1279,6 +1283,11 @@ class ClaudeAssistantWidget(QWidget):
     # ── Helpers ───────────────────────────────────────────────────────
     def _on_action(self, prefix: str, state: int, mode: str = "chat"):
         """Bấm action button: đổi orb state + chế độ + pre-fill input."""
+        # Create File starts an agent straight from its dialog, so a click while
+        # an answer is still coming would start a second one -- and setting
+        # _mode here would hand the running answer to the wrong renderer.
+        if mode == "form" and self._busy():
+            return
         self._set_jarvis(state)
         self._mode = mode
 
@@ -1316,6 +1325,24 @@ class ClaudeAssistantWidget(QWidget):
             self._inp_msg.setPlaceholderText(
                 "Describe the job… e.g. Replace IDF-A bearing (Enter to build package)"
             )
+        elif mode == "form":
+            self._show_diag_panel(False)
+            if not self._db_path:
+                self._mode = "chat"
+                self._append(
+                    '<p style="color:#dc2626;margin:4px 0">'
+                    '⚠️ Please select a DB file first: the form is filled from it.</p>'
+                )
+                return
+            dlg = CreateFileDialog(self, self._inp_msg.text().strip())
+            if dlg.exec() == QDialog.Accepted:
+                request, template = dlg.values()
+                self._inp_msg.clear()
+                self._run_create_file(request, template)
+            else:
+                self._mode = "chat"
+                self._set_jarvis(0)
+            return
         elif mode == "trend":
             if not self._db_path:
                 self._mode = "chat"
@@ -2051,6 +2078,102 @@ class ClaudeAssistantWidget(QWidget):
             attached, zoom=bool(self._db_path or self._dcs_folder))
         self._run_agent(prompt, options)
 
+    def _run_create_file(self, request: str, template: str) -> None:
+        """📄 Create File: research the request, then fill a copy of the form.
+
+        The agent is given the form's outline -- every field with an address --
+        and answers with a JSON list of what goes where; _on_done writes the
+        file. A PDF form is also opened to its Read, since the agent has to see
+        a layout it is about to rebuild.
+        """
+        try:
+            outline = form_fill.outline(template)
+        except Exception as exc:                        # noqa: BLE001 -- a bad file
+            self._mode = "chat"
+            self._append(
+                '<p style="color:#dc2626;margin:4px 0"><b>Could not read the form '
+                f'{_esc_html(os.path.basename(template))}:</b> {_esc_html(exc)}</p>')
+            return
+        self._mode = "form"
+        self._form_template = template
+        self._form_outline = outline
+        self._form_retried = False
+        form_fill.mark_used(template)
+
+        attached = list(self._attachments)
+        names = [a.name for a in attached]
+        self._echo_user(f"📄 {request}   ·   {os.path.basename(template)}", names)
+        self._begin_turn(request, "form", template=os.path.basename(template),
+                         **({"attachments": names} if names else {}))
+        self._clear_answer_sources()
+        self._orb_controls.reset()
+        self._highlight_search_hits(request)
+
+        system = self._inp_system.text().strip()
+        form_system = form_fill.build_system_prompt(self._db_path, self._load_domain_md())
+        merged_system = (form_system + "\n" + system).strip()
+        prompt = form_fill.build_prompt(request, template, outline)
+        prompt += attachments.prompt_block(attached, zoom=True)
+        read = attachments.read_paths(attached)
+        if form_fill.kind_of(template) == "pdf":
+            read = [*read, template]
+        options = make_options(system_prompt=self._with_tool_blocks(merged_system),
+                               db_path=self._db_path,
+                               dcs_folder=self._dcs_folder,
+                               read_paths=read,
+                               max_turns=form_fill.MAX_TURNS)
+        self._run_agent(prompt, options)
+
+    def _retry_form_json(self) -> None:
+        """Ask once more for the JSON an answer left out, from that answer alone."""
+        self._set_busy(True)
+        self._orb.set_active(True)
+        self._set_jarvis(2)
+        self._append(
+            '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
+            '↻ The answer had no file content the app could read — asking for it…</p>'
+        )
+        prompt = form_fill.build_retry_prompt(
+            self._resp_buffer, self._form_template, self._form_outline)
+        self._resp_buffer = ""
+        options = make_options(system_prompt="You return exact JSON and nothing else.")
+        self._run_agent(prompt, options)
+
+    def _render_form_from_buffer(self) -> str:
+        """Write the filled form from the answer's JSON and open it. Returns the path, or ""."""
+        spec = form_fill.extract_spec(self._resp_buffer)
+        if not spec:
+            self._append(
+                '<p style="color:#dc2626;margin:6px 0">'
+                '⚠️ Could not read the file content (JSON). Please try again.</p>'
+            )
+            return ""
+        try:
+            path, warnings = form_fill.fill(self._form_template, spec)
+        except Exception as exc:                        # noqa: BLE001 -- shown, not raised
+            self._append(
+                '<p style="color:#dc2626;margin:6px 0"><b>File generation error:</b> '
+                f'{_esc_html(exc)}</p>'
+            )
+            return ""
+        self._append(
+            '<p style="color:#166534;margin:6px 0">'
+            f'✅ File created from {_esc_html(os.path.basename(self._form_template))}:'
+            f'<br><b>{_esc_html(path)}</b></p>'
+        )
+        notes = [str(n) for n in (spec.get("notes") or []) if str(n).strip()]
+        if warnings or notes:
+            items = "".join(f"<li>{_esc_html(w)}</li>" for w in warnings + notes)
+            self._append(
+                '<p style="color:#b45309;margin:4px 0 0 0"><b>Check before use:</b></p>'
+                f'<ul style="color:#b45309;margin:0 0 8px 0">{items}</ul>'
+            )
+        try:
+            os.startfile(path)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        return path
+
     def _on_generate_report(self, diagnosis: dict):
         """Panel yêu cầu sinh báo cáo KV-OP từ cây nguyên nhân.
 
@@ -2255,6 +2378,13 @@ class ClaudeAssistantWidget(QWidget):
         elif self._mode == "workpackage":
             self._mode = "chat"
             self._end_turn(output_path=self._render_workpackage_from_buffer())
+        elif self._mode == "form":
+            if form_fill.extract_spec(self._resp_buffer) is None and not self._form_retried:
+                self._form_retried = True
+                self._retry_form_json()
+                return
+            self._mode = "chat"
+            self._end_turn(output_path=self._render_form_from_buffer())
         elif self._mode == "web":
             # Stays in web mode: unlike a report or a card, a web question is
             # something people ask several of in a row. Ends the turn itself,

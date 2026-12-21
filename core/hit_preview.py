@@ -17,6 +17,7 @@ shows its page whole, unmarked.
 import fnmatch
 import os
 import sqlite3
+import threading
 import unicodedata
 from typing import NamedTuple
 
@@ -26,6 +27,9 @@ except ImportError:                  # run as a script from inside core/
     import doc_source, fts_search, kks
 
 PDF = ('.pdf',)
+# PyMuPDF does not support two threads at once. DB Search reads a preview and
+# a tag's lists (core/tag_data.py) off the UI thread, each holding this.
+FITZ_LOCK = threading.Lock()
 IMAGES = ('.jpg', '.jpeg', '.png', '.tif', '.tiff')
 
 PREVIEW_DPI = 200      # a crop; a tag's letters are about 25 px tall at this

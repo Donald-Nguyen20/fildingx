@@ -34,6 +34,7 @@ def make_options(
     db_path: str = "",
     dcs_folder: str = "",
     read_paths: list[str] | tuple = (),
+    max_turns: int = 30,
 ) -> ClaudeAgentOptions:
     from paths import APP_DIR, DATABRAIN_SCRATCH
     if db_path or dcs_folder:
@@ -63,7 +64,7 @@ def make_options(
         hooks=hooks,
         permission_mode="bypassPermissions",
         cwd=cwd or APP_DIR,
-        max_turns=30,
+        max_turns=max_turns,
         max_buffer_size=_MAX_MESSAGE,
         # The same CLI the Login button signs in with; None lets the SDK
         # search for itself and raise its own "not found" explanation.

@@ -19,14 +19,22 @@ import re
 # "_0LAC30AP010" / "*0LAB11", the vendors' shorthand for "the same tag on
 # either unit" -- not tag 00, so not read as one -- and the remainder is panel
 # names, curve numbers and dates ("2DCP10", "1STP42", "17JUL15").
+#
+# Between the system and the equipment part stand up to two spaces or dashes, a
+# no-break space counting as one: valve and instrument lists are set with
+# "10PGB43  AA001" or a no-break space, and with one plain space allowed 121
+# documents gave the system part only, some valve lists not one whole tag (408
+# tags were nowhere else either). A full stop is left out on purpose:
+# "10BMC04.GA150" is a place in a switchboard, not equipment.
 _L = '[A-HJ-NP-Z]'
+_GAP = r'[ \-\xa0]'
 KKS_RE = re.compile(
     rf'(?<![A-Z0-9])(?:00|10|20){_L}{{3}}\d{{2}}'
-    rf'(?:[ \-]?{_L}{{2}}\d{{3}})?'
+    rf'(?:{_GAP}{{0,2}}{_L}{{2}}\d{{3}})?'
     rf'(?:[ \-]?{_L}{{2}}\d{{2}})?'
     r'(?![A-Z0-9])'
 )
-_SEP = re.compile(r'[ \-]')
+_SEP = re.compile(_GAP)
 
 
 def norm(tag: str) -> str:
@@ -36,7 +44,7 @@ def norm(tag: str) -> str:
 
 # What a reader types for a tag on whichever unit: "MAW85 AA001", "MAW85".
 _UNITLESS_RE = re.compile(
-    rf'{_L}{{3}}\d{{2}}(?:[ \-]?{_L}{{2}}\d{{3}})?(?:[ \-]?{_L}{{2}}\d{{2}})?')
+    rf'{_L}{{3}}\d{{2}}(?:{_GAP}{{0,2}}{_L}{{2}}\d{{3}})?(?:[ \-]?{_L}{{2}}\d{{2}})?')
 UNITS = ('00', '10', '20')
 
 
@@ -99,7 +107,16 @@ _TO_DIGIT = str.maketrans({'O': '0', 'Q': '0', 'D': '0', 'I': '1', 'L': '1', 'l'
 _TO_LETTER = str.maketrans({'5': 'S', '8': 'B', '2': 'Z', '6': 'G'})
 _FUZZY_TAG = re.compile(
     r'(?<![A-Za-z0-9])([0-9OIlL|]{2})([A-Z0-9]{3})(\d{2})'
-    r'(?:([ \-])([A-Z0-9]{2})([0-9OQDIlLSBZG]{3}))?(?![A-Za-z0-9])')
+    rf'(?:({_GAP}{{1,2}})([A-Z0-9]{{2}})([0-9OQDIlLSBZG]{{3}}))?(?![A-Za-z0-9])')
+# The electrical drawings write a tag in one piece, with the motor after it:
+# "=10HLB11AN001", "=20HFC10AJ001-M01", which OCR gives as "=10HLB11ANO01" and
+# "=20HFC1OAJO01MO1". So long a run of the right shape allows an O for a 0 in
+# the system's number too, but no other swap: over the library's text, 95% of
+# the tags an O gave are named by another document, against 1 in 8 of those a
+# B, S, Q or G gave ("10CJJ20THB10" is a signal, not TH810).
+_FUZZY_JOINED = re.compile(
+    rf'(?<![A-Za-z0-9])([0-9OIlL|]{{2}})({_L}{{3}})([0-9O]{{2}})'
+    rf'({_L}{{2}})([0-9O]{{3}})(?:[ \-]?M([0O]\d))?(?![A-Za-z0-9])')
 
 
 def fix_ocr_text(text: str) -> str:
@@ -120,7 +137,17 @@ def fix_ocr_text(text: str) -> str:
         if not any(c.isdigit() for c in unit) and not comp_ok:
             return m.group(0)
         return system + rest
-    return _FUZZY_TAG.sub(fix, text or '')
+
+    def fix_joined(m):
+        unit, letters, number, comp, part, motor = m.groups()
+        if not all(any(c.isdigit() for c in s) for s in (unit, number, part)):
+            return m.group(0)
+        tag = (unit.translate(_TO_DIGIT) + letters + number.translate(_TO_DIGIT)
+               + comp + part.translate(_TO_DIGIT))
+        if not KKS_RE.fullmatch(tag):
+            return m.group(0)
+        return tag + (f"-M{motor.translate(_TO_DIGIT)}" if motor else "")
+    return _FUZZY_JOINED.sub(fix_joined, _FUZZY_TAG.sub(fix, text or ''))
 
 
 # ── Tags on a drawing, from OCR boxes ────────────────────────────────────────
@@ -136,12 +163,14 @@ _PIPE_SIZE = 'DN'
 _SYS_PART = re.compile(rf'(?:00|10|20){_L}{{3}}\d{{2}}')
 _COMP_PART = re.compile(rf'{_L}{{2}}\d{{3}}')
 _STRIP = re.compile(r'[\s\-]')
+_MOTOR = re.compile(r'(?<=^.{12})M[0O]\d$')     # "=20HFC10AJ001-M01"
 
 
 def fix_ocr_part(text: str):
     """A drawing label as a tag part -- '10MAW85', 'AA001' or '10MAW85 AA001' --
-    with misreads put right, or None when it is not one."""
-    t = _STRIP.sub('', text or '').upper()
+    with misreads put right, or None when it is not one. The "=" and the motor
+    ("-M01") an electrical drawing writes around it are left out."""
+    t = _MOTOR.sub('', _STRIP.sub('', text or '').upper().lstrip('='))
 
     def system(s):
         c = s[:2].translate(_TO_DIGIT) + s[2:5].translate(_TO_LETTER) + s[5:].translate(_TO_DIGIT)
@@ -177,6 +206,33 @@ def _span(b, start, end, length):
     x0, w = b[0], b[2] - b[0]
     return (x0 + w * max(start - 0.5, 0) / length, b[1],
             x0 + w * min(end + 0.5, length) / length, b[3])
+
+
+def split_labels(boxes) -> list:
+    """OCR boxes with a line that holds two or more labels of one kind side by
+    side -- '10LBB52 10LBB52' over 'AA304 AA303' -- as one box each, so each
+    equipment part finds the system part over it. OCR joins labels that close
+    on a crowded P&ID; measured on VP1-C-L1-P-L-25007 sheet 3, this adds 9
+    tags at 600 dpi (8 named by another document, 1 misread) and 8 on rev.2 at
+    300 (all 8 named elsewhere), and loses none. Each piece gets the share of
+    the box its characters take; a vertical box is left whole."""
+    out = []
+    for b in boxes:
+        text = b[4] or ''
+        words = text.split()
+        if len(words) > 1 and not _vertical(b):
+            parts = [p for p in map(fix_ocr_part, words) if p]
+            if (len(parts) == len(words) and len({len(p) for p in parts}) == 1
+                    and len(parts[0]) in (5, 7)):
+                pos, n, w = 0, len(text), b[2] - b[0]
+                for word in words:
+                    i = text.index(word, pos)
+                    pos = i + len(word)
+                    out.append((b[0] + w * i / n, b[1], b[0] + w * pos / n, b[3], word,
+                                *b[5:]))
+                continue
+        out.append(tuple(b))
+    return out
 
 
 def located_tags(boxes) -> list:

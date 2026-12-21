@@ -109,6 +109,11 @@ DATABRAIN_HISTORY = os.path.join(DATA_DIR, "databrain_history.db")
 # (ui/claude_assistant/agent.py).
 DATABRAIN_SCRATCH = os.path.join(tempfile.gettempdir(), "fildingx_databrain")
 
+# The forms Data Brain's Create File fills: the user's own Word, Excel and PDF
+# templates, with templates.json holding the description each is found by.
+# Plant forms, so gitignored like reports/.
+FORM_TEMPLATES_DIR = os.path.join(DATA_DIR, "form_templates")
+
 
 # ── Carry a user's existing config into DATA_DIR on first launch ──
 # Config lives in DATA_DIR (beside the dist) so an update that only swaps the
@@ -123,6 +128,7 @@ _USER_DATA_NAMES = (
     "claude_db.json", "db_list.json", "llm_config.json", "ui_state.json",
     "sync_config.json", "gsheet_config.json", "diagnosis_history.json", "obsidian_config.json",
     "databrain_history.db", "Notes.xlsm", "images", "mindmaps", "reports", "claude_data",
+    "form_templates",
 )
 
 

@@ -272,6 +272,15 @@ CREATE TABLE IF NOT EXISTS files (
 # asked for a finer one (see _finer_drawings), so a folder can be built quickly
 # at 300 dpi and its drawings alone brought up to 600 later.
 UNRECORDED_DRAWING_DPI = 300    # what -1 is taken for: the lower of the two settings
+# The SHEET_RULES a PDF's drawing sheets were last looked for under, with "OCR
+# drawings" on. A table of its own rather than a column: the update trigger on
+# files would rewrite a file's full-text entry for every mark.
+SCHEMA_SHEET_CHECKS = ("""
+CREATE TABLE IF NOT EXISTS sheet_checks (
+    file_id INTEGER PRIMARY KEY,
+    rules   INTEGER
+)
+""",)
 SCHEMA_FTS = """
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
     name, doc_number, system_code, content,
@@ -863,9 +872,67 @@ SHEET_TAGS_MAX = 5
 # and read in full only when that finds tags its text layer lacks. Measured
 # (new tag system parts found by the probe): the A1 test P&ID 20, a P&ID with
 # real notes but drawn tags 4, grounding and process-flow sheets 0; the probe
-# takes 1-6 s a sheet.
+# takes 1-6 s a sheet. At 200 dpi it caught no sheet that 150 misses.
+#
+# Linework can also sit in a Form XObject, with next to nothing in the page's
+# own content stream: the Lot 1 drawings are exported that way. Such a sheet is
+# always probed, however many words and tags its layer holds, because those say
+# nothing about what is drawn: VP1-C-L1-P-L-25007 Rev.AB0 sheet 3 has 1,425
+# words and 29 tags as text and 178 valve tags as strokes. Measured on 75
+# sheets the rules above turned away: of the 24 with such a form the probe
+# opened 5, holding 62 tags, passed over two holding 18, and opened none
+# without a tag. To the other 51, OCR added 15 tags in all that _layer_tags
+# had not already found in their text.
 SHEET_PROBE_DPI = 150
 SHEET_PROBE_MIN_TAGS = 2
+# A sheet whose text layer is no more than a stamp is probed when it holds
+# linework of any weight, drawn in the page or in a form. The Lot 1 isometrics
+# (VP1-C-L1-P-GEN-15025) print "ASME B31.1 NBEP / SUPPORT : N/A / AS-BUILT /
+# (390 / 3,713)", sometimes with a one-line note -- 51-300 characters, over
+# PAGE_TEXT_MIN, so not a scan -- and draw their pipe, valve tags and
+# "CONT. ON" lines in a 157-295 KB form, under SHEET_STREAM_KB: 412 of their
+# sheets were never read. Over the library, of the 1,569 large pages under 300
+# characters that no other rule reads, 644 hold under 100 KB of linework and
+# 898 over 150, with 27 between; the 925 at 100 KB or more, in 101 files, are
+# isometrics, instrument hook-ups, control logic and outline drawings -- and
+# the probe sets aside any without tags.
+SHEET_SPARSE_TEXT = 300      # characters
+SHEET_SPARSE_KB = 100
+# 300 and 600 dpi each read tags on a drawn sheet that the other misses:
+# VP1-C-L1-P-L-25007 Rev.AB0 sheet 3 gave 525 full tags at 300, 485 at 600 and
+# 567 together; the Lot 3 auxiliary boiler P&ID 12, 27 and 32. What only one of
+# them reads is mostly real: of the 133 tags and system codes on 25007 that
+# only one reading found, 127 are named by another document, and the 8 on the
+# boiler sheet that no document names were all checked right on the sheet. On
+# 30 random sheets of the library the 300 reading added 39 tags to 111 (one
+# cause-and-effect matrix read none at 600 and 14 at 300); of the 38 looked
+# up, 30 are named elsewhere and 7 are 00FCB15, in no document, most likely
+# 00ECB15 with its E read as F. So a
+# sheet read finer than MERGE_DPI is read at MERGE_DPI too, for 0.6 to 0.7 of
+# the time again: the text stays the finer reading's, and the coarser one adds
+# the tags it alone found to the [KKS] line and the tag places.
+MERGE_DPI = 300
+# Raised when the rules above change so that sheets they used to pass over are
+# now read. sheet_checks holds the number each PDF was last read or looked at
+# under; an incremental build looks again at the older ones (_sheets_missed).
+#   1  sheets drawn in a form, or beside no more than a stamp of text; tags the
+#      text layer holds as two labels
+#   2  drawn sheets the probe turned away while it counted system parts alone:
+#      a single line diagram names one board on every tag, so "20BBA13GS111"
+#      and its 44 others were one part, under SHEET_PROBE_MIN_TAGS, and the
+#      sheet was never read. The probe has compared whole tags since
+#      WHOLE_TAG_PROBE; a file read under rules 1 from that day on has nothing
+#      more to give (0 of 70 such sheets tried, against 18 of 70 read before).
+#   3  sheets that were read, but with tags whose 0 OCR gave as an O, so that
+#      they were no tags then and have no place in tag_boxes: read again for
+#      their places alone (_misread_pages).
+SHEET_RULES = 3
+WHOLE_TAG_PROBE = '2026-12-15'
+# A file that had pages read by OCR is not read again whole for the sheets
+# these rules add: only they are read and added to it (add_sheets). Reading
+# VP1-C-L1-P-GEN-15025 again for its 617 new sheets would OCR its 3,089 others
+# again for the same text, about ten hours; adding them took 31 s to find and
+# 12 s a sheet to read on the test copy.
 
 
 def _paddle_ready():
@@ -878,6 +945,32 @@ def _paddle_ready():
     return ocr_engine.use_paddle()
 
 
+def _form_kb(pdf, page):
+    """Size of the drawing operators in the page's Form XObjects, in KB."""
+    return sum(len(pdf.xref_stream(x[0]) or b'') for x in page.get_xobjects()) // 1024
+
+
+def _stream_kb(pdf, page):
+    """Size of the drawing operators in the page's own content stream, in KB."""
+    return sum(len(pdf.xref_stream(x) or b'') for x in page.get_contents()) // 1024
+
+
+def _drawn_on_page(pdf, page, text):
+    """True for a sheet whose text layer is sparse beside its own linework."""
+    if len(text.split()) >= SHEET_WORDS_MAX:
+        return False
+    if len({m.group(0) for m in kks.KKS_RE.finditer(text)}) >= SHEET_TAGS_MAX:
+        return False
+    return _stream_kb(pdf, page) >= SHEET_STREAM_KB
+
+
+def _sparse_sheet(pdf, page, text):
+    """True for a sheet whose text layer is no more than a stamp beside
+    linework of any weight, wherever it is drawn."""
+    return (len(text.strip()) < SHEET_SPARSE_TEXT
+            and _stream_kb(pdf, page) + _form_kb(pdf, page) >= SHEET_SPARSE_KB)
+
+
 def _sheet_kind(pdf, page, text, drawing_name=False):
     """'scan' or 'vector' for a page to OCR as a drawing sheet, else None."""
     long_side = max(page.rect.width, page.rect.height)
@@ -886,12 +979,10 @@ def _sheet_kind(pdf, page, text, drawing_name=False):
     if len(text.strip()) < PAGE_TEXT_MIN:
         # A scanned A3 page of a report is still read as a page, at 200 dpi.
         return 'scan' if (drawing_name or long_side >= SHEET_SCAN_MIN_SIDE) else None
-    if len(text.split()) >= SHEET_WORDS_MAX:
-        return None
-    if len({m.group(0) for m in kks.KKS_RE.finditer(text)}) >= SHEET_TAGS_MAX:
-        return None
-    kb = sum(len(pdf.xref_stream(x) or b'') for x in page.get_contents()) // 1024
-    return 'vector' if kb >= SHEET_STREAM_KB else None
+    if (_drawn_on_page(pdf, page, text) or _form_kb(pdf, page) >= SHEET_STREAM_KB
+            or _sparse_sheet(pdf, page, text)):
+        return 'vector'
+    return None
 
 
 def _scan_dpi(page, dpi):
@@ -904,6 +995,103 @@ def _scan_dpi(page, dpi):
     return int(min(dpi, max(300, native)))
 
 
+# A P&ID with a real text layer still writes a tag as two labels, the system
+# part over the equipment part, and the layer hands them over as separate lines
+# -- "10LCA32", "AA001" -- which KKS_RE does not read as one tag. Two lines
+# like that are what makes a sheet worth _layer_tags' look at the labels'
+# positions (0.04 s a sheet). The fire protection P&IDs break it up further and
+# write KKS's "=" before it: "=00SGC43", "AA", "006", or all six of "=", "00",
+# "SGC", "43", "AA", "302" side by side.
+_LOOSE_SYSTEM = re.compile(r'^[ \t]*=?(?:00|10|20)[A-HJ-NP-Z]{3}\d{2}[ \t]*$', re.MULTILINE)
+_LOOSE_PART = re.compile(r'^[ \t]*[A-HJ-NP-Z]{2}(?:\d{3})?[ \t]*$', re.MULTILINE)
+# Tag pieces and what they may make up once joined: an equipment part, a system
+# part, or the whole tag.
+_PIECE = re.compile(r'=|=?[0-9A-HJ-NP-Z]{1,7}')
+_JOINED = re.compile(r'=?(?:(?:00|10|20)[A-HJ-NP-Z]{3}\d{2}(?:[A-HJ-NP-Z]{2}\d{3})?'
+                     r'|[A-HJ-NP-Z]{2}\d{3})')
+
+
+def _has_loose_labels(text):
+    """True when the text holds a system part and an equipment part, each
+    alone on its line."""
+    return bool(_LOOSE_PART.search(text) and _LOOSE_SYSTEM.search(text))
+
+
+def _join_pieces(boxes):
+    """boxes with the pieces of a tag that touch each other on one line of
+    print made one box again; anything else as it was."""
+    starts = {}                          # left edge, in steps of 5 pt -> boxes
+    for i, b in enumerate(boxes):
+        if _PIECE.fullmatch(b[4]):
+            starts.setdefault(int(b[0] // 5), []).append(i)
+    after = {}                           # a piece -> the piece it runs on into
+    for i in (i for found in starts.values() for i in found):
+        x0, y0, x1, y1, _ = boxes[i]
+        slack = 0.45 * (y1 - y0)
+        near = (j for k in range(int((x1 - slack) // 5), int((x1 + slack) // 5) + 1)
+                for j in starts.get(k, ()) if j != i and boxes[j][0] > x0)
+        after[i] = min((j for j in near if abs(boxes[j][0] - x1) < slack
+                        and abs(boxes[j][1] - y0) < slack and abs(boxes[j][3] - y1) < slack),
+                       key=lambda j: abs(boxes[j][0] - x1), default=None)
+    used, out = set(), []
+    follows = set(after.values())
+    for i in after:
+        if i in follows:
+            continue
+        run = [i]
+        while after[run[-1]] is not None:
+            run.append(after[run[-1]])
+        while len(run) > 1:              # the longest stretch that is a tag
+            cut = next((n for n in range(len(run), 1, -1)
+                        if _JOINED.fullmatch(''.join(boxes[j][4] for j in run[:n]))), 0)
+            if cut and not used.intersection(run[:cut]):
+                part = [boxes[j] for j in run[:cut]]
+                out.append((min(b[0] for b in part), min(b[1] for b in part),
+                            max(b[2] for b in part), max(b[3] for b in part),
+                            ''.join(b[4] for b in part)))
+                used.update(run[:cut])
+            run = run[cut or 1:]
+    return [b for i, b in enumerate(boxes) if i not in used] + out
+
+
+def _layer_tags(page, text):
+    """(tags, spots) for the full tags a sheet's text layer holds only as two
+    labels: the 'SYSTEM EQUIPMENT' strings its text does not already spell out,
+    and every tag's place for the tag_boxes table. Both empty when there are none.
+
+    The labels are put together by kks.pair_tags, as on an OCR'd sheet, but the
+    characters are the layer's own, so nothing is misread. Text coordinates are
+    of the unrotated page while the pairing goes by what is above what, hence
+    the rotation matrix: half of the sheets that gain tags here are stored
+    turned by 90 or 270 degrees. Measured over the library's 57,000 current
+    large sheets: 584 gain 5,405 tags, 4,354 of them named by another document
+    too. On 19 P&IDs also read by OCR at 300 dpi, OCR added 5 tags to it."""
+    if max(page.rect.width, page.rect.height) < SHEET_MIN_SIDE:
+        return [], []
+    import fitz
+    boxes = []
+    for block in page.get_text('dict', flags=fitz.TEXT_PRESERVE_WHITESPACE)['blocks']:
+        for line in block.get('lines', ()):
+            label = ' '.join(span['text'] for span in line['spans']).strip()
+            if label:
+                r = fitz.Rect(line['bbox']) * page.rotation_matrix
+                boxes.append((r.x0, r.y0, r.x1, r.y1, label))
+    spelt = {kks.norm(m.group(0))[:12] for m in kks.KKS_RE.finditer(text)}
+    boxes = [(*b[:4], b[4].lstrip('=')) for b in _join_pieces(boxes)]
+    tags = [t for t in kks.pair_tags(boxes) if kks.norm(t) not in spelt]
+    if not tags:
+        return [], []
+    w, h = page.rect.width, page.rect.height
+    return tags, _tag_places(boxes, lambda x0, y0, x1, y1: (x0 / w, y0 / h, x1 / w, y1 / h))
+
+
+def _page_share(page, dpi):
+    """Turns a rectangle in pixels of page rendered whole at dpi -- the frame
+    of the boxes ocr_engine.read_regions gives back -- into page fractions."""
+    w, h = page.rect.width * dpi / 72, page.rect.height * dpi / 72
+    return lambda x0, y0, x1, y1: (x0 / w, y0 / h, x1 / w, y1 / h)
+
+
 def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
     """OCR whole drawing sheets: {page no: text} for the sheets actually read;
     places, a dict, is given {page no: _tag_places} for the same sheets.
@@ -911,14 +1099,18 @@ def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
     sheets maps a page number to its _sheet_kind. A scanned sheet is read at
     dpi (no finer than its scan); a drawn one is probed first at
     SHEET_PROBE_DPI and read at dpi only when the probe finds tags its text
-    layer lacks -- otherwise it is left out and keeps its text layer. Each
+    layer lacks, in one piece or as two labels -- otherwise it is left out and
+    keeps its text layer. Each
     sheet is rendered tile by tile from one display list (an A1 sheet at 600
     dpi would be about 800 MB as one image, and re-reading 20,000 paths for
-    every tile is slow), read by PaddleOCR, and its two-line tags put back
+    every tile is slow), read by PaddleOCR, side-by-side labels OCR read as
+    one line split (kks.split_labels), and its two-line tags put back
     together by kks.pair_tags; they close the page's text as a
-    "[KKS] tag | tag ..." line. Measured on the MAW P&ID (A1, RTX 4060): 79
-    distinct full tags in 9.5 s at 300 dpi, 92 in 16 s at 600. on_page(done,
-    of, what) follows tile by tile and may raise IndexingStopped.
+    "[KKS] tag | tag ..." line. A sheet read finer than MERGE_DPI is read
+    again at MERGE_DPI for the tags only that reading finds. Measured on the
+    MAW P&ID (A1, RTX 4060): 79 distinct full tags in 9.5 s at 300 dpi, 92 in
+    16 s at 600. on_page(done, of, what) follows tile by tile and may raise
+    IndexingStopped.
     """
     import fitz
     import numpy as np
@@ -953,27 +1145,40 @@ def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
             try:
                 dl = page.get_displaylist()
                 if sheets[no] == 'vector':
-                    probe = read(page, dl, SHEET_PROBE_DPI,
-                                 lambda d, n: tick(d, n, 'probe'))
-                    layer = {kks.norm(m.group(0))[:7]
-                             for m in kks.KKS_RE.finditer(page.get_text('text'))}
-                    found = {p[:7] for p in (kks.fix_ocr_part(b[4]) for b in probe)
-                             if p and len(p) >= 7} - layer
-                    if len(found) < SHEET_PROBE_MIN_TAGS:
+                    probe = kks.split_labels(read(page, dl, SHEET_PROBE_DPI,
+                                                  lambda d, n: tick(d, n, 'probe')))
+                    # Compared by system part and by whole tag: a sheet can
+                    # name every system in its layer and draw all its valves.
+                    t = page.get_text('text')
+                    layer = ({kks.norm(m.group(0)) for m in kks.KKS_RE.finditer(t)}
+                             | {kks.norm(tag) for tag in _layer_tags(page, t)[0]})
+                    parts = {p[:7] for p in (kks.fix_ocr_part(b[4]) for b in probe)
+                             if p and len(p) >= 7} - {tag[:7] for tag in layer}
+                    whole = ({kks.norm(tag)[:12] for tag in kks.pair_tags(probe)}
+                             - {tag[:12] for tag in layer})
+                    if max(len(parts), len(whole)) < SHEET_PROBE_MIN_TAGS:
                         continue          # drawn, but no tags in it: the text layer stands
                     at_dpi = dpi
                 else:
                     at_dpi = _scan_dpi(page, dpi)
                 with ocr_engine.drawing_mode(at_dpi):   # not for the 150-dpi probe
-                    boxes = read(page, dl, at_dpi, tick)
+                    boxes = kks.split_labels(read(page, dl, at_dpi, tick))
                 body = kks.fix_ocr_text('\n'.join(b[4] for b in ocr_engine.reading_order(boxes)))
-                tags = kks.pair_tags(boxes)
+                tags = set(kks.pair_tags(boxes))
+                spots = _tag_places(boxes, _page_share(page, at_dpi))
+                if at_dpi > MERGE_DPI:
+                    # The coarser reading adds its tags, never its text.
+                    with ocr_engine.drawing_mode(MERGE_DPI):
+                        coarse = kks.split_labels(read(
+                            page, dl, MERGE_DPI, lambda d, n: tick(d, n, f'{MERGE_DPI} dpi tile')))
+                    tags |= set(kks.pair_tags(coarse))
+                    have = {s[0] for s in spots}
+                    spots += [s for s in _tag_places(coarse, _page_share(page, MERGE_DPI))
+                              if s[0] not in have]
+                tags = sorted(tags)
                 out[no] = body + ('\n[KKS] ' + ' | '.join(tags) if tags else '')
                 if places is not None:
-                    # read() covers page.rect at at_dpi, the frame of the boxes
-                    w, h = page.rect.width * at_dpi / 72, page.rect.height * at_dpi / 72
-                    places[no] = _tag_places(
-                        boxes, lambda x0, y0, x1, y1: (x0 / w, y0 / h, x1 / w, y1 / h))
+                    places[no] = spots
             except Exception as e:
                 out[no] = f'[OCR failed on sheet {no}: {e}]'
     return out
@@ -994,7 +1199,9 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
     scanned pages and may raise IndexingStopped to abandon the file. places,
     a dict, is given {page number: [(tag_norm, x0, y0, x1, y1)]} -- where each
     page PaddleOCR read shows its tags, for the tag_boxes table. info, a dict,
-    is given 'drawing_dpi' when drawing sheets were read, for files.drawing_dpi.
+    is given 'drawing_dpi' when drawing sheets were read, for files.drawing_dpi,
+    and 'sheet_rules' when a PDF's sheets were looked for and none failed, for
+    sheet_checks.
 
     drawing_dpi, when set (the "OCR drawings" tick), also OCRs whole drawing
     sheets at that resolution -- pages _sheet_kind recognises, including AutoCAD
@@ -1011,8 +1218,9 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
 
     pages is a list of (page number, text) for PDFs, slide decks and images,
     and None for formats that have no pages or when extraction failed. The
-    content is exactly the pages joined with newlines, as it always was, so
-    files.content does not change -- only the chunks learn where they came from.
+    content is exactly the pages joined with newlines. A drawing sheet's text
+    may end in a "[KKS] tag | tag ..." line: the tags its labels spell in two
+    parts, put together from the text layer (_layer_tags) or by OCR.
     """
     ext = os.path.splitext(file_path)[1].lower()
     file_path = _fs_path(file_path)   # survive paths over the Windows 260 cap
@@ -1026,18 +1234,32 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                 page_count = len(pdf)
                 pages = [(i + 1, page.get_text('text')) for i, page in enumerate(pdf)]
                 if drawing_dpi and use_ocr and _paddle_ready():
+                    if info is not None:
+                        info['sheet_rules'] = SHEET_RULES    # until a sheet fails
                     drawing_name = _is_drawing_file(os.path.basename(file_path))
                     for no, t in pages:
                         kind = _sheet_kind(pdf, pdf[no - 1], t, drawing_name)
                         if kind:
                             sheets[no] = kind
+                # Both judged on the text as the PDF has it, before the tags
+                # below are added to it.
+                thin = scanned_pages(pages)
+                layer_spots = {}
+                for i, (no, t) in enumerate(pages):
+                    if not _has_loose_labels(t):        # no need to load the page
+                        continue
+                    tags, spots = _layer_tags(pdf[no - 1], t)
+                    if tags:
+                        pages[i] = (no, f"{t.rstrip()}\n[KKS] {' | '.join(tags)}")
+                        layer_spots[no] = spots
+            if places is not None:
+                places.update(layer_spots)
             text = '\n'.join(t for _, t in pages)
 
             # Decided page by page. The whole file used to count as text layer
             # once it held 50 characters anywhere, so a 156-page scan whose one
             # typed page was the cover went un-OCR'd and was indexed as 680
             # characters -- seven such files, 1,375 pages, in a single folder.
-            thin = scanned_pages(pages)
             scanned = 1 if mostly_scanned(len(thin), page_count) else 0
             if not thin and not sheets:
                 return text, 0, 0, page_count, pages        # text layer throughout
@@ -1080,9 +1302,20 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                     read_sheets = _ocr_sheets(file_path, sheets, drawing_dpi, on_page, places)
                     by_page.update(read_sheets)
                     # A failed sheet does not count: a later build should try it again.
-                    if info is not None and any(not t.startswith('[OCR failed')
-                                                for t in read_sheets.values()):
-                        info['drawing_dpi'] = drawing_dpi
+                    if info is not None:
+                        failed = [t.startswith('[OCR failed') for t in read_sheets.values()]
+                        if not all(failed):
+                            info['drawing_dpi'] = drawing_dpi
+                        if any(failed):
+                            info.pop('sheet_rules', None)
+                    if places is not None:
+                        # A sheet with both: OCR's places, and the layer's for
+                        # the tags OCR did not read.
+                        for no, spots in layer_spots.items():
+                            ocrd = places.get(no, [])
+                            if ocrd is not spots:
+                                read = {s[0] for s in ocrd}
+                                places[no] = ocrd + [s for s in spots if s[0] not in read]
                 merged = []
                 for no, layer in pages:
                     if no not in by_page:
@@ -1097,6 +1330,8 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                 return ('\n'.join(t for _, t in merged), scanned, n_ocr,
                         page_count, merged)
             except Exception as e:
+                if info is not None:
+                    info.pop('sheet_rules', None)
                 if scanned:
                     return f"[OCR Error: {e}]", 1, 0, page_count, None
                 return text, 0, 0, page_count, pages
@@ -1232,8 +1467,15 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
 # ─────────────────────────────────────────────────────────────────────────────
 #  DATABASE HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
-def init_db(db_file):
-    conn = sqlite3.connect(db_file)
+# How long a build waits for the database when another program is reading it.
+# A commit needs it to itself for a moment, and SQLite's own 5 s were not
+# enough: one query of three minutes over chunks, from another program, ended
+# a build of many hours with "database is locked".
+BUILD_WAIT = 600
+
+
+def init_db(db_file, wait=5):
+    conn = sqlite3.connect(db_file, timeout=wait)
     cur  = conn.cursor()
     # Connection-level only, so nothing about the database file changes: a
     # reader that opens it with mode=ro still sees an ordinary rollback-journal
@@ -1274,17 +1516,27 @@ def init_db(db_file):
     cur.execute(SCHEMA_SEMANTIC_META)
     cur.execute(SCHEMA_VECTORS_TRIGGER_D)
     for stmt in (SCHEMA_FILES_IDX + SCHEMA_DOC_REVISIONS + SCHEMA_KKS + SCHEMA_TAG_BOXES
-                 + SCHEMA_INTERRUPTED):
+                 + SCHEMA_SHEET_CHECKS + SCHEMA_INTERRUPTED):
         cur.execute(stmt)
     conn.commit()
     return conn
 
 def get_indexed_state(conn):
-    """path -> (file_size_kb, indexed_date, drawing_dpi, id) for everything
-    already indexed."""
+    """path -> (file_size_kb, indexed_date, drawing_dpi, id, pages read by OCR,
+    sheet rules) for everything already indexed. A file read under rules 1 by
+    the probe that compares whole tags counts as read under 2."""
     cur = conn.cursor()
-    cur.execute("SELECT path, file_size_kb, indexed_date, drawing_dpi, id FROM files")
-    return {row[0]: (row[1], row[2], row[3] or 0, row[4]) for row in cur.fetchall()}
+    cur.execute("SELECT path, file_size_kb, indexed_date, drawing_dpi, id, ocr, "
+                "CASE WHEN rules = 1 AND indexed_date >= ? THEN 2 ELSE rules END "
+                "FROM files LEFT JOIN sheet_checks ON file_id = id", (WHOLE_TAG_PROBE,))
+    return {row[0]: (row[1], row[2], row[3] or 0, row[4], row[5] or 0, row[6] or 0)
+            for row in cur.fetchall()}
+
+
+def mark_sheets(conn, file_id, rules):
+    """Record the SHEET_RULES a file's sheets were looked for under; 0 = not."""
+    conn.execute("INSERT OR REPLACE INTO sheet_checks (file_id, rules) VALUES (?, ?)",
+                 (file_id, rules))
 
 
 def _finer_drawings(full_path, state, dpi):
@@ -1307,8 +1559,10 @@ def _finer_drawings(full_path, state, dpi):
         # Its drawing sheets were never read. Read them now, but only for a
         # file the name marks a drawing -- otherwise every unchanged text
         # document and scanned report at drawing_dpi 0 would be opened and its
-        # pages scanned on every incremental run, for nothing.
-        if not drawing_name:
+        # pages scanned on every incremental run, for nothing. One that was
+        # looked at had no sheet to read; what newer rules find in it,
+        # _sheets_missed adds.
+        if not drawing_name or state[5]:
             return False
     elif was >= dpi:
         return False
@@ -1337,6 +1591,87 @@ def _finer_drawings(full_path, state, dpi):
         return False
     except Exception:
         return True
+
+
+def _misread_pages(conn, file_id):
+    """The pages OCR read whose stored text holds SHEET_PROBE_MIN_TAGS whole
+    tags or more that only kks.fix_ocr_text's repair for a one-piece tag
+    reads, and that have no place in tag_boxes."""
+    placed = {}
+    for no, tag in conn.execute(
+            "SELECT page, substr(tag_norm, 1, 12) FROM tag_boxes WHERE file_id = ?", (file_id,)):
+        placed.setdefault(no, set()).add(tag)
+
+    def tags(text):
+        return {n[:12] for n in (kks.norm(m.group(0)) for m in kks.KKS_RE.finditer(text))
+                if len(n) >= 12}
+    found = {}
+    for no, text in conn.execute("SELECT page_start, content FROM chunks "
+                                 "WHERE file_id = ? AND page_start = page_end", (file_id,)):
+        if no in placed:
+            fixed = kks.fix_ocr_text(text)
+            if fixed != text:
+                found.setdefault(no, set()).update(tags(fixed) - tags(text) - placed[no])
+    return {no for no, got in found.items() if len(got) >= SHEET_PROBE_MIN_TAGS}
+
+
+def _sheets_missed(conn, full_path, state, dpi):
+    """What to do with an unchanged PDF that was read under older SHEET_RULES,
+    when the present ones find more in it -- see SHEET_RULES: a list of the
+    page numbers to look at, to read only those (add_sheets); 'all', to read
+    it again whole, when it was never looked at and OCR read none of its pages
+    before, so that nothing is read twice either way; else None. A file with
+    nothing more is marked as looked at, so this happens once a file.
+
+    Only with "OCR drawings" on, at no lower resolution than the file was read
+    at: reading it again must not lose what OCR gave it."""
+    if not dpi or not full_path.lower().endswith('.pdf') or state[5] >= SHEET_RULES:
+        return None
+    was = UNRECORDED_DRAWING_DPI if state[2] < 0 else state[2]
+    if dpi < was or not _paddle_ready():
+        return None
+    row = conn.execute("SELECT content FROM files WHERE id = ?", (state[3],)).fetchone()
+    content = row[0] or '' if row else ''
+    misread = _misread_pages(conn, state[3])
+    if state[5] == 2 and not misread:    # no need to open it
+        mark_sheets(conn, state[3], SHEET_RULES)
+        return None
+    first = not state[5]                 # not looked at under rules 1 either
+    labels = first and _has_loose_labels(content)
+    # A drawn sheet is read only for its tags, so one that was read has places.
+    read = {no for no, in conn.execute(
+        "SELECT DISTINCT page FROM tag_boxes WHERE file_id = ?", (state[3],))}
+    missed = []
+    try:
+        import fitz
+        with fitz.open(_fs_path(full_path)) as pdf:
+            drawing_name = _is_drawing_file(os.path.basename(full_path))
+            for i in range(pdf.page_count):
+                box = pdf.page_cropbox(i)
+                if max(box.width, box.height) < SHEET_MIN_SIDE:
+                    continue
+                page = pdf[i]
+                # Every sheet the first rules passed over has this much linework.
+                if (not labels and i + 1 not in misread
+                        and _stream_kb(pdf, page) + _form_kb(pdf, page) < SHEET_SPARSE_KB):
+                    continue
+                t = page.get_text('text')
+                if i + 1 in misread:
+                    if _sheet_kind(pdf, page, t, drawing_name):
+                        missed.append(i + 1)
+                elif state[5] < 2 and len(t.strip()) >= PAGE_TEXT_MIN and (
+                        i + 1 not in read if _drawn_on_page(pdf, page, t)
+                        else first and _sheet_kind(pdf, page, t, drawing_name) == 'vector'):
+                    missed.append(i + 1)
+                elif (labels and _has_loose_labels(t)
+                      and any(tag not in content for tag in _layer_tags(page, t)[0])):
+                    missed.append(i + 1)
+    except Exception:
+        return None                      # not marked: looked at again next time
+    if not missed:
+        mark_sheets(conn, state[3], SHEET_RULES)
+        return None
+    return 'all' if first and not state[4] else missed
 
 
 def _is_unchanged(full_path, state):
@@ -1759,24 +2094,32 @@ def _page_at(breaks, pos):
     return page
 
 
-def insert_chunks(conn, file_id, content, pages=None, is_drawing=False):
+def insert_chunks(conn, file_id, content, pages=None, is_drawing=False, append=False):
     """Chia content thành chunks và lưu vào bảng chunks, with its KKS tags.
 
     With pages from extract_pages the document is chunked page by page and
     page_start / page_end say where each chunk sits (slide numbers for a
     PowerPoint file); without them, as for Word or Excel, it is chunked whole
-    and both are NULL.
+    and both are NULL. append adds the chunks after the file's own instead of
+    replacing them (add_sheets).
 
     char_start / char_end are offsets into the concatenated chunk stream, not
     into files.content: the chunks carry overlap, so the two do not line up.
     Nothing reads them today. Committing is left to the caller, which batches it.
     """
     cur = conn.cursor()
-    # Clear this file's earlier chunks first, every time. They used to be
-    # cleared only once there was something to replace them with, so a document
-    # re-indexed to almost no text kept answering with what it used to say.
-    cur.execute("DELETE FROM kks_tags WHERE file_id=?", (file_id,))
-    cur.execute("DELETE FROM chunks WHERE file_id=?", (file_id,))
+    first_index = char_pos = 0
+    if append:
+        last = cur.execute("SELECT MAX(chunk_index), MAX(char_end) FROM chunks "
+                           "WHERE file_id=?", (file_id,)).fetchone()
+        first_index, char_pos = (last[0] + 1 if last[0] is not None else 0), last[1] or 0
+    else:
+        # Clear this file's earlier chunks first, every time. They used to be
+        # cleared only once there was something to replace them with, so a
+        # document re-indexed to almost no text kept answering with what it
+        # used to say.
+        cur.execute("DELETE FROM kks_tags WHERE file_id=?", (file_id,))
+        cur.execute("DELETE FROM chunks WHERE file_id=?", (file_id,))
 
     if not content:
         return 0
@@ -1791,8 +2134,8 @@ def insert_chunks(conn, file_id, content, pages=None, is_drawing=False):
     if not records:
         return 0
 
-    tags, char_pos, prev_head = [], 0, None
-    for idx, (heading, body, page_start, page_end, breaks) in enumerate(records):
+    tags, prev_head = [], None
+    for idx, (heading, body, page_start, page_end, breaks) in enumerate(records, first_index):
         char_end = char_pos + len(body)
         cur.execute(
             "INSERT INTO chunks (file_id, chunk_index, heading, content, "
@@ -1830,6 +2173,52 @@ def insert_chunks(conn, file_id, content, pages=None, is_drawing=False):
     return len(records)
 
 
+# Raised when KKS_RE or kks.fix_ocr_text reads tags it used to miss: 1 = the
+# parts of a tag two spaces or a no-break space apart; 2 = a tag written in one
+# piece with an O read for a 0, "10HLB11ANO01". The database keeps the number
+# its tags were read under in PRAGMA user_version.
+TAG_RULES = 2
+
+
+def add_missed_tags(conn, should_stop=lambda: False):
+    """Give the files already indexed the tags that older TAG_RULES missed, read
+    from their stored chunks: no document is opened and no page OCR'd again.
+    How many tags were added: 7,835 in 145 of the library's 8,000 documents, in
+    51 s. Runs once per database, in one transaction, so a stop leaves it to the
+    next build.
+
+    Only whole tags are added. A chunk over several pages does not say which one
+    a tag is on, but the system part was already read there, with its page."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= TAG_RULES:
+        return 0
+    new, had, had_of = [], {}, None
+    for chunk_id, file_id, body, first, last in conn.execute(
+            "SELECT id, file_id, content, page_start, page_end FROM chunks ORDER BY file_id"):
+        if should_stop():
+            return 0
+        scan = kks.fix_ocr_text(body)
+        found = {}
+        for m in kks.KKS_RE.finditer(scan):
+            norm = kks.norm(m.group(0))
+            if len(norm) >= 12:
+                found.setdefault(norm, m.group(0))
+        if not found:
+            continue
+        if had_of != file_id:            # by file: kks_tags has no index by chunk
+            had_of, had = file_id, {
+                (chunk, norm): page for chunk, norm, page in conn.execute(
+                    "SELECT chunk_id, tag_norm, page FROM kks_tags WHERE file_id = ?",
+                    (file_id,))}
+        new += [(tag, norm, file_id, chunk_id,
+                 first if first == last else had.get((chunk_id, norm[:7])))
+                for norm, tag in found.items() if (chunk_id, norm) not in had]
+    conn.executemany(
+        "INSERT INTO kks_tags (tag, tag_norm, file_id, chunk_id, page) VALUES (?,?,?,?,?)", new)
+    conn.execute(f"PRAGMA user_version = {TAG_RULES}")
+    conn.commit()
+    return len(new)
+
+
 def insert_tag_boxes(conn, file_id, places):
     """Replace a file's tag_boxes rows with places, {page: [(tag_norm, x0, y0,
     x1, y1)]} from extract_pages -- cleared even when empty, so a file
@@ -1839,6 +2228,69 @@ def insert_tag_boxes(conn, file_id, places):
     cur.executemany(
         "INSERT INTO tag_boxes (file_id, page, tag_norm, x0, y0, x1, y1) VALUES (?,?,?,?,?,?,?)",
         [(file_id, page, *spot) for page, spots in (places or {}).items() for spot in spots])
+
+
+def add_sheets(conn, file_id, full_path, nos, dpi, on_page=None):
+    """Read the sheets nos of an indexed, unchanged PDF -- ones older
+    SHEET_RULES passed over (_sheets_missed) -- and add them to what the index
+    holds of it, leaving the pages it has as they are: their chunks after the
+    file's own, their tags and tag places, their text at the end of
+    files.content, their count in files.ocr. One that was read before
+    (_misread_pages) only gets the tag places it lacks. Nothing is written until every
+    sheet is read, so a stop leaves the file as it was. The file is marked as
+    looked at unless a sheet failed. Returns how many pages gained text;
+    committing is the caller's."""
+    import fitz
+    path = _fs_path(full_path)
+    row = conn.execute("SELECT content FROM files WHERE id = ?", (file_id,)).fetchone()
+    content = (row[0] or '') if row else ''
+    drawing_name = _is_drawing_file(os.path.basename(full_path))
+    before = {}                          # page -> the tags that have a place on it
+    for no, tag in conn.execute(
+            "SELECT page, tag_norm FROM tag_boxes WHERE file_id = ?", (file_id,)):
+        before.setdefault(no, set()).add(tag)
+    sheets, layer = {}, {}
+    with fitz.open(path) as pdf:
+        for no in nos:
+            page = pdf[no - 1]
+            t = page.get_text('text')
+            kind = _sheet_kind(pdf, page, t, drawing_name)
+            if kind == 'vector' or (kind and no in before):
+                sheets[no] = kind
+            if _has_loose_labels(t):
+                tags, spots = _layer_tags(page, t)
+                tags = [tag for tag in tags if tag not in content]
+                if tags:
+                    layer[no] = (tags, spots)
+    places = {}
+    read = _ocr_sheets(path, sheets, dpi, on_page, places) if sheets else {}
+    failed = {no for no, text in read.items() if text.startswith('[OCR failed')}
+    pages = []
+    for no in sorted(set(read) | set(layer)):
+        parts = [read[no]] if no in read and no not in failed and no not in before else []
+        if no in layer:
+            parts.append('[KKS] ' + ' | '.join(layer[no][0]))
+            ocrd = places.get(no, [])
+            got = {s[0] for s in ocrd}
+            places[no] = ocrd + [s for s in layer[no][1] if s[0] not in got]
+        if parts:
+            pages.append((no, '\n'.join(parts)))
+    rows = [(file_id, no, *spot) for no, spots in places.items() for spot in spots
+            if spot[0] not in before.get(no, ())]
+    conn.executemany("INSERT INTO tag_boxes (file_id, page, tag_norm, x0, y0, x1, y1) "
+                     "VALUES (?,?,?,?,?,?,?)", rows)
+    if pages:
+        text = '\n'.join(t for _, t in pages)
+        insert_chunks(conn, file_id, text, pages, drawing_name, append=True)
+        n_ocr = len(set(read) - failed - set(before))
+        conn.execute(
+            "UPDATE files SET content = COALESCE(content, '') || ?, ocr = COALESCE(ocr, 0) + ?, "
+            "drawing_dpi = CASE WHEN COALESCE(drawing_dpi, 0) = 0 AND ? > 0 THEN ? "
+            "ELSE drawing_dpi END WHERE id = ?",
+            ('\n' + text, n_ocr, n_ocr, dpi, file_id))
+    if not failed:
+        mark_sheets(conn, file_id, SHEET_RULES)
+    return len({r[1] for r in rows} | {no for no, _ in pages})
 
 
 
@@ -1967,8 +2419,9 @@ class IndexWorker(QThread):
     def run(self):
         _keep_awake(True)
         marker = progress_marker(self.db_file)
+        conn = None
         try:
-            conn = init_db(self.db_file)
+            conn = init_db(self.db_file, BUILD_WAIT)
 
             # Lưu BASE_PATH
             cur = conn.cursor()
@@ -2018,6 +2471,12 @@ class IndexWorker(QThread):
             conn.commit()
             started = now
             _mark(marker, started=started, file=None, phase='start')
+
+            self.progress.emit(0, 0, 'Checking the equipment tags already indexed...')
+            missed = add_missed_tags(conn, should_stop=lambda: self._stop)
+            if missed:
+                build_notes.append(f"{missed:,} equipment tags this version can read were "
+                                   f"added to files already indexed.")
 
             indexed_state = get_indexed_state(conn) if self.incremental else {}
 
@@ -2129,17 +2588,25 @@ class IndexWorker(QThread):
                 # the row already in the index -- same size, not modified since
                 # -- and its drawings were not read coarser than asked now.
                 state = indexed_state.get(rel_path)
+                missed = None        # sheets older SHEET_RULES passed over, to add
                 if self.incremental and _is_unchanged(full_path, state):
-                    if not _finer_drawings(full_path, state, self.drawing_dpi):
+                    finer = _finer_drawings(full_path, state, self.drawing_dpi)
+                    missed = (None if finer
+                              else _sheets_missed(conn, full_path, state, self.drawing_dpi))
+                    if not finer and missed is None:
                         skipped += 1
                         if live_semantic:
                             _mark(marker, started=started, file=rel_path, phase='semantic',
                                   n=idx + 1, total=total)
                             if embed(state[3], idx + 1, name):
                                 commit()         # a file's vectors, kept as they come
+                        if (conn.in_transaction            # _sheets_missed's marks
+                                and time.monotonic() - last_commit >= COMMIT_SECONDS):
+                            commit()
                         continue
-                    self.progress.emit(idx + 1, total,
-                                       f"Drawings again at {self.drawing_dpi} dpi · {name}")
+                    self.progress.emit(idx + 1, total, (
+                        f"{len(missed)} sheets passed over before" if isinstance(missed, list)
+                        else "Drawings again") + f" at {self.drawing_dpi} dpi · {name}")
 
                 # A file the app quit on CRASHES_TO_SKIP times is left out until
                 # it changes.
@@ -2159,6 +2626,30 @@ class IndexWorker(QThread):
                         continue
                 _mark(marker, started=started, file=rel_path, phase='read',
                       n=idx + 1, total=total)
+
+                if isinstance(missed, list):
+                    # Only those sheets, added to the file. What the batch holds
+                    # is committed first, so a failure takes back this file alone.
+                    commit()
+                    try:
+                        add_sheets(conn, state[3], full_path, missed, self.drawing_dpi, on_page)
+                        if rel_path in suspects:     # read through this time
+                            cur.execute("DELETE FROM interrupted_reads WHERE path = ?",
+                                        (rel_path,))
+                        if live_semantic:
+                            _mark(marker, started=started, file=rel_path, phase='semantic',
+                                  n=idx + 1, total=total)
+                            embed(state[3], idx + 1, name)
+                        added += 1
+                        commit()
+                    except IndexingStopped:
+                        break
+                    except Exception as e:
+                        conn.rollback()
+                        skipped += 1
+                        failures.append((full_path, f'sheets passed over before not added: '
+                                                    f'{type(e).__name__}: {e}'))
+                    continue
 
                 _ext = os.path.splitext(full_path)[1].lower()
 
@@ -2201,6 +2692,7 @@ class IndexWorker(QThread):
                         insert_chunks(conn, file_id, content, pages,
                                       _is_drawing_file(os.path.basename(full_path)))
                         insert_tag_boxes(conn, file_id, places)
+                        mark_sheets(conn, file_id, info.get('sheet_rules', 0))
                         if live_semantic:
                             _mark(marker, started=started, file=rel_path, phase='semantic',
                                   n=idx + 1, total=total)
@@ -2297,6 +2789,10 @@ class IndexWorker(QThread):
         except Exception as e:
             self.error.emit(str(e))
         finally:
+            # Left open after an error, it would keep the database locked for
+            # every other tab and program until the app is closed.
+            if conn is not None:
+                conn.close()
             # Ended, however it ended: no longer "cut off". A crash or a power
             # cut never gets here, and leaves the marker for the next build.
             try:
@@ -2543,14 +3039,16 @@ class MainWindow(QMainWindow):
         self.chk_drawings.setToolTip(
             "Read whole drawing sheets (P&ID, layouts) by OCR, including tags drawn as\n"
             "AutoCAD SHX strokes, and put two-line tags back together (10MAW85 / AA001).\n"
-            "Slow: about 17 s per A1 sheet at 600 dpi, 10 s at 300 dpi on an RTX 4060.")
+            "Slow: an A1 sheet with tags takes about 25 s at 600 dpi, 11 s at 300 dpi on an\n"
+            "RTX 4060; one whose quick look finds no new tag, about 3 s.")
         self.cmb_drawing_dpi = QComboBox()
         self.cmb_drawing_dpi.addItem("600 dpi (most tags)", 600)
         self.cmb_drawing_dpi.addItem("300 dpi (faster)", 300)
         self.cmb_drawing_dpi.setToolTip(
-            "Measured on an A1 P&ID: 600 dpi found 92 tags, 300 dpi 79.\n"
+            "600 dpi reads each sheet at 300 dpi as well and keeps the tags of both:\n"
+            "on the 25007 P&ID 567 tags, against 485 at 600 alone and 525 at 300.\n"
             "With Incremental, drawings read at 300 dpi are read again when 600 is\n"
-            "chosen later; nothing else is.")
+            "chosen later, and sheets older builds passed over are read once.")
         self.chk_ocr.toggled.connect(self.chk_drawings.setEnabled)
         self.chk_drawings.toggled.connect(self.cmb_drawing_dpi.setEnabled)
         self.cmb_drawing_dpi.setEnabled(False)
