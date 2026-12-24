@@ -33,9 +33,8 @@ from ui.claude_assistant.worker import AgentWorker
 from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
-from ui.claude_assistant import (attachments, chat_render, copilot, deck, form_fill,
+from ui.claude_assistant import (attachments, chat_render, copilot, form_fill,
                                  history, trend_import, web_research)
-from ui.claude_assistant.create_deck_dialog import CreateDeckDialog
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
 from ui.claude_assistant import logic_diagram
 
@@ -101,9 +100,6 @@ _CHAT_COL_W = 1000
 # Chat and diagnosis split what is left when the diagnosis column is open.
 _CHAT_COL_W_DIAG = 700
 _DIAG_COL_W = 400
-# The answer runs no wider than this, centred however wide the chat is: on a
-# 3440px screen a line of it ran past 300 characters.
-_CHAT_MAX_W = 1000
 
 # Column width less its 14px side margins and the DB label's own 8px padding
 # and 1px border.
@@ -122,8 +118,6 @@ _ACTIONS = [
     # Beside Work Pack, the other mode that ends in a file: this one in a form
     # of the user's own (form_fill.py), picked in a dialog of its own.
     ("📄", "file-plus",      "Create File", "",                                "form"),
-    # And a training deck in a PowerPoint template picked by its look (deck.py).
-    ("📽", "presentation",   "Create PPT",  "",                                "deck"),
     ("📈", "trending-up",    "Trend Data",  "",                                "trend"),
     # The one mode that does not read this plant's documents at all: it answers
     # from the live web and has to show where each sentence came from. Last in
@@ -136,7 +130,7 @@ _ACTIONS = [
 # made from a diagnosis, under Diagnose.
 _MODE_TILE = {"chat": "Ask", "diagnose": "Diagnose", "report": "Diagnose",
               "quickcard": "Quick Card", "workpackage": "Work Pack",
-              "form": "Create File", "deck": "Create PPT", "trend": "Trend Data",
+              "form": "Create File", "trend": "Trend Data",
               "web": "Web Ask"}
 
 # (prefix, icon) of the buttons that put an instruction in front of a question,
@@ -153,7 +147,6 @@ _PANEL_JSON = {
     "quickcard":   copilot.extract_quickcard_json,
     "workpackage": copilot.extract_workpackage_json,
     "form":        form_fill.extract_spec,
-    "deck":        deck.extract_spec,
 }
 
 # Saved turns that "Ask again" can repeat from the question alone. A report is
@@ -400,49 +393,6 @@ _AUTH_STYLES = {
 }
 
 
-class _DeckBuild(QThread):
-    """Writes a training deck off the UI thread: the DCS drawings its slides ask
-    for, then the .pptx, each picture of which is cut from its document."""
-
-    done = Signal(str, object, str)          # path, what was left out, error
-
-    def __init__(self, spec: dict, template: str, db_path: str, dcs_folder: str,
-                 files: list, parent=None):
-        super().__init__(parent)
-        self._args = (spec, template, db_path)
-        self._dcs_folder, self._files = dcs_folder, files
-
-    def run(self):
-        try:
-            spec, template, db_path = self._args
-            path, left_out = deck.build(spec, template, db_path,
-                                        logic=self._draw_logic(spec), files=self._files)
-            self.done.emit(path, left_out, "")
-        except Exception as exc:                        # noqa: BLE001 -- shown in the chat
-            self.done.emit("", [], f"{type(exc).__name__}: {exc}")
-
-    def _draw_logic(self, spec: dict) -> dict:
-        """{signal: PNG} of the control logic the deck shows. One that cannot be
-        drawn is left out, which the builder then reports."""
-        out: dict[str, str] = {}
-        if not self._dcs_folder:
-            return out
-        from core import tag_dcs
-        os.makedirs(paths.DATABRAIN_SCRATCH, exist_ok=True)
-        for i, name in enumerate(deck.logic_signals(spec), 1):
-            try:
-                diagrams = logic_diagram.parse(tag_dcs.outline(self._dcs_folder, name))
-                if not diagrams:
-                    continue
-                image, _w, _h = logic_diagram.render(diagrams[0], 1.0, deck.LOGIC_DPR)
-                png = os.path.join(paths.DATABRAIN_SCRATCH, f"deck_logic_{os.getpid()}_{i}.png")
-                if image.save(png):
-                    out[name] = png
-            except Exception:                           # noqa: BLE001
-                continue
-        return out
-
-
 class AuthStatusWorker(QThread):
     """Reads `claude auth status --json` off the UI thread.
 
@@ -489,27 +439,6 @@ class AuthStatusWorker(QThread):
             return
         data["state"] = "in" if data.get("loggedIn") else "out"
         self.done.emit(data)
-
-
-class _ChatView(QTextBrowser):
-    """The chat, its text no wider than _CHAT_MAX_W and centred in the pane.
-
-    Qt's rich text has no max-width, so the side margins go to the viewport,
-    set again as the pane is resized: the box keeps the pane's width and its
-    scroll bar stays at the right edge, while the lines -- and the logic
-    diagrams, which are drawn to the viewport's width -- keep a width that
-    reads."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._side = -1
-
-    def resizeEvent(self, event):  # noqa: N802 - Qt naming
-        side = max(0, (self.width() - _CHAT_MAX_W) // 2)
-        if side != self._side:
-            self._side = side
-            self.setViewportMargins(side, 0, side, 0)
-        super().resizeEvent(event)
 
 
 class TrendDataDialog(QDialog):
@@ -651,7 +580,6 @@ class ClaudeAssistantWidget(QWidget):
         # them: which URLs WebFetch really opened is the only way to tell a page
         # the answer read from one it merely credited.
         self._tool_calls: list[tuple[str, dict]] = []
-        self._deck_job: _DeckBuild | None = None         # the slides being written
         self._web_retried: bool = False   # asked once for a missing SOURCES block
         self._web_question: str = ""      # the question a retry has to repeat
 
@@ -729,8 +657,9 @@ class ClaudeAssistantWidget(QWidget):
         self._lbl_status = QLabel("⋯  checking sign-in")
         self._lbl_status.setStyleSheet(_AUTH_STYLES["unknown"])
 
-        # Shown only while not signed in (_on_auth_status): signed in, it is a
-        # button with nothing to do.
+        # Always shown: signed in, it signs in again or with another Claude
+        # account. Hidden then, as it was for a while, there was no way to
+        # switch accounts from the app.
         self._btn_login = QPushButton(" Login")
         self._btn_login.setIcon(_icon("log-in", "#4338ca", px=14))
         self._btn_login.setFixedHeight(26)
@@ -746,7 +675,6 @@ class ClaudeAssistantWidget(QWidget):
             QPushButton:hover { background: #e0e7ff; border-color: #a5b4fc; }
         """)
         self._btn_login.clicked.connect(self._on_login)
-        self._btn_login.hide()
 
         hdr.addWidget(self._pulse)
         hdr.addWidget(lbl_title)
@@ -797,8 +725,9 @@ class ClaudeAssistantWidget(QWidget):
 
         # Chat history. A browser rather than a plain edit: answers carry
         # document codes, and only a browser reports a click on one so the file
-        # behind it can be opened.
-        self._chat = _ChatView()
+        # behind it can be opened. It takes the pane's whole width: held to
+        # 1000px and centred, it left bands of empty pane on either side.
+        self._chat = QTextBrowser()
         self._chat.setOpenLinks(False)        # 'doc:' is ours, not the shell's
         self._chat.setOpenExternalLinks(False)
         self._chat.anchorClicked.connect(self._on_chat_anchor)
@@ -812,10 +741,8 @@ class ClaudeAssistantWidget(QWidget):
         """)
         r_lay.addWidget(self._chat, 1)
 
-        # The attached files and the input, held to the width of the chat's
-        # text and centred under it.
+        # The attached files and the input, as wide as the chat above them.
         composer = QWidget()
-        composer.setMaximumWidth(_CHAT_MAX_W)
         c_lay = QVBoxLayout(composer)
         c_lay.setContentsMargins(0, 0, 0, 0)
         c_lay.setSpacing(6)
@@ -903,15 +830,7 @@ class ClaudeAssistantWidget(QWidget):
         input_row.addWidget(self._btn_clear)
         c_lay.addLayout(input_row)
         self._set_busy(False)
-
-        # The composer takes the width up to its maximum; past that the two
-        # spacers share what is left, which centres it.
-        centred = QHBoxLayout()
-        centred.setContentsMargins(0, 0, 0, 0)
-        centred.addStretch(0)
-        centred.addWidget(composer, 1)
-        centred.addStretch(0)
-        r_lay.addLayout(centred)
+        r_lay.addWidget(composer)
 
         splitter.addWidget(right)
 
@@ -941,10 +860,9 @@ class ClaudeAssistantWidget(QWidget):
 
         The tiles keep the order they have in _ACTIONS, which fills the grid the
         way E has it -- Find Docs beside Make Report, Diagnose beside Quick
-        Card -- then Work Pack beside Create File and Create PPT beside Trend
-        Data. Web Ask, the odd tile at the end, takes the whole last row rather
-        than leave a hole beside it, which also sets it apart from the modes
-        that read the DB.
+        Card -- then Work Pack beside Create File and Trend Data beside Web
+        Ask. Should the count turn odd, the last tile takes the whole last row
+        rather than leave a hole beside it.
         """
         col = QWidget()
         # One step darker than the chat's ground, so the white tiles
@@ -1195,26 +1113,6 @@ class ClaudeAssistantWidget(QWidget):
                 request, template = dlg.values()
                 self._inp_msg.clear()
                 self._run_create_file(request, template)
-            else:
-                self._mode = "chat"
-                self._sync_mode_tiles()
-            return
-        elif mode == "deck":
-            self._show_diag_panel(False)
-            if not self._db_path:
-                self._mode = "chat"
-                self._sync_mode_tiles()
-                self._append(
-                    '<p style="color:#dc2626;margin:4px 0">'
-                    '⚠️ Please select a DB file first: the slides are made from it.</p>'
-                )
-                return
-            dlg = CreateDeckDialog(self, self._inp_msg.text().strip(),
-                                   _load_saved_paths().get("deck_template", ""))
-            if dlg.exec() == QDialog.Accepted:
-                request, template, slides = dlg.values()
-                self._inp_msg.clear()
-                self._run_create_deck(request, template, slides)
             else:
                 self._mode = "chat"
                 self._sync_mode_tiles()
@@ -1702,8 +1600,10 @@ class ClaudeAssistantWidget(QWidget):
         self._lbl_status.setStyleSheet(
             _AUTH_STYLES.get(state, _AUTH_STYLES["unknown"]))
         self._lbl_status.setToolTip(tip)
-        # Signed in, the button has nothing to do.
-        self._btn_login.setVisible(state != "in")
+        self._btn_login.setToolTip(
+            "Sign in again, or with another Claude account — opens the OAuth "
+            "flow in a console window" if state == "in" else
+            "Sign in to Claude Code — opens the OAuth flow in a console window")
 
     def _on_send(self):
         msg = self._inp_msg.text().strip()
@@ -1938,89 +1838,6 @@ class ClaudeAssistantWidget(QWidget):
             pass
         return path
 
-    def _run_create_deck(self, request: str, template: deck.Template, slides: int) -> None:
-        """📽 Create PPT: research an equipment course, then build its slides.
-
-        The agent chooses each drawing, cuts it and looks at the cut before it
-        answers with the list of slides; _on_done has the file built.
-        """
-        self._mode = "deck"
-        self._deck_template = template
-        self._deck_retried = False
-        _save_path("deck_template", template.path)
-
-        attached = list(self._attachments)
-        self._deck_files = [*attachments.read_paths(attached), *(a.source for a in attached)]
-        names = [a.name for a in attached]
-        self._echo_user(f"📽 {request}   ·   {template.name}, about {slides} slides", names)
-        self._begin_turn(request, "deck", template=template.name, slides=slides,
-                         **({"attachments": names} if names else {}))
-
-        system = self._inp_system.text().strip()
-        deck_system = deck.build_system_prompt(self._db_path, self._load_domain_md(),
-                                               self._dcs_folder)
-        merged_system = (deck_system + "\n" + system).strip()
-        prompt = deck.build_prompt(request, slides)
-        prompt += attachments.prompt_block(attached, zoom=True)
-        options = make_options(system_prompt=self._with_tool_blocks(merged_system),
-                               db_path=self._db_path,
-                               dcs_folder=self._dcs_folder,
-                               read_paths=attachments.read_paths(attached),
-                               max_turns=deck.MAX_TURNS)
-        self._run_agent(prompt, options)
-
-    def _retry_deck_json(self) -> None:
-        """Ask once more for the slides an answer left out, from that answer alone."""
-        self._set_busy(True)
-        self._pulse.set_active(True)
-        self._append(
-            '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
-            '↻ The answer had no slides the app could read — asking for them…</p>'
-        )
-        prompt = deck.build_retry_prompt(self._resp_buffer)
-        self._resp_buffer = ""
-        options = make_options(system_prompt="You return exact JSON and nothing else.")
-        self._run_agent(prompt, options)
-
-    def _build_deck_from_buffer(self) -> None:
-        """Have the slides of the answer written; _on_deck_built ends the turn."""
-        spec = deck.extract_spec(self._resp_buffer)
-        if not spec:
-            self._append(
-                '<p style="color:#dc2626;margin:6px 0">'
-                '⚠️ Could not read the slides (JSON). Please try again.</p>'
-            )
-            self._mode = "chat"
-            self._end_turn()
-            return
-        self._set_busy(True)
-        self._pulse.set_active(True)
-        self._append('<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
-                     'Building the slides…</p>')
-        self._deck_notes = [str(n) for n in (spec.get("notes") or []) if str(n).strip()]
-        self._deck_job = _DeckBuild(spec, self._deck_template.path, self._db_path,
-                                    self._dcs_folder, self._deck_files, self)
-        self._deck_job.done.connect(self._on_deck_built)
-        self._deck_job.start()
-
-    def _on_deck_built(self, path: str, left_out: list, error: str) -> None:
-        self._set_busy(False)
-        self._pulse.set_active(False)
-        self._mode = "chat"
-        if error:
-            self._append(
-                '<p style="color:#dc2626;margin:6px 0"><b>File generation error:</b> '
-                f'{_esc_html(error)}</p>'
-            )
-        else:
-            self._append_created(f"Slides created ({self._deck_template.name})", path,
-                                 [*left_out, *self._deck_notes])
-            try:
-                os.startfile(path)  # type: ignore[attr-defined]
-            except Exception:
-                pass
-        self._end_turn(output_path=path)
-
     def _on_generate_report(self, diagnosis: dict):
         """Panel yêu cầu sinh báo cáo KV-OP từ cây nguyên nhân.
 
@@ -2064,6 +1881,7 @@ class ClaudeAssistantWidget(QWidget):
         self._worker.text_chunk.connect(self._on_text_chunk)
         self._worker.tool_used.connect(self._on_tool_used)
         self._worker.tool_call.connect(self._on_tool_call)
+        self._worker.bash_running.connect(self._on_bash_running)
         self._worker.done.connect(self._on_done)
         self._worker.error.connect(self._on_error)
         self._worker.start()
@@ -2105,6 +1923,12 @@ class ClaudeAssistantWidget(QWidget):
             f'<p style="color:#b45309;font-size:11px;margin:1px 0">'
             f'⚙️ {tool_name}</p>'
         )
+
+    def _on_bash_running(self, running: bool):
+        """The header's dot glows blue while the agent's Bash command runs."""
+        # A worker that has been replaced (a retry) may still report its end.
+        if self.sender() is self._worker:
+            self._pulse.set_bash(running)
 
     def _on_tool_call(self, tool_name: str, args: dict):
         """Keep the call with its arguments — the record the source audit reads.
@@ -2219,12 +2043,6 @@ class ClaudeAssistantWidget(QWidget):
                 return
             self._mode = "chat"
             self._end_turn(output_path=self._render_form_from_buffer())
-        elif self._mode == "deck":
-            if deck.extract_spec(self._resp_buffer) is None and not self._deck_retried:
-                self._deck_retried = True
-                self._retry_deck_json()
-                return
-            self._build_deck_from_buffer()
         elif self._mode == "web":
             # Stays in web mode: unlike a report or a card, a web question is
             # something people ask several of in a row. Ends the turn itself,
@@ -2412,7 +2230,7 @@ class ClaudeAssistantWidget(QWidget):
         self._pulse.set_active(False)
         # These start from a dialog or a button, not from a typed question: left
         # in one, the next question typed would be taken for its missing JSON.
-        if self._mode in ("form", "deck", "report"):
+        if self._mode in ("form", "report"):
             self._mode = "chat"
         # Kept only when part of an answer arrived before the error; a turn
         # that failed before saying anything holds nothing worth reopening.
@@ -2501,8 +2319,7 @@ class ClaudeAssistantWidget(QWidget):
         self._history_popup.show_above(self._btn_history, self._chat.width())
 
     def _busy(self) -> bool:
-        return any(job is not None and job.isRunning()
-                   for job in (self._worker, self._deck_job))
+        return self._worker is not None and self._worker.isRunning()
 
     def _show_saved_turn(self, turn_id: int) -> None:
         """Put a saved question and its answer back in the chat, at no cost.

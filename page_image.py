@@ -13,8 +13,7 @@ Usage:
     tile  "RxC:n" -- the page cut into R rows and C columns, piece n, counted
           left to right, top to bottom. "2x2:1" is the top-left quarter.
           Or "x0,y0,x1,y1" -- a part of the page by its corners, as fractions of
-          its width and height: "0,0.5,1,1" is the lower half. Create PPT crops
-          its pictures this way (ui/claude_assistant/deck.py), and with marks
+          its width and height: "0,0.5,1,1" is the lower half. With marks
           after it -- "x,y;x,y", fractions of the part shown -- numbered points
           are drawn on it, so the agent sees where its labels will land. "@90"
           after the corners turns the part clockwise ("0,0,1,1@90"), for a

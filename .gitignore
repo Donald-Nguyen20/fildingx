@@ -203,8 +203,8 @@ make_report_*.py
 gen_report_*.py
 reports/
 form_templates/
-# The user's own PowerPoint templates; the shipped ones are in
-# ui/claude_assistant/deck_templates/, which this must not match.
+# PowerPoint templates users added to the Create PPT mode, since removed. The
+# files may still be there, and are plant material: keep them out of git.
 /deck_templates/
 ~$*.docx
 *.docx

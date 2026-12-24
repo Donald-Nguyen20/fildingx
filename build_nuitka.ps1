@@ -108,8 +108,8 @@ $nuitkaArgs = @(
   '--include-data-dir=models/ocr=models/ocr'
   '--include-data-files=DATABRAIN.md=DATABRAIN.md'
   '--include-data-files=ui/dcs_logic/*.json=ui/dcs_logic/'
-  # Create PPT's own templates, and python-pptx's parts for speaker notes.
-  '--include-data-dir=ui/claude_assistant/deck_templates=ui/claude_assistant/deck_templates'
+  # python-pptx's own parts (its default and notes templates), small; kept
+  # for the readers of .pptx in Create DB and the attachments.
   '--include-package-data=pptx'
   '--include-package=notebooklm';             '--include-package-data=notebooklm'
   '--include-package=playwright';             '--include-package-data=playwright'

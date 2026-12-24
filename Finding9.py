@@ -5,7 +5,7 @@ Build:
 
 
   
-pyinstaller --noconfirm --clean --onedir --windowed --name "Finding9.6.2" "Finding9.py" --icon "icon.ico" `
+pyinstaller --noconfirm --clean --onedir --windowed --name "Finding9.7.4" "Finding9.py" --icon "icon.ico" `
   --add-data "$env:LOCALAPPDATA\ms-playwright\chromium-1208;ms-playwright\chromium-1208" `
   --add-data "$env:LOCALAPPDATA\ms-playwright\ffmpeg-1011;ms-playwright\ffmpeg-1011" `
   --add-data "$env:LOCALAPPDATA\ms-playwright\winldd-1007;ms-playwright\winldd-1007" `
@@ -41,8 +41,7 @@ pyinstaller --noconfirm --clean --onedir --windowed --name "Finding9.6.2" "Findi
   --hidden-import=openpyxl --hidden-import=requests `
   --hidden-import=pytesseract --hidden-import=PIL `
   --add-data "DATABRAIN.md;." `
-  --add-data "ui/dcs_logic/*.json;ui/dcs_logic" `
-  --add-data "ui/claude_assistant/deck_templates;ui/claude_assistant/deck_templates"
+  --add-data "ui/dcs_logic/*.json;ui/dcs_logic"
 
   # Nuitka: double-click build_nuitka.bat (asks CPU or GPU, then the name), or:
   # Nuitka, CPU -> build_nuitka\<release name>\   (asks for the name)
@@ -106,8 +105,9 @@ if getattr(sys, "frozen", False) or "__compiled__" in globals():
 
 # ── Helper CLI mode: the exe is its own interpreter ───────────────
 # The Data Brain agent reads the databases by running db_query.py and
-# logic_query.py through Bash, looks at a document page with page_image.py and
-# has the app's own reading of a KKS tag from tag_card.py.
+# logic_query.py through Bash and looks at a document page with page_image.py.
+# tag_card.py, the app's own reading of a KKS tag, is dispatched the same way,
+# though no prompt has given it to the agent since Create PPT was removed.
 # A packaged build has no python.exe beside it, so the agent calls this exe with
 # --db-query / --logic-query / --page-image / --tag-card instead and the
 # arguments go straight to the matching script. The imports are spelt out rather than
@@ -156,8 +156,6 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
     if paths.is_frozen():
         _brain = os.path.join(paths.bundle_dir() or paths.APP_DIR, "DATABRAIN.md")
         _ocr = paths.ocr_rec_model()
-        _decks = os.path.join(paths.bundle_dir() or paths.APP_DIR,
-                              "ui", "claude_assistant", "deck_templates")
         _web = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
         # The chrome.exe Playwright will launch, as Playwright itself names it:
         # a build once shipped the Chromium folder with no .exe or .dll in it.
@@ -170,8 +168,6 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
         for _k, _p, _ok in (("program_exe", paths.program_exe(), os.path.isfile(paths.program_exe())),
                             ("DATABRAIN.md", _brain, os.path.isfile(_brain)),
                             ("ocr_model", _ocr or "", bool(_ocr)),
-                            ("deck_templates", _decks, os.path.isdir(_decks) and
-                             any(f.endswith(".pptx") for f in os.listdir(_decks))),
                             ("ms-playwright", _web, os.path.isdir(_web)),
                             ("chromium", _chrome, os.path.isfile(_chrome))):
             _report[_k] = ("ok " + _p) if _ok else f"FAIL: not found ({_p or 'unset'})"

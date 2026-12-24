@@ -5,7 +5,7 @@ description: Packaging fildingx as a Windows release with PyInstaller or Nuitka 
 
 # Building a release
 
-**Build (PyInstaller).** The complete, current onedir command lives in the docstring at the top of `Finding9.py` — copy it from there rather than reconstructing it. The three `.spec` files on disk are gitignored and drift, so they are not a reliable source. New modules under `ui/` or `core/` are picked up by Analysis automatically and need no spec change; new *data* files (JSON, the CLI helpers, Create PPT's `ui/claude_assistant/deck_templates`) do.
+**Build (PyInstaller).** The complete, current onedir command lives in the docstring at the top of `Finding9.py` — copy it from there rather than reconstructing it. The three `.spec` files on disk are gitignored and drift, so they are not a reliable source. New modules under `ui/` or `core/` are picked up by Analysis automatically and need no spec change; new *data* files (JSON, the CLI helpers) do.
 
 PyInstaller 6 puts everything listed in `datas` under `_internal/`, but `paths.APP_DIR` is the folder holding the `.exe` — so a file the app opens through `APP_DIR` cannot be shipped through the spec at all. **`DATABRAIN.md` has to be copied beside the `.exe` by hand after the build**; the `--add-data` copy inside the bundle is only the fallback `_load_domain_md()` reaches for when the outer one is missing, so the notes stay editable without a rebuild. The two CLI helpers need no copying — see "The two read-only CLI helpers" in the root `CLAUDE.md`. No dist built before this was carried any of them, which is why Data Brain's DB mode had never worked from a packaged build.
 

@@ -9,7 +9,7 @@ from collections import deque
 import claude_agent_sdk
 from PySide6.QtCore import QThread, Signal
 from claude_agent_sdk import ProcessError, query, ClaudeAgentOptions
-from claude_agent_sdk.types import AssistantMessage
+from claude_agent_sdk.types import AssistantMessage, ToolResultBlock, UserMessage
 
 from ui.claude_assistant.sdk_win_patch import apply_no_console_patch
 
@@ -50,6 +50,9 @@ class AgentWorker(QThread):
     # so web research can audit the URLs WebFetch actually opened against the
     # ones the answer cites. Both fire -- tool_used keeps its existing slots.
     tool_call  = Signal(str, dict)
+    # True when a Bash call starts with none running, False when the last one
+    # running has its result back -- the header's dot glows blue in between.
+    bash_running = Signal(bool)
     done       = Signal()
     error      = Signal(str)
 
@@ -72,6 +75,7 @@ class AgentWorker(QThread):
         if options.stderr is None:
             # A copy, so the caller's options are left as they were given.
             options = dataclasses.replace(options, stderr=stderr_tail.append)
+        bash_ids: set[str] = set()      # Bash calls sent, their results not back
         try:
             async for message in query(prompt=self._prompt, options=options):
                 if isinstance(message, AssistantMessage):
@@ -83,6 +87,29 @@ class AgentWorker(QThread):
                             args = getattr(block, "input", None)
                             self.tool_call.emit(
                                 block.name, args if isinstance(args, dict) else {})
+                            if block.name == "Bash":
+                                self._bash_started(bash_ids, getattr(block, "id", ""))
+                elif isinstance(message, UserMessage) and bash_ids:
+                    self._bash_results(bash_ids, message.content)
             self.done.emit()
         except Exception as e:
             self.error.emit(_error_text(e, stderr_tail))
+        finally:
+            if bash_ids:
+                self.bash_running.emit(False)
+
+    def _bash_started(self, bash_ids: set[str], tool_id: str) -> None:
+        if not bash_ids:
+            self.bash_running.emit(True)
+        # A call without an id still has to count as running until the end.
+        bash_ids.add(tool_id or f"_bash_{len(bash_ids)}")
+
+    def _bash_results(self, bash_ids: set[str], content) -> None:
+        """Drop the Bash calls whose results this message carries."""
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if isinstance(block, ToolResultBlock):
+                bash_ids.discard(block.tool_use_id)
+        if not bash_ids:
+            self.bash_running.emit(False)

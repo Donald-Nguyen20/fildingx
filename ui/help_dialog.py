@@ -369,7 +369,6 @@ class HelpDialog(QDialog):
           <tr><td>🔧 <b>Work Pack</b></td><td>Gói chuẩn bị công việc</td><td>Sắp làm 1 công việc (VD thay bearing IDF-A), cần gom đủ procedure + drawing + setpoint + safety</td></tr>
           <tr><td>📈 <b>Trend Data</b></td><td>Chẩn đoán kèm số liệu trend/log</td><td>Có bảng số liệu DCS/log sheet, cần phân tích và đối chiếu setpoint trước khi tìm nguyên nhân</td></tr>
           <tr><td>📄 <b>Create File</b></td><td>Fill a form of your own</td><td>A Word, Excel or PDF form from the template library, filled from the DB. Right-click a form in the list to edit its keywords, show it in its folder or remove it</td></tr>
-          <tr><td>📽 <b>Create PPT</b></td><td>Equipment training slides</td><td>A PowerPoint deck on one machine: drawings cut from the documents with numbered parts, its data, set points, DCS logic, start-up steps and questions. Pick one of five templates or ➕ add your own .pptx. The speaker notes hold what to say and the sources. A short deck takes 7 to 14 minutes</td></tr>
           <tr><td>🌐 <b>Web Ask</b></td><td>Answer from the internet</td><td>Standards and vendor information; every source is checked against the pages actually opened</td></tr>
         </table>
         <div class="warn">
