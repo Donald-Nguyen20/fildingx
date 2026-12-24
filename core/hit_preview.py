@@ -13,6 +13,13 @@ database built before it has none). A tag or a phrase on a text-layer page is
 found in the PDF's own words at the moment the result is selected, so it needs
 no rebuild. Anything else -- a phrase on an OCR'd page, a semantic match --
 shows its page whole, unmarked.
+
+The part of the page shown round a hit is shaped like the panel showing it
+(render(room=), _crop): at least CONTEXT on each side, the same lines above
+the hit, and as much more as the panel holds at the usual scale -- below the
+hit, where a list's next rows are, and across when the panel is wider. A
+fixed margin gave a short wide strip: on an alarm set point list it showed 6
+rows in a panel with room for 16, the rest of the panel left empty.
 """
 import fnmatch
 import os
@@ -22,9 +29,9 @@ import unicodedata
 from typing import NamedTuple
 
 try:
-    from core import doc_source, fts_search, kks
+    from core import doc_source, fts_search, kks, text_layer
 except ImportError:                  # run as a script from inside core/
-    import doc_source, fts_search, kks
+    import doc_source, fts_search, kks, text_layer
 
 PDF = ('.pdf',)
 # PyMuPDF does not support two threads at once. DB Search reads a preview and
@@ -33,7 +40,7 @@ FITZ_LOCK = threading.Lock()
 IMAGES = ('.jpg', '.jpeg', '.png', '.tif', '.tiff')
 
 PREVIEW_DPI = 200      # a crop; a tag's letters are about 25 px tall at this
-CONTEXT = (150, 100)   # pt of page shown either side of a hit, across and down
+CONTEXT = (150, 100)   # pt of page shown at least either side of a hit, across and down
 WHOLE_MAX_PX = 1600    # long side of a whole-page view
 # A view zoomed in past those is drawn again, finer, up to these: drawings are
 # OCR'd at 600 dpi at most, and 5000 px is about 70 MB once on screen.
@@ -91,11 +98,12 @@ def _box_spots(conn, file_id: int, globs: list) -> list:
 def _page_words(page):
     """The page's words in reading order: (rect as fractions, folded tokens,
     line key). Text coordinates are of the unrotated page; the rotation matrix
-    puts them where the rendered page shows them."""
+    puts them where the rendered page shows them. A damaged text layer is decoded
+    as the build decodes it (text_layer), or its hits would not be found here."""
     import fitz
     mat, w, h = page.rotation_matrix, page.rect.width, page.rect.height
     out = []
-    for x0, y0, x1, y1, word, block, line, _n in page.get_text('words'):
+    for x0, y0, x1, y1, word, block, line, _n in text_layer.words(page):
         r = fitz.Rect(x0, y0, x1, y1) * mat
         out.append(((r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h),
                     [_fold(t) for t in fts_search.words(word)], (block, line), word))
@@ -210,12 +218,47 @@ def _draw(img, rects, to_px):
         d.rectangle([x0 - 5, y0 - 5, x1 + 5, y1 + 5], outline=MARK, width=3)
 
 
-def render(abs_path: str, spot: Spot, whole: bool = False, scale: float = 1.0) -> tuple:
+def _crop(box, context, bounds, room=None, unit: float = 1.0) -> tuple:
+    """The part of the page shown round box, (x0, y0, x1, y1) in page units:
+    context more on each side, across and down, cut at the page's edge.
+
+    Given room, the (width, height) in pixels of the panel it is shown in, at
+    unit pixels to a page unit, it is shaped like the panel and fills it at
+    that scale: as wide as the panel when that is wider than the context, and
+    as tall as the panel then holds -- shown smaller when the context is the
+    wider, so taller still. The lines above box are the same; the rest goes
+    below it. It is moved rather than cut at the page's edge, so the panel
+    stays filled. bounds is the page, (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = box
+    bx0, by0, bx1, by1 = bounds
+    across, down = context
+    if not room or min(room) <= 0:
+        return (max(bx0, x0 - across), max(by0, y0 - down),
+                min(bx1, x1 + across), min(by1, y1 + down))
+    room_w, room_h = room
+    w = min(max(x1 - x0 + 2 * across, room_w / unit), bx1 - bx0)
+    shown = min(1.0, room_w / (w * unit))
+    h = min(max(y1 - y0 + 2 * down, room_h / (unit * shown)), by1 - by0)
+    left = min(max((x0 + x1) / 2 - w / 2, bx0), bx1 - w)
+    top = min(max(y0 - down, by0), by1 - h)
+    return (left, top, left + w, top + h)
+
+
+def _long_side(room) -> int:
+    """The longest side a picture is drawn at: a whole page's, or the panel's
+    when a crop is shaped like a panel larger than that, so it still fills it."""
+    return max(WHOLE_MAX_PX, *room) if room and min(room) > 0 else WHOLE_MAX_PX
+
+
+def render(abs_path: str, spot: Spot, whole: bool = False, scale: float = 1.0,
+           room=None) -> tuple:
     """(rgb bytes, width, height) of the spot: the page around its first box,
     every box on it drawn in red -- or the whole page, for whole=True or a spot
-    with nothing pinned. scale > 1 draws it that much finer, for a zoomed-in
-    view, within ZOOM_MAX_DPI and ZOOM_MAX_PX; an image file is never drawn
-    finer than its own pixels."""
+    with nothing pinned. room, the (width, height) in pixels of the panel the
+    picture is shown in, shapes the part round the box like it (_crop); the
+    same room draws the same part. scale > 1 draws it that much finer, for a
+    zoomed-in view, within ZOOM_MAX_DPI and ZOOM_MAX_PX; an image file is never
+    drawn finer than its own pixels."""
     from PIL import Image
     ext = os.path.splitext(abs_path)[1].lower()
     if ext in PDF:
@@ -226,13 +269,14 @@ def render(abs_path: str, spot: Spot, whole: bool = False, scale: float = 1.0) -
             pts = [(r[0] * R.width, r[1] * R.height, r[2] * R.width, r[3] * R.height)
                    for r in spot.rects]
             if whole or not pts:
-                clip = fitz.Rect(R)
+                clip, longest = fitz.Rect(R), WHOLE_MAX_PX
             else:
-                x0, y0, x1, y1 = pts[0]
-                clip = fitz.Rect(x0 - CONTEXT[0], y0 - CONTEXT[1],
-                                 x1 + CONTEXT[0], y1 + CONTEXT[1]) & R
+                # & R: MuPDF's own rounding, so a crop without room is drawn
+                # to the pixel as before
+                clip = fitz.Rect(_crop(pts[0], CONTEXT, tuple(R), room, PREVIEW_DPI / 72)) & R
+                longest = _long_side(room)
             side = max(clip.width, clip.height, 1)
-            zoom = min(PREVIEW_DPI / 72, WHOLE_MAX_PX / side)
+            zoom = min(PREVIEW_DPI / 72, longest / side)
             if scale > 1:
                 zoom = min(zoom * scale, ZOOM_MAX_DPI / 72, ZOOM_MAX_PX / side)
             pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False)
@@ -250,15 +294,15 @@ def render(abs_path: str, spot: Spot, whole: bool = False, scale: float = 1.0) -
         W, H = page.size
         px = [(r[0] * W, r[1] * H, r[2] * W, r[3] * H) for r in spot.rects]
         if whole or not px:
-            left, top = 0, 0
+            left, top, longest = 0, 0, WHOLE_MAX_PX
         else:
-            cx, cy = CONTEXT[0] * dpi / 72, CONTEXT[1] * dpi / 72
-            x0, y0, x1, y1 = px[0]
-            left, top = max(0, int(x0 - cx)), max(0, int(y0 - cy))
-            page = page.crop((left, top, min(W, int(x1 + cx)), min(H, int(y1 + cy))))
+            context = (CONTEXT[0] * dpi / 72, CONTEXT[1] * dpi / 72)
+            x0, y0, x1, y1 = _crop(px[0], context, (0, 0, W, H), room)
+            left, top, longest = int(x0), int(y0), _long_side(room)
+            page = page.crop((left, top, int(x1), int(y1)))
         _draw(page, px, lambda r: (r[0] - left, r[1] - top, r[2] - left, r[3] - top))
         side = max(page.size)
-        fit = min(1.0, WHOLE_MAX_PX / side * max(scale, 1.0), ZOOM_MAX_PX / side)
+        fit = min(1.0, longest / side * max(scale, 1.0), ZOOM_MAX_PX / side)
         img = page.resize((max(1, int(page.width * fit)), max(1, int(page.height * fit))),
                           Image.LANCZOS) if fit < 1 else page
     return img.tobytes(), img.width, img.height

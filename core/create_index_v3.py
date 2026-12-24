@@ -20,9 +20,16 @@ import os, re, sys, io, sqlite3, json, csv, warnings, unicodedata, collections
 from datetime import datetime
 
 try:
-    from core import doc_naming, doc_source, fts_search, kks
+    from core import build_files, doc_naming, doc_source, fts_search, kks, text_layer
 except ImportError:                  # run as a script from inside core/
-    import doc_naming, doc_source, fts_search, kks
+    import build_files, doc_naming, doc_source, fts_search, kks, text_layer
+
+# Which files and pages a build reads, kept in build_files so the library
+# report says the same; here under the names this file has always used.
+_fs_path = build_files.fs_path
+progress_marker = build_files.progress_marker
+PAGE_TEXT_MIN, scanned_pages = build_files.PAGE_TEXT_MIN, build_files.scanned_pages
+OCR_MAX_PAGES_CPU, OCR_MAX_PAGES_GPU = build_files.OCR_MAX_PAGES_CPU, build_files.OCR_MAX_PAGES_GPU
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -209,41 +216,6 @@ QLabel { color: #334155; background: transparent; }
 """
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  LONG WINDOWS PATHS
-# ─────────────────────────────────────────────────────────────────────────────
-# Windows refuses a plain path over 260 characters unless long paths are enabled
-# system-wide, which they are not on the machines this runs on. Documents buried
-# that deep were found by the scan but failed to open, so they were missing from
-# the index without a word of explanation. The extended-length prefix lifts the
-# cap and both os.* and fitz accept it. Only used past 250 characters so the
-# behaviour of every ordinary path is unchanged.
-_EXT_PREFIX = '\\\\?\\'          # the literal \\?\
-_UNC_PREFIX = '\\\\?\\UNC'       # the literal \\?\UNC
-
-
-# What Windows and Office leave lying around beside the real documents. Their
-# extension says .xlsx or .pdf, so the scan picked them up and the extractor
-# then failed on every one: sixteen rows in the index whose entire content is
-# the string "[Error: File is not a zip file]". "~$name.xlsx" is an Excel lock
-# file, written while a workbook is open and deleted when it closes; "._name"
-# is a macOS AppleDouble resource fork, created whenever the documents pass
-# through a Mac or a Mac-formatted drive. None of them is a document.
-_JUNK_RE = re.compile(r'^(?:~\$|\._)|^(?:thumbs\.db|desktop\.ini)$', re.IGNORECASE)
-
-
-def _fs_path(path):
-    """Return a path the Windows file APIs accept however long it is."""
-    if os.name != 'nt' or len(path) < 250:
-        return path
-    if path.startswith(_EXT_PREFIX) or path.startswith('\\\\.\\'):
-        return path
-    full = os.path.abspath(path)
-    if full.startswith('\\\\'):      # UNC share: \\server\share\... -> \\?\UNC\server\share\...
-        return _UNC_PREFIX + full[1:]
-    return _EXT_PREFIX + full
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 #  SCHEMA
 # ─────────────────────────────────────────────────────────────────────────────
 SCHEMA_FILES = """
@@ -277,6 +249,14 @@ UNRECORDED_DRAWING_DPI = 300    # what -1 is taken for: the lower of the two set
 # files would rewrite a file's full-text entry for every mark.
 SCHEMA_SHEET_CHECKS = ("""
 CREATE TABLE IF NOT EXISTS sheet_checks (
+    file_id INTEGER PRIMARY KEY,
+    rules   INTEGER
+)
+""",)
+# The LAYER_RULES a PDF's text layer was last checked for damage under, by
+# itself for the same reason.
+SCHEMA_LAYER_CHECKS = ("""
+CREATE TABLE IF NOT EXISTS layer_checks (
     file_id INTEGER PRIMARY KEY,
     rules   INTEGER
 )
@@ -659,25 +639,8 @@ def _page_image(page, dpi):
         return Image.frombytes(mode, (pix.width, pix.height), pix.samples)
     return Image.open(io.BytesIO(pix.tobytes("png")))   # e.g. CMYK: let PNG convert
 
-# max_pages decides how much of a scanned document exists in the index at all,
-# and at the 20 it started on it was discarding 8,804 of the 12,565 pages in the
-# 512 documents that come down this path -- 70% of them. An O&M manual of 440
-# pages was indexed from its first 20, then answered questions as though that
-# were the whole manual; a procedure on page 150 simply did not exist.
-#
-# 150 is where the measured cost curve bends. It leaves 13 documents truncated
-# instead of 116, and every further step buys very little: 200 completes two
-# more files for 576 more pages of OCR, 300 completes four more for 1,410. At
-# ~6.2 s per page (measured here, tesseract 5.5) a full re-OCR of the 116
-# affected files costs about nine hours, so the cap is also what keeps that job
-# inside one night.
-#
-# That arithmetic is Tesseract's. PaddleOCR on the GPU measured 0.79 s per page
-# (a 46-page procedure in 35 s), so there the cap only guards against a
-# runaway scan: 1,000 pages is about 13 minutes for one document, and in the
-# commissioning folder it truncated three files at 150 (239 to 280 pages).
-OCR_MAX_PAGES_CPU = 150
-OCR_MAX_PAGES_GPU = 1000
+# The OCR caps, OCR_MAX_PAGES_CPU and _GPU, and why they are what they are, are
+# in build_files.
 
 
 def _quiet_mupdf():
@@ -724,12 +687,13 @@ def _tag_places(boxes, place) -> list:
     return [(kks.norm(tag), *place(*rect)) for tag, rect in kks.located_tags(boxes)]
 
 
-def _ocr_pages(pdf_path, max_pages=None, only=None, on_page=None, places=None):
+def _ocr_pages(pdf_path, max_pages=None, only=None, on_page=None, places=None, left=None):
     """OCR the pages of a printed document (commissioning, O&M, training).
 
     only, a set of page numbers, limits it to those pages -- the scanned pages
     of a PDF that is partly text layer; max_pages then caps how many of them
-    are read, by default OCR_MAX_PAGES_GPU or _CPU for the engine in use.
+    are read, by default OCR_MAX_PAGES_GPU or _CPU for the engine in use, and
+    left, a list, is given the page numbers the cap leaves unread.
     on_page(done, of) is called after each page; it may raise IndexingStopped.
     places, a dict, is given {page number: _tag_places} for the pages
     PaddleOCR read. Returns (pages, error): pages is a list of (page number,
@@ -749,7 +713,10 @@ def _ocr_pages(pdf_path, max_pages=None, only=None, on_page=None, places=None):
             max_pages = OCR_MAX_PAGES_GPU if paddle else OCR_MAX_PAGES_CPU
         pages, failed, first_err = [], 0, ''
         with fitz.open(pdf_path) as pdf:
-            todo = [i for i in range(len(pdf)) if only is None or i + 1 in only][:max_pages]
+            todo = [i for i in range(len(pdf)) if only is None or i + 1 in only]
+            if left is not None:
+                left.extend(i + 1 for i in todo[max_pages:])
+            todo = todo[:max_pages]
             for i in todo:
                 # Caught per page, not per document. The whole loop used to sit
                 # inside the handler below, so a single unreadable page threw
@@ -827,21 +794,10 @@ def _ocr_titleblock(pdf_path):
     except Exception as e:
         return f"[OCR Error: {e}]"
 
-# A PDF page whose text layer holds less than this is a scanned page and gets
-# OCR'd. Measured over the 25,518 pages of the commissioning folder: scanned
-# pages carry 0-9 characters (52% of all pages), or 10-49 when a stamp or a
-# reviewer's note sits on top ("Add this page", "For Review"); pages of real
-# text start around 50 (a revision-record table page holds 50-99).
-PAGE_TEXT_MIN = 50
+# Which pages are scans -- PAGE_TEXT_MIN, scanned_pages -- is in build_files.
 # Scan samples this many pages of a longer PDF, evenly spread, to decide its
 # "Cần OCR" count; reading every page of the folder's 316 PDFs took 87 s.
 SCAN_SAMPLE_PAGES = 15
-
-
-def scanned_pages(pages):
-    """Numbers of the pages in [(page_no, text), ...] whose text layer is too
-    thin to be the page's text."""
-    return [no for no, t in pages if len((t or '').strip()) < PAGE_TEXT_MIN]
 
 
 def mostly_scanned(n_scanned, n_pages):
@@ -933,6 +889,14 @@ WHOLE_TAG_PROBE = '2026-12-15'
 # VP1-C-L1-P-GEN-15025 again for its 617 new sheets would OCR its 3,089 others
 # again for the same text, about ten hours; adding them took 31 s to find and
 # 12 s a sheet to read on the test copy.
+
+
+# Raised when text_layer decodes more, or calls more pages lost: layer_checks
+# holds the number each PDF's text layer was last checked under, and an
+# incremental build looks again at the older ones (_damaged_layer, repair_layer).
+#   1  pages whose text layer is a font's glyph numbers are decoded, or read by
+#      OCR where they cannot be; until 2026-12-24 the numbers were stored as text
+LAYER_RULES = 1
 
 
 def _paddle_ready():
@@ -1054,10 +1018,11 @@ def _join_pieces(boxes):
     return [b for i, b in enumerate(boxes) if i not in used] + out
 
 
-def _layer_tags(page, text):
+def _layer_tags(page, text, lines=None):
     """(tags, spots) for the full tags a sheet's text layer holds only as two
     labels: the 'SYSTEM EQUIPMENT' strings its text does not already spell out,
     and every tag's place for the tag_boxes table. Both empty when there are none.
+    lines, for a damaged layer, are its decoded ones (text_layer.Layer.lines).
 
     The labels are put together by kks.pair_tags, as on an OCR'd sheet, but the
     characters are the layer's own, so nothing is misread. Text coordinates are
@@ -1069,13 +1034,15 @@ def _layer_tags(page, text):
     if max(page.rect.width, page.rect.height) < SHEET_MIN_SIDE:
         return [], []
     import fitz
+    if lines is None:
+        lines = [(*line['bbox'], ' '.join(span['text'] for span in line['spans']))
+                 for block in page.get_text('dict', flags=fitz.TEXT_PRESERVE_WHITESPACE)['blocks']
+                 for line in block.get('lines', ())]
     boxes = []
-    for block in page.get_text('dict', flags=fitz.TEXT_PRESERVE_WHITESPACE)['blocks']:
-        for line in block.get('lines', ()):
-            label = ' '.join(span['text'] for span in line['spans']).strip()
-            if label:
-                r = fitz.Rect(line['bbox']) * page.rotation_matrix
-                boxes.append((r.x0, r.y0, r.x1, r.y1, label))
+    for *box, label in lines:
+        if label.strip():
+            r = fitz.Rect(box) * page.rotation_matrix
+            boxes.append((r.x0, r.y0, r.x1, r.y1, label.strip()))
     spelt = {kks.norm(m.group(0))[:12] for m in kks.KKS_RE.finditer(text)}
     boxes = [(*b[:4], b[4].lstrip('=')) for b in _join_pieces(boxes)]
     tags = [t for t in kks.pair_tags(boxes) if kks.norm(t) not in spelt]
@@ -1092,7 +1059,7 @@ def _page_share(page, dpi):
     return lambda x0, y0, x1, y1: (x0 / w, y0 / h, x1 / w, y1 / h)
 
 
-def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
+def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None, decoded=None):
     """OCR whole drawing sheets: {page no: text} for the sheets actually read;
     places, a dict, is given {page no: _tag_places} for the same sheets.
 
@@ -1100,7 +1067,8 @@ def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
     dpi (no finer than its scan); a drawn one is probed first at
     SHEET_PROBE_DPI and read at dpi only when the probe finds tags its text
     layer lacks, in one piece or as two labels -- otherwise it is left out and
-    keeps its text layer. Each
+    keeps its text layer; decoded, {page no: text}, is that layer where it had to
+    be decoded. One whose layer is 'lost' is read at dpi without a probe. Each
     sheet is rendered tile by tile from one display list (an A1 sheet at 600
     dpi would be about 800 MB as one image, and re-reading 20,000 paths for
     every tile is slow), read by PaddleOCR, side-by-side labels OCR read as
@@ -1149,7 +1117,7 @@ def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
                                                   lambda d, n: tick(d, n, 'probe')))
                     # Compared by system part and by whole tag: a sheet can
                     # name every system in its layer and draw all its valves.
-                    t = page.get_text('text')
+                    t = (decoded or {}).get(no) or page.get_text('text')
                     layer = ({kks.norm(m.group(0)) for m in kks.KKS_RE.finditer(t)}
                              | {kks.norm(tag) for tag in _layer_tags(page, t)[0]})
                     parts = {p[:7] for p in (kks.fix_ocr_part(b[4]) for b in probe)
@@ -1158,6 +1126,8 @@ def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
                              - {tag[:12] for tag in layer})
                     if max(len(parts), len(whole)) < SHEET_PROBE_MIN_TAGS:
                         continue          # drawn, but no tags in it: the text layer stands
+                    at_dpi = dpi
+                elif sheets[no] == 'lost':
                     at_dpi = dpi
                 else:
                     at_dpi = _scan_dpi(page, dpi)
@@ -1184,6 +1154,32 @@ def _ocr_sheets(pdf_path, sheets, dpi, on_page=None, places=None):
     return out
 
 
+def _large(page):
+    return max(page.rect.width, page.rect.height) >= SHEET_MIN_SIDE
+
+
+def _layer_pages(pdf, on_page=None):
+    """([(page no, text)], text_layer.Layer or None): the text layer of every
+    page, a damaged one decoded where it can be. The Layer says which pages were,
+    and which are lost to it."""
+    pages, damaged = [], []
+    for i, page in enumerate(pdf):
+        t, unnamed = text_layer.page_text(page)
+        pages.append((i + 1, t))
+        # Under PAGE_TEXT_MIN it is a scan with a stamp, read by OCR anyway.
+        if len(t.strip()) >= PAGE_TEXT_MIN and (unnamed or text_layer.garbled(t)):
+            damaged.append(i + 1)
+    if not damaged:
+        return pages, None
+    layer = text_layer.Layer(pdf, damaged, _layer_tick(on_page))
+    return [(no, layer.fixed.get(no, t)) for no, t in pages], layer
+
+
+def _layer_tick(on_page):
+    return None if on_page is None else (
+        lambda done, of: on_page(done, of, 'damaged text layer, page'))
+
+
 def extract_content(file_path, use_ocr=True):
     """
     Trả về (content_text, is_scanned, page_count)
@@ -1200,8 +1196,15 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
     a dict, is given {page number: [(tag_norm, x0, y0, x1, y1)]} -- where each
     page PaddleOCR read shows its tags, for the tag_boxes table. info, a dict,
     is given 'drawing_dpi' when drawing sheets were read, for files.drawing_dpi,
-    and 'sheet_rules' when a PDF's sheets were looked for and none failed, for
-    sheet_checks.
+    'sheet_rules' when a PDF's sheets were looked for and none failed, for
+    sheet_checks, 'ocr_left' -- the page numbers -- when the OCR cap left pages
+    unread, for the skip log, 'layer_rules' when a PDF's text layer was checked
+    for damage and nothing of it is left to read, for layer_checks, and 'layer',
+    the pages of a damaged one that were (decoded, read by OCR).
+
+    A page whose text layer is a font's glyph numbers instead of text is decoded
+    where that can be proved right, and read by OCR where it cannot
+    (text_layer); with OCR off it keeps the layer as it is.
 
     drawing_dpi, when set (the "OCR drawings" tick), also OCRs whole drawing
     sheets at that resolution -- pages _sheet_kind recognises, including AutoCAD
@@ -1229,26 +1232,40 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
     if ext == '.pdf':
         try:
             import fitz
-            sheets = {}
+            sheets, lost, decoded = {}, {}, {}
             with fitz.open(file_path) as pdf:
                 page_count = len(pdf)
-                pages = [(i + 1, page.get_text('text')) for i, page in enumerate(pdf)]
+                pages, layer = _layer_pages(pdf, on_page)
+                if layer is not None:
+                    decoded = layer.fixed
+                    lost = dict(layer.lost) if use_ocr else {}
+                    if info is not None and decoded:
+                        info['layer'] = (len(decoded), 0)
+                if info is not None and (use_ocr or layer is None or not layer.lost):
+                    info['layer_rules'] = LAYER_RULES        # until a page is left unread
+                # Judged on the text the PDF has: a page whose layer is lost is no
+                # scan, though it is read as one.
+                thin = scanned_pages(pages)
+                if lost:
+                    pages = [(no, lost.get(no, t)) for no, t in pages]
                 if drawing_dpi and use_ocr and _paddle_ready():
                     if info is not None:
                         info['sheet_rules'] = SHEET_RULES    # until a sheet fails
                     drawing_name = _is_drawing_file(os.path.basename(file_path))
                     for no, t in pages:
                         kind = _sheet_kind(pdf, pdf[no - 1], t, drawing_name)
+                        if no in lost:
+                            kind = 'lost' if _large(pdf[no - 1]) else None
                         if kind:
                             sheets[no] = kind
-                # Both judged on the text as the PDF has it, before the tags
-                # below are added to it.
-                thin = scanned_pages(pages)
+                # Judged, like thin, on the text as the PDF has it, before the
+                # tags below are added to it.
                 layer_spots = {}
                 for i, (no, t) in enumerate(pages):
                     if not _has_loose_labels(t):        # no need to load the page
                         continue
-                    tags, spots = _layer_tags(pdf[no - 1], t)
+                    tags, spots = _layer_tags(
+                        pdf[no - 1], t, layer.lines(pdf[no - 1]) if no in decoded else None)
                     if tags:
                         pages[i] = (no, f"{t.rstrip()}\n[KKS] {' | '.join(tags)}")
                         layer_spots[no] = spots
@@ -1261,7 +1278,7 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
             # typed page was the cover went un-OCR'd and was indexed as 680
             # characters -- seven such files, 1,375 pages, in a single folder.
             scanned = 1 if mostly_scanned(len(thin), page_count) else 0
-            if not thin and not sheets:
+            if not thin and not sheets and not lost:
                 return text, 0, 0, page_count, pages        # text layer throughout
             if not use_ocr:
                 return text, scanned, 0, page_count, pages  # scans left un-OCR'd
@@ -1273,33 +1290,43 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
             # looks indexed, reads as empty, and cannot be listed again to retry.
             # A mostly-text PDF whose scanned pages fail keeps its text layer.
             try:
+                rest = set(thin) | set(lost)
                 if not sheets and _is_drawing_file(os.path.basename(file_path)):
                     # A drawing with no sheet large enough for _sheet_kind to
                     # catch -- an A4 schematic, a small scanned diagram. Its
                     # tags are drawn on the sheet, not in a text layer.
                     if not scanned:
-                        return text, 0, 0, page_count, pages
-                    if not drawing_dpi:
+                        if not lost:
+                            return text, 0, 0, page_count, pages
+                        rest = set(lost)
+                    elif not drawing_dpi:
                         # "OCR drawings" off: a drawing keeps only its title block.
                         tb = _ocr_titleblock(file_path)
                         if tb.startswith('[OCR Error:'):
                             return tb, 1, 0, page_count, None
                         return tb, 1, 1, page_count, [(1, tb)]
-                    # "OCR drawings" on: OCR every page as a sheet, at the chosen
-                    # resolution capped per page to its own scan dpi.
-                    sheets = {no: 'scan' for no, _ in pages}
+                    else:
+                        # "OCR drawings" on: OCR every page as a sheet, at the chosen
+                        # resolution capped per page to its own scan dpi.
+                        sheets = {no: 'scan' for no, _ in pages}
                 by_page = {}
-                rest = set(thin) - set(sheets)
+                rest -= set(sheets)
                 if rest:
+                    left = []
                     read, error = _ocr_pages(file_path, only=rest, on_page=on_page,
-                                             places=places)
+                                             places=places, left=left)
+                    if left and info is not None:
+                        info['ocr_left'] = left      # past the cap: named in the skip log
+                        if set(left) & set(lost):
+                            info.pop('layer_rules', None)
                     if error and not sheets:
                         if scanned:
                             return error, 1, 0, page_count, None
                         return text, 0, 0, page_count, pages
                     by_page.update(read)
                 if sheets:
-                    read_sheets = _ocr_sheets(file_path, sheets, drawing_dpi, on_page, places)
+                    read_sheets = _ocr_sheets(file_path, sheets, drawing_dpi, on_page, places,
+                                              decoded)
                     by_page.update(read_sheets)
                     # A failed sheet does not count: a later build should try it again.
                     if info is not None:
@@ -1327,6 +1354,9 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                     else:
                         merged.append((no, by_page[no]))
                 n_ocr = sum(1 for t in by_page.values() if not t.startswith('[OCR failed'))
+                if info is not None and lost:
+                    info['layer'] = (len(decoded), sum(
+                        1 for no in lost if not by_page.get(no, '[OCR failed').startswith('[OCR failed')))
                 return ('\n'.join(t for _, t in merged), scanned, n_ocr,
                         page_count, merged)
             except Exception as e:
@@ -1406,6 +1436,9 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
             cap = OCR_MAX_PAGES_GPU if paddle else OCR_MAX_PAGES_CPU
             with Image.open(file_path) as img:
                 frames = [_rgb(f) for _, f in zip(range(cap), ImageSequence.Iterator(img))]
+                n_frames = getattr(img, 'n_frames', 1)
+            if n_frames > cap and info is not None:
+                info['ocr_left'] = list(range(cap + 1, n_frames + 1))
             pages = []
             for no, frame in enumerate(frames, 1):
                 tags = []
@@ -1516,26 +1549,36 @@ def init_db(db_file, wait=5):
     cur.execute(SCHEMA_SEMANTIC_META)
     cur.execute(SCHEMA_VECTORS_TRIGGER_D)
     for stmt in (SCHEMA_FILES_IDX + SCHEMA_DOC_REVISIONS + SCHEMA_KKS + SCHEMA_TAG_BOXES
-                 + SCHEMA_SHEET_CHECKS + SCHEMA_INTERRUPTED):
+                 + SCHEMA_SHEET_CHECKS + SCHEMA_LAYER_CHECKS + SCHEMA_INTERRUPTED):
         cur.execute(stmt)
     conn.commit()
     return conn
 
 def get_indexed_state(conn):
     """path -> (file_size_kb, indexed_date, drawing_dpi, id, pages read by OCR,
-    sheet rules) for everything already indexed. A file read under rules 1 by
-    the probe that compares whole tags counts as read under 2."""
+    sheet rules, page count, layer rules) for everything already indexed. A file
+    read under sheet rules 1 by the probe that compares whole tags counts as read
+    under 2."""
     cur = conn.cursor()
     cur.execute("SELECT path, file_size_kb, indexed_date, drawing_dpi, id, ocr, "
-                "CASE WHEN rules = 1 AND indexed_date >= ? THEN 2 ELSE rules END "
-                "FROM files LEFT JOIN sheet_checks ON file_id = id", (WHOLE_TAG_PROBE,))
-    return {row[0]: (row[1], row[2], row[3] or 0, row[4], row[5] or 0, row[6] or 0)
+                "CASE WHEN s.rules = 1 AND indexed_date >= ? THEN 2 ELSE s.rules END, "
+                "page_count, l.rules FROM files LEFT JOIN sheet_checks s ON s.file_id = id "
+                "LEFT JOIN layer_checks l ON l.file_id = id",
+                (WHOLE_TAG_PROBE,))
+    return {row[0]: (row[1], row[2], row[3] or 0, row[4], row[5] or 0, row[6] or 0,
+                     row[7] or 0, row[8] or 0)
             for row in cur.fetchall()}
 
 
 def mark_sheets(conn, file_id, rules):
     """Record the SHEET_RULES a file's sheets were looked for under; 0 = not."""
     conn.execute("INSERT OR REPLACE INTO sheet_checks (file_id, rules) VALUES (?, ?)",
+                 (file_id, rules))
+
+
+def mark_layer(conn, file_id, rules):
+    """Record the LAYER_RULES a PDF's text layer was checked under; 0 = not."""
+    conn.execute("INSERT OR REPLACE INTO layer_checks (file_id, rules) VALUES (?, ?)",
                  (file_id, rules))
 
 
@@ -1674,6 +1717,43 @@ def _sheets_missed(conn, full_path, state, dpi):
     return 'all' if first and not state[4] else missed
 
 
+def _ocr_left(full_path, state, use_ocr):
+    """The scanned pages of an indexed, unchanged PDF that a lower OCR cap than
+    the one in force left unread: (to read, still left) -- the pages to add
+    (add_scanned_pages), as many as the cap now allows, and those past it -- or
+    None. A PDF whose OCR read exactly one of the caps of before
+    (OCR_CAPS_BEFORE) was most likely cut off at it, so its scanned pages after
+    the first files.ocr are the ones left. Three of the library's reports were
+    cut off at 1,000. One that had just that many scanned pages gives None and
+    is looked at again by every build, at the cost of reading its text layer:
+    about a second for each of the library's two such manuals."""
+    ocr = state[4] if state else 0
+    if (not use_ocr or ocr not in build_files.OCR_CAPS_BEFORE
+            or not full_path.lower().endswith('.pdf') or state[6] <= ocr):
+        return None
+    room = build_files.ocr_cap(_paddle_ready()) - ocr
+    if room <= 0:
+        return None
+    try:
+        left = build_files.pages_cut_off(_fs_path(full_path), ocr)
+    except Exception:
+        return None                      # unreadable now: the build reads it as it is
+    return (left[:room], left[room:]) if left else None
+
+
+def _damaged_layer(conn, full_path, state):
+    """True when an indexed, unchanged PDF not yet checked under LAYER_RULES holds
+    text a damaged layer leaves (text_layer.suspect), for repair_layer to look
+    at. One that holds none is marked as checked without being opened."""
+    if state[7] >= LAYER_RULES or not full_path.lower().endswith('.pdf'):
+        return False
+    row = conn.execute("SELECT content FROM files WHERE id = ?", (state[3],)).fetchone()
+    if row and text_layer.suspect(row[0]):
+        return True
+    mark_layer(conn, state[3], LAYER_RULES)
+    return False
+
+
 def _is_unchanged(full_path, state):
     """True when the file on disk is still the one the index describes.
 
@@ -1760,14 +1840,11 @@ COMMIT_SECONDS = 30
 
 
 # ── Surviving a crash or a power cut ────────────────────────────────────────
-# Beside the database while a build runs: where it is. A build that ends --
-# finished, stopped or failed -- deletes it, so finding it means the last one
-# was cut off (the app closed or crashed, the power went), and says at which
-# file. Written without fsync: it only has to outlive the app, not the machine.
-def progress_marker(db_file):
-    return os.path.splitext(db_file)[0] + '_inprogress.json'
-
-
+# Beside the database while a build runs (progress_marker): where it is. A build
+# that ends -- finished, stopped or failed -- deletes it, so finding it means the
+# last one was cut off (the app closed or crashed, the power went), and says at
+# which file. Written without fsync: it only has to outlive the app, not the
+# machine.
 def interrupted_build(db_file):
     """What the last build of db_file was doing when it was cut off, or None
     when it ended normally: {'started', 'file', 'phase', 'n', 'total'}."""
@@ -1795,27 +1872,6 @@ def _mark(path, **state):
         pass
 
 
-def _own_files(db_file):
-    """What a build writes beside its database -- never documents, though a
-    database kept inside the folder it indexes used to take its own skip log
-    for one at every build."""
-    return {os.path.normcase(os.path.abspath(p)) for p in
-            (os.path.splitext(db_file)[0] + '_skipped.txt', progress_marker(db_file))}
-
-
-_ARTEFACT_SUFFIXES = ('_skipped.txt', '_inprogress.json')
-
-
-def _is_build_artefact(root, fname) -> bool:
-    """A skip log or marker that some build wrote beside its database, here:
-    'rr_skipped.txt' next to 'rr.db'. A folder of test databases held three."""
-    low = fname.lower()
-    for suffix in _ARTEFACT_SUFFIXES:
-        if low.endswith(suffix):
-            return os.path.exists(os.path.join(root, fname[:-len(suffix)] + '.db'))
-    return False
-
-
 # A file the app quit on twice while reading it is not read again until it
 # changes: a PDF that crashes MuPDF or the OCR runtime would otherwise end every
 # build at the same place. Once could be a closed window or a power cut, so the
@@ -1837,9 +1893,39 @@ def _forget(conn, rel_path):
     """Take one file out of the index entirely (its vectors go with its chunks)."""
     row = conn.execute("SELECT id FROM files WHERE path = ?", (rel_path,)).fetchone()
     if row:
-        for table in ('kks_tags', 'tag_boxes', 'chunks', 'doc_revisions'):
+        for table in ('kks_tags', 'tag_boxes', 'chunks', 'doc_revisions', 'sheet_checks',
+                      'layer_checks'):
             conn.execute(f"DELETE FROM {table} WHERE file_id = ?", row)
         conn.execute("DELETE FROM files WHERE id = ?", row)
+    conn.execute("DELETE FROM interrupted_reads WHERE path = ?", (rel_path,))
+
+
+# Files the index holds that are gone from the folder are taken out of it --
+# deleted copies would otherwise go on turning up in DB Search, pointing at
+# nothing -- unless more than this share of them seems gone: then the folder
+# has more likely moved, or its drive is missing, and they are kept.
+GONE_MAX_SHARE = 0.5
+
+
+def _gone_files(conn, folder, walked, errors):
+    """(gone, note): the paths of the files the index holds that are no longer
+    in folder -- not walked and not on disk -- to take out of it, and a note on
+    those kept: when a folder could not be read (errors), or when more than
+    GONE_MAX_SHARE of the index seems gone."""
+    seen = {os.path.normcase(os.path.relpath(p, folder)) for p in walked}
+    held = [rel for (rel,) in conn.execute("SELECT path FROM files WHERE name != 'BASE_PATH'")]
+    gone = [rel for rel in held if os.path.normcase(rel) not in seen
+            and not os.path.exists(_fs_path(os.path.join(folder, rel)))]
+    if not gone:
+        return [], ''
+    if errors:
+        why = f"{len(errors)} folder(s) could not be read, the first: {errors[0]}"
+    elif len(gone) > GONE_MAX_SHARE * len(held):
+        why = "that many suggests the folder moved or its drive is missing"
+    else:
+        return gone, ''
+    return [], (f"Not found in the folder, and kept in the index: {len(gone):,} file(s) -- "
+                f"{why}.")
 
 
 def _keep_awake(on):
@@ -2015,7 +2101,7 @@ def _head_of(units, inherited):
     return found[0], found[-1]
 
 
-def _page_chunks(pages, is_drawing=False):
+def _page_chunks(pages, is_drawing=False, head=''):
     """Chunk a document page by page.
 
     pages is [(page_no, text), ...]. Returns [(heading, content, page_start,
@@ -2028,10 +2114,10 @@ def _page_chunks(pages, is_drawing=False):
     page break ("pp. 45-46"); at the end of the document it joins the page
     before. Nothing is dropped. A drawing sheet is never merged: each sheet is
     its own chunk however short, and only a sheet with almost no text at all
-    (under DRAWING_PAGE_MIN) is left out.
+    (under DRAWING_PAGE_MIN) is left out. head is the heading in force before the
+    first of the pages, when they are not the document's first.
     """
-    out = []
-    head = ''                        # the heading in force where the next page begins
+    out = []                         # head: in force where the next page begins
     pend = None                      # (heading, content, breaks) of short pages still waiting
     for page_no, text in pages:
         units = list(_chunk_units(text or ''))
@@ -2094,14 +2180,18 @@ def _page_at(breaks, pos):
     return page
 
 
-def insert_chunks(conn, file_id, content, pages=None, is_drawing=False, append=False):
+def insert_chunks(conn, file_id, content, pages=None, is_drawing=False, append=False,
+                  slots=None, head=''):
     """Chia content thành chunks và lưu vào bảng chunks, with its KKS tags.
 
     With pages from extract_pages the document is chunked page by page and
     page_start / page_end say where each chunk sits (slide numbers for a
     PowerPoint file); without them, as for Word or Excel, it is chunked whole
     and both are NULL. append adds the chunks after the file's own instead of
-    replacing them (add_sheets).
+    replacing them (add_sheets); slots, the (first, last) chunk_index of chunks
+    just taken out, gives the new ones their place in the document instead
+    (repair_layer) -- more of them than there were share the last -- and head the
+    heading in force there.
 
     char_start / char_end are offsets into the concatenated chunk stream, not
     into files.content: the chunks carry overlap, so the two do not line up.
@@ -2124,9 +2214,10 @@ def insert_chunks(conn, file_id, content, pages=None, is_drawing=False, append=F
     if not content:
         return 0
     if pages:
-        if not is_drawing and len(content.strip()) < CHUNK_MIN:
+        # Pages taking the place of others are kept however short.
+        if not is_drawing and slots is None and len(content.strip()) < CHUNK_MIN:
             return 0
-        records = _page_chunks(pages, is_drawing)
+        records = _page_chunks(pages, is_drawing, head)
     else:
         if len(content.strip()) < CHUNK_MIN:
             return 0
@@ -2134,8 +2225,10 @@ def insert_chunks(conn, file_id, content, pages=None, is_drawing=False, append=F
     if not records:
         return 0
 
-    tags, prev_head = [], None
+    tags, prev_head = [], head or None
     for idx, (heading, body, page_start, page_end, breaks) in enumerate(records, first_index):
+        if slots is not None:
+            idx = min(slots[0] + idx - first_index, slots[1])
         char_end = char_pos + len(body)
         cur.execute(
             "INSERT INTO chunks (file_id, chunk_index, heading, content, "
@@ -2175,48 +2268,61 @@ def insert_chunks(conn, file_id, content, pages=None, is_drawing=False, append=F
 
 # Raised when KKS_RE or kks.fix_ocr_text reads tags it used to miss: 1 = the
 # parts of a tag two spaces or a no-break space apart; 2 = a tag written in one
-# piece with an O read for a 0, "10HLB11ANO01". The database keeps the number
+# piece with an O read for a 0, "10HLB11ANO01"; 3 = the tags OCR placed on a
+# page whose text it misread (add_placed_tags). The database keeps the number
 # its tags were read under in PRAGMA user_version.
-TAG_RULES = 2
+TAG_RULES = 3
+# The last of them that changed what is read in the text: a database older
+# than this has its stored chunks read again.
+TEXT_TAG_RULES = 2
 
 
 def add_missed_tags(conn, should_stop=lambda: False):
     """Give the files already indexed the tags that older TAG_RULES missed, read
-    from their stored chunks: no document is opened and no page OCR'd again.
-    How many tags were added: 7,835 in 145 of the library's 8,000 documents, in
-    51 s. Runs once per database, in one transaction, so a stop leaves it to the
-    next build.
+    from their stored chunks and tag places: no document is opened and no page
+    OCR'd again. How many tags were added: rules 2, 7,835 in 145 of the
+    library's 8,000 documents, in 51 s; rules 3, from tag_boxes alone, 19,474
+    in 868 documents, in 5 s. Runs once per database, in one transaction, so
+    a stop leaves it to the next build.
 
-    Only whole tags are added. A chunk over several pages does not say which one
-    a tag is on, but the system part was already read there, with its page."""
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= TAG_RULES:
+    Only whole tags are added from the text. A chunk over several pages does
+    not say which one a tag is on, but the system part was already read there,
+    with its page."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= TAG_RULES:
         return 0
-    new, had, had_of = [], {}, None
-    for chunk_id, file_id, body, first, last in conn.execute(
-            "SELECT id, file_id, content, page_start, page_end FROM chunks ORDER BY file_id"):
-        if should_stop():
-            return 0
-        scan = kks.fix_ocr_text(body)
-        found = {}
-        for m in kks.KKS_RE.finditer(scan):
-            norm = kks.norm(m.group(0))
-            if len(norm) >= 12:
-                found.setdefault(norm, m.group(0))
-        if not found:
-            continue
-        if had_of != file_id:            # by file: kks_tags has no index by chunk
-            had_of, had = file_id, {
-                (chunk, norm): page for chunk, norm, page in conn.execute(
-                    "SELECT chunk_id, tag_norm, page FROM kks_tags WHERE file_id = ?",
-                    (file_id,))}
-        new += [(tag, norm, file_id, chunk_id,
-                 first if first == last else had.get((chunk_id, norm[:7])))
-                for norm, tag in found.items() if (chunk_id, norm) not in had]
+    new = []
+    if version < TEXT_TAG_RULES:
+        had, had_of = {}, None
+        for chunk_id, file_id, body, first, last in conn.execute(
+                "SELECT id, file_id, content, page_start, page_end FROM chunks ORDER BY file_id"):
+            if should_stop():
+                return 0
+            scan = kks.fix_ocr_text(body)
+            found = {}
+            for m in kks.KKS_RE.finditer(scan):
+                norm = kks.norm(m.group(0))
+                if len(norm) >= 12:
+                    found.setdefault(norm, m.group(0))
+            if not found:
+                continue
+            if had_of != file_id:            # by file: kks_tags has no index by chunk
+                had_of, had = file_id, {
+                    (chunk, norm): page for chunk, norm, page in conn.execute(
+                        "SELECT chunk_id, tag_norm, page FROM kks_tags WHERE file_id = ?",
+                        (file_id,))}
+            new += [(tag, norm, file_id, chunk_id,
+                     first if first == last else had.get((chunk_id, norm[:7])))
+                    for norm, tag in found.items() if (chunk_id, norm) not in had]
     conn.executemany(
         "INSERT INTO kks_tags (tag, tag_norm, file_id, chunk_id, page) VALUES (?,?,?,?,?)", new)
+    placed = add_placed_tags(conn, should_stop=should_stop)    # after them: no tag twice
+    if placed is None:                   # stopped: the whole of it is left to the next build
+        conn.rollback()
+        return 0
     conn.execute(f"PRAGMA user_version = {TAG_RULES}")
     conn.commit()
-    return len(new)
+    return len(new) + placed
 
 
 def insert_tag_boxes(conn, file_id, places):
@@ -2228,6 +2334,62 @@ def insert_tag_boxes(conn, file_id, places):
     cur.executemany(
         "INSERT INTO tag_boxes (file_id, page, tag_norm, x0, y0, x1, y1) VALUES (?,?,?,?,?,?,?)",
         [(file_id, page, *spot) for page, spots in (places or {}).items() for spot in spots])
+
+
+def _placed_rows(conn, file_id=None, should_stop=lambda: False):
+    """The kks_tags rows add_placed_tags adds; None when stopped. Reads only."""
+    files = ([file_id] if file_id is not None else
+             [f for (f,) in conn.execute("SELECT DISTINCT file_id FROM tag_boxes")])
+    rows = []
+    for f in files:
+        if should_stop():
+            return None
+        placed = conn.execute(
+            "SELECT DISTINCT page, tag_norm FROM tag_boxes WHERE file_id = ?", (f,)).fetchall()
+        if not placed:
+            continue
+        have = {}                        # page -> the tags its text gave
+        for page, norm in conn.execute(
+                "SELECT page, tag_norm FROM kks_tags WHERE file_id = ?", (f,)):
+            have.setdefault(page, []).append(norm)
+        missing = sorted((page, norm) for page, norm in placed
+                         if not any(h.startswith(norm) for h in have.get(page, ())))
+        if not missing:
+            continue
+        chunk_of = {}                    # page -> the narrowest chunk that holds it
+        for chunk_id, first, last in conn.execute(
+                "SELECT id, page_start, page_end FROM chunks WHERE file_id = ? "
+                "AND page_start IS NOT NULL AND page_end IS NOT NULL "
+                "ORDER BY page_end - page_start, chunk_index", (f,)):
+            for page in range(first, last + 1):
+                chunk_of.setdefault(page, chunk_id)
+        rows += [(norm, norm, f, chunk_of.get(page), page) for page, norm in missing]
+    return rows
+
+
+def add_placed_tags(conn, file_id=None, should_stop=lambda: False):
+    """Give kks_tags the tags OCR placed on a page (tag_boxes) that the page's
+    text has no row for. OCR can read a label right where it stands and wrong
+    in the text it writes for the page -- the 10.5 kV switchgear diagram's text
+    has "=1OHFE11ANO E11ANO01" where tag_boxes places 10HFE11AN001 -- and then
+    everything that looks a tag up in kks_tags, Data Brain's SQL included,
+    missed the page. Measured on the library before this was written: 19,474
+    places in 868 documents with no row on their page (16,198 whole tags),
+    and 1,177 whole tags with a place but no row on any page.
+
+    A place counts as read when a row of its page starts with it: a system code
+    beside the whole tags of its system, a tag beside its component's
+    (10HAC10AA001 beside 10HAC10AA001XB01). An added row has tag = tag_norm,
+    its page, and the narrowest chunk that holds the page. file_id None: every
+    file, as add_missed_tags does once per database. Returns how many rows were
+    added, or None when stopped, with nothing written. Committing is the
+    caller's."""
+    rows = _placed_rows(conn, file_id, should_stop)
+    if rows:
+        conn.executemany(
+            "INSERT INTO kks_tags (tag, tag_norm, file_id, chunk_id, page) VALUES (?,?,?,?,?)",
+            rows)
+    return None if rows is None else len(rows)
 
 
 def add_sheets(conn, file_id, full_path, nos, dpi, on_page=None):
@@ -2288,11 +2450,273 @@ def add_sheets(conn, file_id, full_path, nos, dpi, on_page=None):
             "drawing_dpi = CASE WHEN COALESCE(drawing_dpi, 0) = 0 AND ? > 0 THEN ? "
             "ELSE drawing_dpi END WHERE id = ?",
             ('\n' + text, n_ocr, n_ocr, dpi, file_id))
+    if rows:
+        add_placed_tags(conn, file_id)
     if not failed:
         mark_sheets(conn, file_id, SHEET_RULES)
     return len({r[1] for r in rows} | {no for no, _ in pages})
 
 
+def add_scanned_pages(conn, file_id, full_path, nos, on_page=None):
+    """OCR the scanned pages nos of an indexed, unchanged PDF -- ones a lower OCR
+    cap left unread (_ocr_left) -- and add them to what the index holds of it,
+    as add_sheets adds sheets: their chunks after the file's own, their tags and
+    tag places, their text at the end of files.content, their count in
+    files.ocr. The few characters of text layer such a page had stay where they
+    are. Nothing is written until every page is read, so a stop leaves the file
+    as it was. Returns how many pages OCR read; committing is the caller's."""
+    places = {}
+    read, error = _ocr_pages(_fs_path(full_path), max_pages=len(nos), only=set(nos),
+                             on_page=on_page, places=places)
+    if error:
+        raise RuntimeError(error)
+    pages = [(no, text) for no, text in read if text.strip()]
+    conn.executemany("INSERT INTO tag_boxes (file_id, page, tag_norm, x0, y0, x1, y1) "
+                     "VALUES (?,?,?,?,?,?,?)",
+                     [(file_id, no, *spot) for no, spots in places.items() for spot in spots])
+    # A blank page counts as read, a page OCR failed on does not: as extract_pages
+    # counts them. Every page failing raised above, so the next build tries again.
+    n_ocr = sum(1 for _, text in read if not text.startswith('[OCR failed'))
+    text = '\n'.join(t for _, t in pages)
+    if pages:
+        insert_chunks(conn, file_id, text, pages, _is_drawing_file(os.path.basename(full_path)),
+                      append=True)
+    if pages or n_ocr:
+        conn.execute("UPDATE files SET content = COALESCE(content, '') || ?, "
+                     "ocr = COALESCE(ocr, 0) + ? WHERE id = ?",
+                     ('\n' + text if pages else '', n_ocr, file_id))
+    add_placed_tags(conn, file_id)
+    return n_ocr
+
+
+
+
+def _put_pages(conn, file_id, texts, is_drawing):
+    """Put texts, {page number: text}, in place of what the index holds of those
+    pages of a file: their chunks and the tags read in them. Every chunk that
+    takes in one of the pages must lie wholly within them (_with_neighbours)."""
+    runs = []
+    for no in sorted(texts):
+        if runs and no == runs[-1][-1] + 1:
+            runs[-1].append(no)
+        else:
+            runs.append([no])
+    for run in runs:
+        old = conn.execute(
+            "SELECT id, chunk_index, COALESCE(heading, '') FROM chunks "
+            "WHERE file_id = ? AND page_start >= ? AND page_end <= ? ORDER BY chunk_index, id",
+            (file_id, run[0], run[-1])).fetchall()
+        conn.executemany("DELETE FROM kks_tags WHERE file_id = ? AND chunk_id = ?",
+                         [(file_id, i) for i, *_ in old])
+        conn.executemany("DELETE FROM chunks WHERE id = ?", [(i,) for i, *_ in old])
+        pages = [(no, texts[no]) for no in run]
+        at = [n for _, n, _ in old if n is not None]
+        # The first stretch of them: a sheet added later (add_sheets) has its
+        # chunks after the whole file's.
+        last = next((a for a, b in zip(at, at[1:]) if b > a + 1), at[-1]) if at else None
+        before = conn.execute(
+            "SELECT heading FROM chunks WHERE file_id = ? AND page_end < ? AND chunk_index < ? "
+            "ORDER BY chunk_index DESC, id DESC LIMIT 1",
+            (file_id, run[0], at[0])).fetchone() if at else None
+        insert_chunks(conn, file_id, '\n'.join(t for _, t in pages), pages, is_drawing,
+                      append=True, slots=(at[0], last) if at else None,
+                      head=before[0] or '' if before else '')
+        if not at:
+            continue
+        # The pages after it that stand under its last heading get what it is now.
+        was = next(h for _, n, h in old if n == last)
+        now = conn.execute("SELECT COALESCE(heading, '') FROM chunks WHERE file_id = ? "
+                           "AND page_end = ? ORDER BY chunk_index DESC, id DESC LIMIT 1",
+                           (file_id, run[-1])).fetchone()
+        for i, head in conn.execute(
+                "SELECT id, COALESCE(heading, '') FROM chunks WHERE file_id = ? "
+                "AND page_start > ? AND chunk_index > ? ORDER BY chunk_index, id",
+                (file_id, run[-1], last)).fetchall() if now and now[0] != was else ():
+            if head != was:
+                break
+            conn.execute("UPDATE chunks SET heading = ? WHERE id = ?", (now[0], i))
+
+
+def _with_neighbours(spans, nos):
+    """nos and the pages that share a chunk with one of them: a page of a few
+    words is stored in one chunk with the page after it. spans: the (first, last)
+    page of the chunks that hold several."""
+    nos = set(nos)
+    while True:
+        more = {no for a, b in spans if not nos.isdisjoint(range(a, b + 1))
+                for no in range(a, b + 1)} - nos
+        if not more:
+            return nos
+        nos |= more
+
+
+def _after_layer(chunks, layer):
+    """What a page's chunks hold after its text layer: what OCR read of a sheet
+    besides, or '' when nothing. None when there is much more than the layer but
+    where it ends cannot be told. chunks: [(heading, text)] in order, the heading
+    where a chunk begins one that its text leaves out."""
+    text = lap = ''
+    for head, chunk in chunks:                   # a long page's chunks overlap
+        text += f"\n{head}\n" if head else ' '
+        text += chunk[len(lap):] if lap and chunk.startswith(lap) else chunk
+        lap = chunk[-CHUNK_OVERLAP:].lstrip()
+    at = [i for i, c in enumerate(text) if not c.isspace()]
+    have, want = ''.join(text.split()), ''.join(layer.split())
+    if len(have) <= max(len(want), 30):                   # less: headings are kept apart
+        return ''
+    for n in (30, 20, 12):                       # the last lines can hold a heading
+        end = have.rfind(want[-n:], len(want) // 2, len(want) + 60)
+        if end >= 0:
+            break
+    else:
+        return None if len(have) > 1.3 * len(want) + PAGE_TEXT_MIN else ''
+    rest = text[at[end + n]:] if end + n < len(at) else ''
+    # The [KKS] line alone is the layer's own (_layer_tags).
+    return '' if rest.startswith('[KKS]') or len(rest) < PAGE_TEXT_MIN else rest
+
+
+def repair_layer(conn, file_id, full_path, use_ocr, dpi=0, on_page=None):
+    """Read again the pages of an indexed, unchanged PDF whose text layer is
+    damaged (text_layer) and put what they say in place of the glyph numbers an
+    older build stored for them; every other page stays as it is. A page is
+    decoded where that can be proved right, else read by OCR: as a drawing sheet
+    at dpi when it is large and "OCR drawings" is on, otherwise as a page. A
+    sheet OCR has read before keeps that text and has only its layer's replaced.
+
+    Nothing is written until every page is read, so a stop leaves the file as it
+    was. It is marked as checked unless pages are left: OCR off or failing on
+    them, or more of them than its cap. Returns (pages decoded, pages read by
+    OCR, [pages past the cap]); committing is the caller's."""
+    import fitz
+    path = _fs_path(full_path)
+    is_drawing = _is_drawing_file(os.path.basename(full_path))
+    look, chunks, spans = set(), collections.defaultdict(list), set()
+    prev = ''
+    for first, last, head, text in conn.execute(
+            "SELECT page_start, page_end, COALESCE(heading, ''), content FROM chunks "
+            "WHERE file_id = ? AND page_start IS NOT NULL ORDER BY chunk_index, id",
+            (file_id,)):
+        if last > first:
+            spans.add((first, last))
+        for no in range(first, last + 1):
+            chunks[no].append((head if head != prev and head not in text else '', text))
+        prev = head
+        if text_layer.suspect(text):
+            look.update(range(first, last + 1))
+    content, scanned = conn.execute("SELECT COALESCE(content, ''), COALESCE(ocr, 0) "
+                                    "FROM files WHERE id = ?", (file_id,)).fetchone()
+    was, new, spots = {}, {}, {}         # page -> its layer's text; its new text; tag places
+    kept = {}                            # page -> what OCR read of it before
+    with fitz.open(path) as pdf:
+        damaged = []
+        for no in sorted(look):
+            t, unnamed = text_layer.page_text(pdf[no - 1])
+            if len(t.strip()) < PAGE_TEXT_MIN or not (unnamed or text_layer.garbled(t)):
+                continue
+            if t.rstrip() not in content:
+                continue                 # put right by an earlier build
+            kept[no] = _after_layer(chunks[no], t)
+            if kept[no] is not None:
+                was[no] = t
+                damaged.append(no)
+        layer = text_layer.Layer(pdf, damaged, _layer_tick(on_page)) if damaged else None
+        found = {**layer.fixed, **layer.lost} if layer else {}
+        thin = {}                        # pages read beside them -> whether OCR's
+        for no in list(found):
+            for near in _with_neighbours(spans, [no]) - set(found) - set(thin):
+                t = pdf[near - 1].get_text('text')
+                thin[near] = len(t.strip()) < PAGE_TEXT_MIN
+                kept[near] = '' if thin[near] else _after_layer(chunks[near], t)
+        lost, held = {}, set()           # pages for OCR; those left to a build with it
+        for no, t in found.items():
+            group = _with_neighbours(spans, [no])
+            if any(kept[near] is None for near in group):
+                continue
+            if not use_ocr and (scanned and any(thin.get(near) for near in group)
+                                or any(near in layer.lost and not kept[near] for near in group)):
+                held.add(no)
+            elif no in layer.lost and not kept[no]:
+                lost[no] = t
+            else:
+                tags, places = (_layer_tags(pdf[no - 1], t, layer.lines(pdf[no - 1]))
+                                if _has_loose_labels(t) else ((), ()))
+                new[no] = f"{t.rstrip()}\n[KKS] {' | '.join(tags)}" if tags else t
+                spots[no] = places
+        beside = _with_neighbours(spans, [*new, *lost]) - set(new) - set(lost)
+        scans = set()                    # of those beside, the ones that are OCR's
+        for no in beside:
+            new[no] = pdf[no - 1].get_text('text')
+            if thin[no] and use_ocr:
+                scans.add(no)
+        large = {no: 'lost' for no in lost if dpi and _large(pdf[no - 1])}
+    if large and not _paddle_ready():
+        large = {}
+
+    places, read, left = {}, {}, []
+    rest = (set(lost) | scans) - set(large)
+    if rest:
+        pages, _error = _ocr_pages(path, only=rest, on_page=on_page, places=places, left=left)
+        read.update(pages)
+    if large:
+        read.update(_ocr_sheets(path, large, dpi, on_page, places))
+    failed = {no for no, t in read.items() if t.startswith('[OCR failed')}
+    n_ocr = 0
+    for no in sorted(set(lost) | scans):
+        if no in read and no not in failed:
+            layer_text = lost[no] if no in lost else new[no].strip()
+            new[no] = f"{layer_text}\n{read[no]}" if layer_text else read[no]
+            spots[no] = places.get(no, [])
+            n_ocr += no in lost
+        elif no in lost:
+            new.setdefault(no, was[no])  # as it was, for the next build to find again
+    unread = [no for no in lost if no not in read or no in failed]
+    changed = {no for no in new if no in was and new[no] != was[no]}
+    if changed:
+        # Not those a failure leaves alone, unless a page that changed needs them.
+        keep = _with_neighbours(spans, changed)
+        new = {no: t for no, t in new.items() if no in keep}
+        _put_pages(conn, file_id, {no: f"{t}\n{kept[no]}" if kept.get(no) else t
+                                   for no, t in new.items()}, is_drawing)
+        conn.executemany("DELETE FROM tag_boxes WHERE file_id = ? AND page = ?",
+                         [(file_id, no) for no in changed if not kept[no]])
+        for no in changed:
+            if kept[no] and spots.get(no):       # beside the places OCR gave
+                have = {t for t, in conn.execute(
+                    "SELECT tag_norm FROM tag_boxes WHERE file_id = ? AND page = ?",
+                    (file_id, no))}
+                spots[no] = [s for s in spots[no] if s[0] not in have]
+        conn.executemany(
+            "INSERT INTO tag_boxes (file_id, page, tag_norm, x0, y0, x1, y1) "
+            "VALUES (?,?,?,?,?,?,?)",
+            [(file_id, no, *spot) for no in changed for spot in spots.get(no, ())])
+        conn.execute("UPDATE files SET content = ?, ocr = COALESCE(ocr, 0) + ? WHERE id = ?",
+                     (_swap_pages(content, [(was[no], new[no]) for no in sorted(changed)]),
+                      n_ocr, file_id))
+        add_placed_tags(conn, file_id)
+    if not unread and not held:
+        mark_layer(conn, file_id, LAYER_RULES)
+    return len(changed) - n_ocr, n_ocr, sorted(set(left) & set(lost))
+
+
+def _swap_pages(content, swaps):
+    """content with each (old text, new text) put in place, in page order. The
+    [KKS] line an older build closed the old text with goes with it."""
+    out, at, missed = [], 0, []
+    for old, new in swaps:
+        old = old.rstrip()
+        i = content.find(old, at)
+        if i < 0:
+            missed.append((old, new))
+            continue
+        out += [content[at:i], new.rstrip()]
+        at = i + len(old)
+        if content.startswith('\n[KKS] ', at):
+            end = content.find('\n', at + 1)
+            at = end if end >= 0 else len(content)
+    content = ''.join(out) + content[at:]
+    for old, new in missed:              # out of order: not seen to happen
+        content = content.replace(old, new.rstrip(), 1)
+    return content
 
 
 def search_db(conn, query, lot_filter='', disc_filter='', scanned_filter=''):
@@ -2315,7 +2739,8 @@ def search_db(conn, query, lot_filter='', disc_filter='', scanned_filter=''):
     if query.strip():
         tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         globs = kks.search_globs(query) if 'kks_tags' in tables else []
-        strict, loose, params = fts_search.conditions(query, globs, 'files')
+        strict, loose, params = fts_search.conditions(query, globs, 'files',
+                                                      boxes='tag_boxes' in tables)
         where_clauses.append(f"({strict} OR {loose})")
         loose = f"NOT {strict}"
     if lot_filter:
@@ -2363,6 +2788,24 @@ LOOSE_TIP = "Has every word of the search, but not together as a phrase"
 # ─────────────────────────────────────────────────────────────────────────────
 #  WORKER THREAD
 # ─────────────────────────────────────────────────────────────────────────────
+class _LayerCount:
+    """The pages a build read although their text layer was damaged, for its
+    notes."""
+
+    def __init__(self):
+        self.files = self.decoded = self.ocr = 0
+
+    def add(self, counts):
+        self.files += any(counts)
+        self.decoded += counts[0]
+        self.ocr += counts[1]
+
+    def __str__(self):
+        return (f"Text layers that were a font's glyph numbers instead of text, read after "
+                f"all in {self.files:,} document(s): {self.decoded:,} page(s) decoded, "
+                f"{self.ocr:,} read by OCR.")
+
+
 class IndexWorker(QThread):
     progress   = Signal(int, int, str)   # current, total, filename
     finished   = Signal(int, int)        # added, skipped
@@ -2433,13 +2876,14 @@ class IndexWorker(QThread):
             # Skip logs and markers -- this build's, or another database's
             # beside it -- indexed as documents by builds from before they
             # were left out of the walk.
-            own = _own_files(self.db_file)
+            own = build_files.own_files(self.db_file)
             for (rel,) in cur.execute(
                     "SELECT path FROM files WHERE name LIKE '%\\_skipped.txt' ESCAPE '\\' "
                     "OR name LIKE '%\\_inprogress.json' ESCAPE '\\'").fetchall():
                 full = os.path.join(self.folder_path, rel)
                 if (os.path.normcase(os.path.abspath(full)) in own
-                        or _is_build_artefact(os.path.dirname(full), os.path.basename(full))):
+                        or build_files.is_build_artefact(os.path.dirname(full),
+                                                         os.path.basename(full))):
                     _forget(conn, rel)
 
             # The last build was cut off: say so, and count it against the file
@@ -2478,28 +2922,29 @@ class IndexWorker(QThread):
                 build_notes.append(f"{missed:,} equipment tags this version can read were "
                                    f"added to files already indexed.")
 
-            indexed_state = get_indexed_state(conn) if self.incremental else {}
+            # The files to read, and those passed over, as build_files.walk sees
+            # them; the library report counts the same.
+            all_files, passed_over, junk, walk_errors = build_files.walk(
+                self.folder_path, self.db_file)
+            unsupported = {ext: len(paths) for ext, paths in passed_over.items()}
 
-            # Thu thập tất cả file
-            all_files = []
-            unsupported = {}   # extension -> how many files were passed over
-            junk        = 0    # lock files and resource forks, never documents
-            supported = {'.pdf','.docx','.xlsx','.pptx','.txt','.csv',
-                         '.json','.html','.htm','.md',
-                         '.jpg','.jpeg','.png','.tif','.tiff'}
-            for root, _, fnames in os.walk(self.folder_path):
-                for fname in fnames:
-                    if _JUNK_RE.match(fname):
-                        junk += 1
-                        continue
-                    if (os.path.normcase(os.path.abspath(os.path.join(root, fname))) in own
-                            or _is_build_artefact(root, fname)):
-                        continue
-                    _e = os.path.splitext(fname)[1].lower()
-                    if _e in supported:
-                        all_files.append(os.path.join(root, fname))
-                    else:
-                        unsupported[_e] = unsupported.get(_e, 0) + 1
+            # What the index holds that is gone from the folder (_gone_files).
+            gone, kept = _gone_files(conn, self.folder_path, all_files, walk_errors)
+            for n, rel in enumerate(gone, 1):
+                if self._stop:
+                    gone = gone[:n - 1]
+                    break
+                self.progress.emit(n, len(gone), f'Taking out of the index, no longer '
+                                                 f'in the folder: {os.path.basename(rel)}')
+                _forget(conn, rel)
+            if gone:
+                conn.commit()
+                build_notes.append(f"Taken out of the index, no longer in the folder: "
+                                   f"{len(gone):,} file(s).")
+            if kept:
+                build_notes.append(kept)
+
+            indexed_state = get_indexed_state(conn) if self.incremental else {}
 
             # Per-category build (ext_filter / path_filter): keep only the files in
             # scope, so the progress bar counts the real workload -- e.g. the 132
@@ -2518,6 +2963,8 @@ class IndexWorker(QThread):
             skipped  = 0
             failures = []      # (path, reason) -- written out at the end
             pdf_notes = []     # (path, [MuPDF messages]) -- PDFs read despite damage
+            cut_off  = []      # (path, pages OCR read, [pages past the cap left unread])
+            layers   = _LayerCount()   # pages with a damaged text layer, read after all
             dirty    = 0       # documents written since the last commit
             import time
             last_preview = 0.0  # throttle the Detail preview so it never slows indexing
@@ -2589,24 +3036,35 @@ class IndexWorker(QThread):
                 # -- and its drawings were not read coarser than asked now.
                 state = indexed_state.get(rel_path)
                 missed = None        # sheets older SHEET_RULES passed over, to add
+                left = None          # scanned pages an older OCR cap left unread, to add
+                damaged = False      # pages stored as a font's glyph numbers, to read again
                 if self.incremental and _is_unchanged(full_path, state):
                     finer = _finer_drawings(full_path, state, self.drawing_dpi)
                     missed = (None if finer
                               else _sheets_missed(conn, full_path, state, self.drawing_dpi))
-                    if not finer and missed is None:
+                    if not finer and missed != 'all':
+                        left = _ocr_left(full_path, state, self.use_ocr)
+                        damaged = _damaged_layer(conn, full_path, state)
+                    if not finer and missed is None and left is None and not damaged:
                         skipped += 1
                         if live_semantic:
                             _mark(marker, started=started, file=rel_path, phase='semantic',
                                   n=idx + 1, total=total)
                             if embed(state[3], idx + 1, name):
                                 commit()         # a file's vectors, kept as they come
-                        if (conn.in_transaction            # _sheets_missed's marks
+                        if (conn.in_transaction            # marks of what was looked at
                                 and time.monotonic() - last_commit >= COMMIT_SECONDS):
                             commit()
                         continue
-                    self.progress.emit(idx + 1, total, (
-                        f"{len(missed)} sheets passed over before" if isinstance(missed, list)
-                        else "Drawings again") + f" at {self.drawing_dpi} dpi · {name}")
+                    if finer or missed == 'all':
+                        what = [f"Drawings again at {self.drawing_dpi} dpi"]
+                    else:
+                        what = ([f"{len(missed)} sheets passed over before at "
+                                 f"{self.drawing_dpi} dpi"] if missed else []) + (
+                                [f"{len(left[0])} scanned pages an older OCR cap left out"]
+                                if left else []) + (
+                                ["Checking a damaged text layer"] if damaged else [])
+                    self.progress.emit(idx + 1, total, f"{', '.join(what)} · {name}")
 
                 # A file the app quit on CRASHES_TO_SKIP times is left out until
                 # it changes.
@@ -2627,12 +3085,31 @@ class IndexWorker(QThread):
                 _mark(marker, started=started, file=rel_path, phase='read',
                       n=idx + 1, total=total)
 
-                if isinstance(missed, list):
-                    # Only those sheets, added to the file. What the batch holds
-                    # is committed first, so a failure takes back this file alone.
+                if isinstance(missed, list) or left or damaged:
+                    # Only those sheets and pages, added to the file or put in
+                    # place of what it holds of them. What the
+                    # batch holds is committed first, so a failure takes back this
+                    # file alone.
                     commit()
                     try:
-                        add_sheets(conn, state[3], full_path, missed, self.drawing_dpi, on_page)
+                        if isinstance(missed, list):
+                            add_sheets(conn, state[3], full_path, missed, self.drawing_dpi,
+                                       on_page)
+                        if left:
+                            to_read, still = left
+                            to_read = [no for no in to_read if not missed or no not in missed]
+                            if to_read:
+                                add_scanned_pages(conn, state[3], full_path, to_read, on_page)
+                            if still:
+                                cut_off.append((full_path, state[4] + len(to_read), still))
+                        n_dec = n_read = 0
+                        if damaged:
+                            n_dec, n_read, still = repair_layer(
+                                conn, state[3], full_path, self.use_ocr, self.drawing_dpi,
+                                on_page)
+                            layers.add((n_dec, n_read))
+                            if still:
+                                cut_off.append((full_path, n_read, still))
                         if rel_path in suspects:     # read through this time
                             cur.execute("DELETE FROM interrupted_reads WHERE path = ?",
                                         (rel_path,))
@@ -2640,14 +3117,17 @@ class IndexWorker(QThread):
                             _mark(marker, started=started, file=rel_path, phase='semantic',
                                   n=idx + 1, total=total)
                             embed(state[3], idx + 1, name)
-                        added += 1
+                        if isinstance(missed, list) or left or n_dec or n_read:
+                            added += 1
+                        else:
+                            skipped += 1             # looked at, and nothing to repair
                         commit()
                     except IndexingStopped:
                         break
                     except Exception as e:
                         conn.rollback()
                         skipped += 1
-                        failures.append((full_path, f'sheets passed over before not added: '
+                        failures.append((full_path, f'pages passed over before not added: '
                                                     f'{type(e).__name__}: {e}'))
                     continue
 
@@ -2665,6 +3145,8 @@ class IndexWorker(QThread):
                     notes = _mupdf_notes()
                     if notes:
                         pdf_notes.append((full_path, notes))
+                    if info.get('ocr_left'):
+                        cut_off.append((full_path, ocr, info['ocr_left']))
 
                     if content is None:
                         skipped += 1
@@ -2692,7 +3174,11 @@ class IndexWorker(QThread):
                         insert_chunks(conn, file_id, content, pages,
                                       _is_drawing_file(os.path.basename(full_path)))
                         insert_tag_boxes(conn, file_id, places)
+                        add_placed_tags(conn, file_id)
                         mark_sheets(conn, file_id, info.get('sheet_rules', 0))
+                        if ext == '.pdf':
+                            mark_layer(conn, file_id, info.get('layer_rules', 0))
+                            layers.add(info.get('layer', (0, 0)))
                         if live_semantic:
                             _mark(marker, started=started, file=rel_path, phase='semantic',
                                   n=idx + 1, total=total)
@@ -2781,8 +3267,16 @@ class IndexWorker(QThread):
 
             if 'The rest' in self.semantic_note:
                 build_notes.append(self.semantic_note)
+            if layers.files:
+                build_notes.append(str(layers))
+            if cut_off:
+                build_notes.append(
+                    f"More scanned pages than OCR reads in one document "
+                    f"({build_files.ocr_cap(_paddle_ready()):,}): {len(cut_off)} document(s), "
+                    f"whose pages past it are not searchable. The skip log names them.")
             self.build_notes = build_notes
-            self._write_skip_log(failures, unsupported, junk, pdf_notes, build_notes)
+            self._write_skip_log(failures, unsupported, junk, pdf_notes, build_notes,
+                                 cut_off, gone)
             conn.close()
             self.finished.emit(added, skipped)
 
@@ -2801,15 +3295,17 @@ class IndexWorker(QThread):
                 pass
             _keep_awake(False)
 
-    def _write_skip_log(self, failures, unsupported, junk=0, pdf_notes=(), notes=()):
-        """Write what did not make it into the index, beside the database, and
-        the PDFs MuPDF had to work around (pdf_notes) -- still indexed -- after
-        notes about the build itself: one cut off before it, vectors still
-        missing."""
+    def _write_skip_log(self, failures, unsupported, junk=0, pdf_notes=(), notes=(),
+                        cut_off=(), gone=()):
+        """Write what did not make it into the index, beside the database: the
+        scanned pages past the OCR cap (cut_off), the files taken out of it
+        because they are gone from the folder (gone), and the PDFs MuPDF had to
+        work around (pdf_notes) -- still indexed -- after notes about the build
+        itself: one cut off before it, vectors still missing."""
         self.skip_log = ''
-        if not (failures or unsupported or junk or pdf_notes or notes):
+        if not (failures or unsupported or junk or pdf_notes or notes or cut_off or gone):
             return
-        path = os.path.splitext(self.db_file)[0] + '_skipped.txt'
+        path = build_files.skip_log(self.db_file)
         try:
             with io.open(path, 'w', encoding='utf-8', newline='\n') as fh:
                 fh.write(f"Source folder : {self.folder_path}\n")
@@ -2817,6 +3313,13 @@ class IndexWorker(QThread):
                          f"{datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n")
                 for note in notes:
                     fh.write(f"{note}\n\n")
+                if cut_off:
+                    fh.write(f"Scanned pages OCR did not read, past the most it reads in one "
+                             f"document ({len(cut_off)}):\n")
+                    for p, read, left in cut_off:
+                        fh.write(f"  {p}\n      {read:,} pages read by OCR; {len(left):,} "
+                                 f"scanned pages not, from page {left[0]:,} to {left[-1]:,}\n")
+                    fh.write("\n")
                 if unsupported:
                     fh.write("Formats with no extractor (never indexed):\n")
                     for ext, n in sorted(unsupported.items(), key=lambda kv: -kv[1]):
@@ -2824,8 +3327,13 @@ class IndexWorker(QThread):
                     fh.write("\n")
                 if junk:
                     fh.write(f"System / Office junk skipped by name: {junk} "
-                             f"file(s) matching ~$*, ._*, thumbs.db, "
-                             f"desktop.ini\n\n")
+                             f"file(s) matching {build_files.JUNK_NAMES}\n\n")
+                if gone:
+                    fh.write(f"Taken out of the index, no longer in the folder "
+                             f"({len(gone)}):\n")
+                    for p in gone:
+                        fh.write(f"  {p}\n")
+                    fh.write("\n")
                 if failures:
                     fh.write(f"Files that failed ({len(failures)}):\n")
                     for p, why in failures:
@@ -2898,6 +3406,43 @@ class ScanWorker(QThread):
         self.finished.emit(counts, ocr_needed, scanned_paths, all_files)
 
 
+class ReportWorker(QThread):
+    """The library report (core/library_report.py), written off the UI thread:
+    reading through the files that look like copies takes a minute or two."""
+    progress = Signal(int, int, str)   # done, of, what
+    done     = Signal(str, list)       # the workbook's path, summary lines
+    failed   = Signal(str)
+
+    def __init__(self, db_file, folder, out_path):
+        super().__init__()
+        self.db_file, self.folder, self.out_path = db_file, folder, out_path
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        try:
+            from core import library_report
+        except ImportError:                  # run as a script from inside core/
+            import library_report
+        try:
+            rep = library_report.gather(self.db_file, self.folder,
+                                        progress=self.progress.emit,
+                                        should_stop=lambda: self._stop)
+            self.progress.emit(0, 0, 'Writing the workbook')
+            library_report.write(rep, self.out_path)
+            lines = [f"{name}: {files:,} file(s)"
+                     + (f", {size}" if size else "")
+                     + (f", {pages:,} pages" if pages else "")
+                     for name, files, size, pages, _, _ in library_report.findings(rep)]
+            self.done.emit(self.out_path, lines or ["Nothing to report."])
+        except library_report.Stopped:
+            self.failed.emit('Stopped.')
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  MAIN WINDOW
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2909,6 +3454,7 @@ class MainWindow(QMainWindow):
         self.db_file        = None
         self.worker         = None
         self.scan_worker    = None
+        self.report_worker  = None
         self._scanned_paths = []
         self._all_scanned   = []   # every file the last scan walked, for File list
         self._detail_dlg    = None  # the live preview dialog, created on first use
@@ -2976,10 +3522,17 @@ class MainWindow(QMainWindow):
         btn_open_db = QPushButton("Open DB")
         btn_new_db.clicked.connect(self.new_db)
         btn_open_db.clicked.connect(self.open_db)
+        self.btn_report = QPushButton("Library report")
+        self.btn_report.setToolTip(
+            "An Excel workbook of what the folder holds twice, what the build passes over,\n"
+            "what search cannot find and which files have no document number, each with\n"
+            "what to do. It reads the database and the folder; nothing is changed.")
+        self.btn_report.clicked.connect(lambda: self.library_report())
         db_lay.addWidget(QLabel("Path:"),   0, 0)
         db_lay.addWidget(self.db_input,     0, 1, 1, 2)
         db_lay.addWidget(btn_new_db,        1, 1)
         db_lay.addWidget(btn_open_db,       1, 2)
+        db_lay.addWidget(self.btn_report,   2, 1, 1, 2)
         db_lay.setColumnStretch(1, 1)
 
         # Index group
@@ -3625,6 +4178,81 @@ class MainWindow(QMainWindow):
     def stop_index(self):
         if self.worker:
             self.worker.stop()
+        if self.report_worker:
+            self.report_worker.stop()
+
+    # ── LIBRARY REPORT ───────────────────────────────────────────────────────
+    def library_report(self):
+        """Write the library report (core/library_report.py) of the open
+        database, where the user chooses, and open it."""
+        if not self.db_file or not os.path.isfile(self.db_file):
+            QMessageBox.warning(self, "Library report", "Open a database first.")
+            return
+        if self.worker is not None and self.worker.isRunning():
+            QMessageBox.information(self, "Library report",
+                                    "Wait for the build to finish: the report reads the "
+                                    "database, and a database is not read while it is built.")
+            return
+        try:
+            conn = sqlite3.connect(f"file:{self.db_file}?mode=ro", uri=True)
+            row = conn.execute("SELECT path FROM files WHERE name = 'BASE_PATH'").fetchone()
+            conn.close()
+        except sqlite3.Error as e:
+            QMessageBox.critical(self, "Library report", f"Could not read the database: {e}")
+            return
+        folder = row[0] if row else ''
+        if not os.path.isdir(folder):
+            here = self.folder_input.text()
+            if not os.path.isdir(here):
+                QMessageBox.warning(self, "Library report",
+                                    f"The folder this database was built from is not on this "
+                                    f"machine:\n{folder or '(none)'}\n\nChoose it with Browse.")
+                return
+            folder = here
+        out, _ = QFileDialog.getSaveFileName(self, "Save the library report",
+                                             build_files.library_report(self.db_file),
+                                             "Excel workbook (*.xlsx)")
+        if not out:
+            return
+        if not out.lower().endswith('.xlsx'):
+            out += '.xlsx'
+        self.report_worker = ReportWorker(self.db_file, folder, out)
+        self.report_worker.progress.connect(self._on_progress)
+        self.report_worker.done.connect(self._on_report_done)
+        self.report_worker.failed.connect(self._on_report_failed)
+        self.btn_report.setEnabled(False)
+        self.btn_index.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.report_worker.start()
+
+    def _report_ended(self):
+        self.btn_report.setEnabled(True)
+        self.btn_index.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+
+    def _on_report_done(self, path, lines):
+        self._report_ended()
+        self.progress_bar.setValue(100)
+        self.lbl_current.setText(f"Library report written: {os.path.basename(path)}")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Library report")
+        box.setText("\n".join(lines) + f"\n\nWritten to:\n{path}")
+        open_btn = box.addButton("Open", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Close)
+        box.setDefaultButton(open_btn)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            try:
+                os.startfile(path)
+            except OSError as e:
+                QMessageBox.warning(self, "Library report", f"Could not open it: {e}")
+
+    def _on_report_failed(self, msg):
+        self._report_ended()
+        self.lbl_current.setText(f"Library report: {msg}")
+        if msg != 'Stopped.':
+            QMessageBox.critical(self, "Library report", msg)
 
     def _on_progress(self, current, total, fname):
         pct = int(current / total * 100) if total else 0

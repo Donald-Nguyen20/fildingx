@@ -36,6 +36,18 @@ KKS_RE = re.compile(
 )
 _SEP = re.compile(_GAP)
 
+# The plant's own codes break the no-I-no-O rule in a few places: nine
+# switchboards of the Electrical Load List ("10BFI01" LV-ESP-11A, "00BKO01")
+# and the transformers named after them ("10BFI01GT001"). KKS_RE, and so the
+# index, passes them over. This reads them, for the rows of a list where such
+# a code is expected (core/board_loads.py); the index keeps to KKS_RE.
+LOOSE_RE = re.compile(
+    rf'(?<![A-Z0-9])(?:00|10|20)[A-Z]{{3}}\d{{2}}'
+    rf'(?:{_GAP}{{0,2}}{_L}{{2}}\d{{3}})?'
+    rf'(?:[ \-]?{_L}{{2}}\d{{2}})?'
+    r'(?![A-Z0-9])'
+)
+
 
 def norm(tag: str) -> str:
     """The form kks_tags.tag_norm holds: upper case, spaces and dashes out."""

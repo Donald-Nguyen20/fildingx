@@ -106,7 +106,7 @@ CREATE TABLE kks_tags (
 Mỗi tag xuất hiện **một dòng cho mỗi chunk** có nó (nhắc nhiều lần trong cùng chunk vẫn một dòng).
 
 ### `tag_boxes`
-Where a drawing sheet, or a page read by OCR, shows each tag: `file_id`, `page`, `tag_norm`, `x0, y0, x1, y1` (fractions 0-1 of the page). It exists so DB Search can show the spot; it holds nothing `kks_tags` does not, so answer tag questions from `kks_tags`. Databases built before it lack the table.
+Where a drawing sheet, or a page read by OCR, shows each tag: `file_id`, `page`, `tag_norm`, `x0, y0, x1, y1` (fractions 0-1 of the page). It exists so DB Search can show the spot. Every tag placed here also has a `kks_tags` row on its page (with `tag` = `tag_norm` when OCR read it only where it stands), so answer tag questions from `kks_tags`. When `kks_tags` has no row for a tag, look here too: a database not built since 2026-12-23 can hold a tag here that OCR misread in its page's text. Databases built before it lack the table.
 
 ### Virtual tables (FTS5)
 - `files_fts` — FTS index trên `files(name, doc_number, system_code, content)`

@@ -18,6 +18,16 @@ reads every file's text (0.01-0.08 s on those 133 files, seconds on a whole
 library). LIKE did catch words that RapidOCR's bundled Chinese recogniser ran
 together ("SteamandDrainSystem"); the English model rarely does that, and a
 database OCR'd before it is better rebuilt.
+
+A KKS tag is looked for in tag_boxes as well as in kks_tags: OCR can read a
+drawing's label right where it is placed and wrong in the page's text. The
+10.5 kV switchgear diagram's text has "=1OHFE11ANO E11ANO01" where its tag
+places have 10HFE11AN001. Measured on the plant library (2026-12-23), 16,198
+of 330,558 whole-tag places, in 496 files, had no kks_tags row on their page,
+and 1,177 whole tags were in no page's text at all. A build now gives every
+tag it places a kks_tags row (create_index_v3.add_placed_tags), and an older
+database gets them at its next build; this lookup stays for one not built
+since. It scans tag_boxes' index, 0.04 s.
 """
 import re
 import sqlite3
@@ -48,15 +58,21 @@ def all_words(query: str) -> str:
     return ' '.join(f'"{" ".join(t)}"*' for t in terms) if len(terms) > 1 else ''
 
 
-def conditions(query: str, globs: list, f: str = 'f') -> tuple:
+def has_boxes(conn) -> bool:
+    """Whether the database has the tag places table (an older one has not)."""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                        "AND name = 'tag_boxes'").fetchone() is not None
+
+
+def conditions(query: str, globs: list, f: str = 'f', boxes: bool = False) -> tuple:
     """(strict, loose, params): SQL conditions on a files row aliased f, with
     named parameters.
 
     strict holds for a file whose name contains the query, whose text holds it
     as a phrase, or that carries a KKS tag the kks.search_globs patterns globs
-    stand for; loose for one that has every word, not together ('0' for a
-    one-word query). Select on (strict OR loose) and order by NOT (strict) to
-    put the phrase hits first.
+    stand for (in its text, or with boxes, a place of it); loose for one that
+    has every word, not together ('0' for a one-word query). Select on (strict
+    OR loose) and order by NOT (strict) to put the phrase hits first.
     """
     params = {'like': f'%{query.strip()}%'}
     strict = [f"{f}.name LIKE :like"]
@@ -64,8 +80,10 @@ def conditions(query: str, globs: list, f: str = 'f') -> tuple:
         strict.append(f"{f}.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH :phrase)")
         params['phrase'] = phrase(query)
     if globs:
-        strict.append(f"{f}.id IN (SELECT file_id FROM kks_tags WHERE "
-                      + " OR ".join(f"tag_norm GLOB :g{i}" for i in range(len(globs))) + ")")
+        match = " OR ".join(f"tag_norm GLOB :g{i}" for i in range(len(globs)))
+        strict.append(f"{f}.id IN (SELECT file_id FROM kks_tags WHERE {match})")
+        if boxes:
+            strict.append(f"{f}.id IN (SELECT file_id FROM tag_boxes WHERE {match})")
         params.update({f'g{i}': g for i, g in enumerate(globs)})
     loose = '0'
     if all_words(query):
@@ -115,15 +133,17 @@ def match_pages(conn, file_ids, fts_query: str) -> dict:
 def hit_pages(conn, strict_ids, loose_ids, query: str, globs: list) -> dict:
     """file_id -> set of pages for a search's hits: where the phrase is for a
     strict hit, where a chunk holds every word for a loose one, and where a KKS
-    tag the query stands for was read, for either."""
+    tag the query stands for was read or placed, for either."""
     pages = match_pages(conn, strict_ids, phrase(query))
     for fid, more in match_pages(conn, loose_ids, all_words(query)).items():
         pages.setdefault(fid, set()).update(more)
     ids = set(strict_ids) | set(loose_ids)
     if globs and ids:
-        for fid, page in conn.execute(
-                "SELECT file_id, page FROM kks_tags WHERE page IS NOT NULL AND ("
-                + " OR ".join(["tag_norm GLOB ?"] * len(globs)) + ")", globs):
+        match = " OR ".join(["tag_norm GLOB ?"] * len(globs))
+        sql = f"SELECT file_id, page FROM kks_tags WHERE page IS NOT NULL AND ({match})"
+        if has_boxes(conn):
+            sql += f" UNION SELECT file_id, page FROM tag_boxes WHERE {match}"
+        for fid, page in conn.execute(sql, globs * (2 if has_boxes(conn) else 1)):
             if fid in ids:
                 pages.setdefault(fid, set()).add(page)
     return pages
