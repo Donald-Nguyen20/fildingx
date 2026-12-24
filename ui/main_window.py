@@ -12,6 +12,7 @@ Bugs đã fix so với Finding7.1.py gốc:
 """
 import os
 import json
+import collections
 import webbrowser
 from datetime import datetime
 from functools import partial
@@ -19,7 +20,7 @@ from functools import partial
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QLabel, QLineEdit, QPushButton, QFileDialog,
-    QTreeWidget, QListWidget, QListWidgetItem, QMessageBox,
+    QTreeWidget, QTreeWidgetItem, QListWidget, QListWidgetItem, QMessageBox, QCheckBox,
     QTextEdit, QDialog, QMenu, QApplication,
     QStackedWidget, QSplitter, QTabWidget, QToolButton, QSizePolicy,
 )
@@ -31,6 +32,7 @@ from ui import themes as _themes
 from ui import icons as _icons
 from ui import count_pill
 import core.search_engine    as search_engine
+from core import doc_category
 import core.container_manager as container_manager
 from core.container_manager import get_file_containers
 from core.file_stats import record_open
@@ -49,7 +51,6 @@ from ui.google_sheet_window import show_google_sheet_window
 from ui.pdf_preview import PdfPreviewWidget
 from ui.container_tree import ContainerOrgChartWidget, _fs_icon
 from ui.claude_assistant import ClaudeAssistantWidget
-from core.ai_grouper import GroupWorker
 
 
 def _load_ui_state() -> dict:
@@ -68,6 +69,41 @@ def _save_ui_state(state: dict):
         os.replace(tmp, paths.UI_STATE_FILE)
     except Exception:
         pass
+
+
+# File Search's "Group by function", kept in ui_state.json and on unless
+# turned off, as DB Search keeps its own. Groups open as DB Search's do: all
+# of them for a short list, else those of a few files.
+_FS_GROUP_KEY = "file_search_group_by_function"
+_GROUP_OPEN_MAX = 15
+_GROUP_ALL_OPEN = 60
+
+
+class _FunctionGroup(QTreeWidgetItem):
+    """The header of one of File Search's groups by function. The groups keep
+    the order of doc_category.CATEGORIES whichever column is clicked: Qt
+    reverses what __lt__ says for a descending sort, so the answer is reversed
+    here first. Only the files inside are sorted. It has no path and no box to
+    tick: it is not a file."""
+
+    def __init__(self, category, count: int):
+        super().__init__([""])
+        self.category, self.rank = category, doc_category.RANK[category.key]
+        self.set_count(count)
+        self.setToolTip(0, category.tip)
+        font = self.font(0)
+        font.setBold(True)
+        self.setFont(0, font)
+
+    def set_count(self, count: int):
+        self.setText(0, f"{self.category.icon}  {self.category.label}  ({count})")
+
+    def __lt__(self, other):
+        theirs = other.rank if isinstance(other, _FunctionGroup) else -1
+        tree = self.treeWidget()
+        descending = tree is not None and \
+            tree.header().sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
+        return (self.rank < theirs) != descending
 
 
 class MultiFolderDialog(QDialog):
@@ -178,8 +214,8 @@ class FileSearchApp(QMainWindow):
         self.container_parents:  dict = {}
         self.exe_addons:         list = []
         self._dup_worker           = None
-        self._group_worker         = None
         self._last_results:   list = []
+        self._files_shown = False       # the tree holds the files of a search (not folders or duplicates)
         self._sidebar_btns:   list = []
         self._sidebar_icons:  list = []
         self._sidebar_captions: list = []
@@ -223,7 +259,7 @@ class FileSearchApp(QMainWindow):
     # ══════════════════════════════════════════════════════════════
 
     def _setup_toolbar(self):
-        """Compact toolbar: folder + keyword + search + AI button."""
+        """Compact toolbar: folder + keyword + search + grouping + preview."""
         toolbar = QFrame()
         toolbar.setObjectName("toolbarFrame")
         toolbar.setFixedHeight(62)
@@ -286,16 +322,19 @@ class FileSearchApp(QMainWindow):
             "How many items the last search returned")
         h.addWidget(self.result_count)
 
-        self.btn_group = QPushButton("Group")
-        self._themed_icon(self.btn_group, "bot")
-        self.btn_group.setMinimumWidth(100)
-        self.btn_group.setMinimumHeight(40)
-        self.btn_group.setEnabled(False)
-        self.btn_group.setToolTip("Nhờ AI phân nhóm kết quả tìm kiếm theo loại tài liệu")
-        self.btn_group.clicked.connect(self._run_group)
-        h.addWidget(self.btn_group)
+        # The groups of DB Search (core/doc_category.py), told from the name
+        # and the folder alone: no file is opened.
+        self.chk_group_fn = QCheckBox("Group by function")
+        self.chk_group_fn.setToolTip(
+            "Group the files found by what each document is for: P&ID, piping, logic,\n"
+            "instruments & control, manuals, equipment, electrical, tests, layout --\n"
+            "the groups of DB Search, told from the file name and folder alone.\n"
+            "Off: one list.")
+        self.chk_group_fn.setChecked(bool(_load_ui_state().get(_FS_GROUP_KEY, True)))
+        self.chk_group_fn.toggled.connect(self._on_group_fn_toggled)
+        h.addWidget(self.chk_group_fn)
 
-        # Next to Group rather than in the sidebar, because the panel it opens is
+        # In the toolbar rather than the sidebar, because the panel it opens is
         # part of this page: it sits in the File Search splitter and exists on no
         # other tab. From the sidebar the button was reachable from all four tabs
         # and did nothing on three of them.
@@ -400,9 +439,9 @@ class FileSearchApp(QMainWindow):
             self._sidebar_btns.append(btn)
             sb_lay.addWidget(btn)
 
-        # The LLM models and keys are shared by every tab — grouping in File
-        # Search and DB Search, Data Brain, translate — so the button belongs
-        # beside the panels rather than inside one tab's header. It opens a
+        # The LLM models and keys are shared by every tab — translate in the
+        # PDF preview, NotebookLM, Google Sheet's Auto Compare — so the button
+        # belongs beside the panels rather than inside one tab's header. It opens a
         # dialog instead of a panel, so it is deliberately kept out of
         # _sidebar_btns and _sidebar_icons: it never checks and never lights up.
         btn_llm, _ = self._make_sidebar_button(
@@ -856,124 +895,71 @@ class FileSearchApp(QMainWindow):
         unique = [(n, p) for n, p in results
                   if os.path.normpath(p) not in seen and not seen.add(os.path.normpath(p))]
         self._last_results = unique
+        self._files_shown = True
         if unique:
-            for name, path in unique:
-                self.tree_widget.addTopLevelItem(self._make_tree_item(name, path))
+            groups = 0
+            if self.chk_group_fn.isChecked():
+                groups = self._add_function_groups(unique)
+            else:
+                for name, path in unique:
+                    self.tree_widget.addTopLevelItem(self._make_tree_item(name, path))
             self._mark_saved_items()
             count_pill.set_count(self.result_count, len(unique))
-            self.statusBar().showMessage(f"Found {len(unique)} file(s).")
-            self.btn_group.setEnabled(True)
+            self.statusBar().showMessage(
+                f"Found {len(unique)} file(s)." + (f" {groups} group(s) by function." if groups else ""))
         else:
             count_pill.set_count(self.result_count, 0)
             self.statusBar().showMessage("No files found.")
-            self.btn_group.setEnabled(False)
             self.tree_widget.addTopLevelItem(
                 self.sort_helper.make_item("No matches found", "", "", "", "",
                                            mtime_ts=None, size_bytes=None)
             )
 
-    # ══════════════════════════════════════════════════════════════
-    #  AI GROUP
-    # ══════════════════════════════════════════════════════════════
-
-    def _run_group(self):
-        if not self._last_results:
-            return
-        from core.llm_config import load_llm_config
-        provider = load_llm_config().get("translate_provider", "gemini")
-        self.btn_group.setEnabled(False)
-        self.btn_group.setText("Grouping…")
-        self._group_worker = GroupWorker(self._last_results, provider)
-        self._group_worker.done.connect(self._on_group_done)
-        self._group_worker.error.connect(self._on_group_error)
-        self._group_worker.start()
-
-    def _on_group_done(self, result: dict):
-        self.btn_group.setText("Group")
-        self.btn_group.setEnabled(True)
-        self._display_grouped(result)
-
-    def _on_group_error(self, msg: str):
-        self.btn_group.setText("Group")
-        self.btn_group.setEnabled(True)
-        QMessageBox.warning(self, "AI Group Error", msg)
-
-    def _display_grouped(self, result: dict):
-        pairs  = result.get("pairs", self._last_results)
-        groups = result.get("groups", [])
-        dupes  = result.get("dupes", [])
-        copies = result.get("copies", [])
-
-        self.tree_widget.clear()
-        total = 0
-
-        for grp in groups:
-            label = grp["label"]
-            files = grp["files"]  # [(filename, original_index), ...]
-            header = self.sort_helper.make_item(
-                name      = f"📂 {label}  ({len(files)} files)",
-                date_text = "", type_text = "GROUP",
-                size_text = "", path      = "",
-                mtime_ts=None, size_bytes=None,
-            )
-            header.setExpanded(True)
-            for fname, orig_idx in files:
-                _, fpath = pairs[orig_idx]
-                header.addChild(self._make_tree_item(fname, fpath))
-                total += 1
+    def _add_function_groups(self, files: list) -> int:
+        """Put the files found under a header for each kind of document, in the
+        order of doc_category.CATEGORIES, and say how many headers there are."""
+        kinds = collections.defaultdict(list)
+        for name, path in files:
+            kinds[doc_category.classify_name(name, path)].append((name, path))
+        count = 0
+        for cat in doc_category.CATEGORIES:
+            found = kinds.get(cat.key)
+            if not found:
+                continue
+            header = _FunctionGroup(cat, len(found))
+            header.addChildren([self._make_tree_item(name, path) for name, path in found])
             self.tree_widget.addTopLevelItem(header)
+            # Once in the tree: before, Qt ignores both.
+            header.setFirstColumnSpanned(True)
+            header.setExpanded(len(files) <= _GROUP_ALL_OPEN or len(found) <= _GROUP_OPEN_MAX)
+            count += 1
+        return count
 
-        # Two kinds of repeat, kept apart because they ask different questions:
-        # several revisions leave you deciding which is current, while identical
-        # copies only leave you deciding which folder to open.
-        self._add_duplicate_section(
-            f"⚠️ Multiple Revisions  ({len(dupes)} document(s))", dupes, pairs)
-        self._add_duplicate_section(
-            f"📑 Same File in Several Folders  ({len(copies)} document(s))",
-            copies, pairs)
+    def _on_group_fn_toggled(self, checked: bool):
+        state = _load_ui_state()
+        state[_FS_GROUP_KEY] = checked
+        _save_ui_state(state)
+        if self._files_shown:           # show the same files the other way
+            self.display_results(self._last_results)
 
-        self._mark_saved_items()
-        count_pill.set_count(self.result_count, total)
-        note = result.get("note", "")
-        self.statusBar().showMessage(
-            f"Grouped into {len(groups)} categories. "
-            + (f"{len(dupes)} document(s) with several revisions. " if dupes else "")
-            + (f"{len(copies)} duplicated file(s). " if copies else "")
-            + note
-        )
-        # A fallback or a cut-off reply is easy to miss in the status bar, and
-        # both mean the grouping on screen is not what was asked for. A note
-        # that only reports a few files labelled offline does not earn a
-        # dialog -- it stays in the status bar, where it can be read and ignored.
-        if result.get("alert"):
-            QMessageBox.warning(self, "AI Group", note)
-
-    def _add_duplicate_section(self, title: str, sets: list, pairs: list):
-        if not sets:
-            return
-        header = self.sort_helper.make_item(
-            name      = title,
-            date_text = "", type_text = "DUPE",
-            size_text = "", path      = "",
-            mtime_ts=None, size_bytes=None,
-        )
-        header.setExpanded(True)
-        for entry in sets:
-            sub = self.sort_helper.make_item(
-                name      = f"  📄 {entry['base']}",
-                date_text = "", type_text = "DUPE",
-                size_text = "", path      = "",
-                mtime_ts=None, size_bytes=None,
-            )
-            sub.setExpanded(True)
-            for fname, orig_idx in entry["files"]:
-                _, fpath = pairs[orig_idx]
-                sub.addChild(self._make_tree_item(fname, fpath))
-            header.addChild(sub)
-        self.tree_widget.addTopLevelItem(header)
+    def _forget_files(self, gone: list):
+        """Files moved or deleted from the results: out of the last search, so
+        regrouping does not bring them back, and their group counted again
+        (or dropped, empty)."""
+        gone = {os.path.normpath(p) for p in gone}
+        self._last_results = [(n, p) for n, p in self._last_results if os.path.normpath(p) not in gone]
+        root = self.tree_widget.invisibleRootItem()
+        for i in reversed(range(root.childCount())):
+            header = root.child(i)
+            if isinstance(header, _FunctionGroup):
+                if header.childCount():
+                    header.set_count(header.childCount())
+                else:
+                    root.removeChild(header)
 
     def display_folder_results(self, results: list):
         self.tree_widget.clear()
+        self._files_shown = False
         seen: set = set()
         unique = [(n, p) for n, p in results
                   if os.path.normpath(p) not in seen and not seen.add(os.path.normpath(p))]
@@ -1008,6 +994,8 @@ class FileSearchApp(QMainWindow):
 
         def _mark(item):
             path = item.text(4)   # cột PATH — không thay đổi
+            if not path:          # a group's header: not a file
+                return
             names = get_file_containers(path, self.containers)
             if names:
                 for col in range(self.tree_widget.columnCount()):
@@ -1042,6 +1030,7 @@ class FileSearchApp(QMainWindow):
         self.search_duplicates_button.setEnabled(False)
         self.search_duplicates_button.setText("Searching…")
         self.tree_widget.clear()
+        self._files_shown = False
         self.statusBar().showMessage("Searching for duplicates…")
 
         self._dup_worker = DuplicateSearchWorker(folder)
@@ -1096,11 +1085,12 @@ class FileSearchApp(QMainWindow):
                 child = parent.child(j)
                 if child.checkState(0) == Qt.Checked:
                     checked.append(child)
-        return checked if checked else self.tree_widget.selectedItems()
+        items = checked if checked else self.tree_widget.selectedItems()
+        return [i for i in items if i.text(4)]      # a group's header is not a file
 
     def show_treeview_context_menu(self, position):
         item = self.tree_widget.itemAt(position)
-        if not item:
+        if not item or not item.text(4):     # nothing, or a group's header
             return
         file_path = item.text(4)
         is_dir = item.text(2) == "DIR"
@@ -1246,7 +1236,8 @@ class FileSearchApp(QMainWindow):
         root = self.tree_widget.invisibleRootItem()
         for i in range(root.childCount()):
             parent = root.child(i)
-            parent.setCheckState(0, Qt.Checked)
+            if parent.data(0, Qt.CheckStateRole) is not None:   # a group by function has no box
+                parent.setCheckState(0, Qt.Checked)
             for j in range(parent.childCount()):
                 parent.child(j).setCheckState(0, Qt.Checked)
 
@@ -1255,7 +1246,8 @@ class FileSearchApp(QMainWindow):
         root = self.tree_widget.invisibleRootItem()
         for i in range(root.childCount()):
             parent = root.child(i)
-            parent.setCheckState(0, Qt.Unchecked)
+            if parent.data(0, Qt.CheckStateRole) is not None:
+                parent.setCheckState(0, Qt.Unchecked)
             for j in range(parent.childCount()):
                 parent.child(j).setCheckState(0, Qt.Unchecked)
 
@@ -1333,6 +1325,7 @@ class FileSearchApp(QMainWindow):
             return
         failed = []
         moved_items = []
+        moved_paths = []
         for it, path in targets:
             dest = os.path.join(dest_dir, os.path.basename(path))
             if os.path.abspath(path) == os.path.abspath(dest):
@@ -1340,6 +1333,7 @@ class FileSearchApp(QMainWindow):
             try:
                 shutil.move(path, dest)
                 moved_items.append(it)
+                moved_paths.append(path)
             except Exception as e:
                 failed.append(f"{os.path.basename(path)}: {e}")
         for it in moved_items:
@@ -1350,6 +1344,7 @@ class FileSearchApp(QMainWindow):
                 idx = self.tree_widget.indexOfTopLevelItem(it)
                 if idx >= 0:
                     self.tree_widget.takeTopLevelItem(idx)
+        self._forget_files(moved_paths)
         if failed:
             QMessageBox.warning(self, "Error", "Could not move:\n" + "\n".join(failed))
         if moved_items:
@@ -1375,10 +1370,12 @@ class FileSearchApp(QMainWindow):
             return
         failed = []
         deleted_items = []
+        deleted_paths = []
         for it, path in targets:
             try:
                 os.remove(path)
                 deleted_items.append(it)
+                deleted_paths.append(path)
             except Exception as e:
                 failed.append(f"{os.path.basename(path)}: {e}")
         # Remove from tree
@@ -1390,6 +1387,7 @@ class FileSearchApp(QMainWindow):
                 idx = self.tree_widget.indexOfTopLevelItem(it)
                 if idx >= 0:
                     self.tree_widget.takeTopLevelItem(idx)
+        self._forget_files(deleted_paths)
         if failed:
             QMessageBox.warning(self, "Error", "Could not delete:\n" + "\n".join(failed))
         self.statusBar().showMessage(f'Deleted {len(deleted_items)} file(s)')
@@ -1512,6 +1510,8 @@ class FileSearchApp(QMainWindow):
         if not self.pdf_preview.isVisible():
             return
         path = item.text(4)
+        if not path:                    # a group's header: the preview stays
+            return
         if path.lower().endswith(".pdf"):
             self.pdf_preview.load(path)
         else:
@@ -1519,6 +1519,8 @@ class FileSearchApp(QMainWindow):
 
     def open_file(self, item):
         path = item.text(4)
+        if not path:                    # a group's header opens and closes, no more
+            return
         if os.path.exists(path):
             record_open(path, paths.STATS_FILE)
             webbrowser.open(path)
@@ -1538,6 +1540,9 @@ class FileSearchApp(QMainWindow):
             QMessageBox.warning(self, "Select Error", "Please select a container on the org chart.")
             return
         path = selected.text(4)
+        if not path:                    # a group's header
+            QMessageBox.warning(self, "Select Error", "Please select a file to add.")
+            return
         if not self.org_chart.add_file_to_selected(path):
             QMessageBox.warning(self, "File Exists", "This file already exists in the selected container.")
 

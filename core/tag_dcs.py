@@ -71,6 +71,15 @@ class Condition(NamedTuple):
     sheet: str          # as the drawings number it: "155-19"
 
 
+class Alarm(NamedTuple):
+    tag: str            # the measurement's KKS tag
+    name: str           # the block's DCS name: "CEP A BRG TEMP"
+    levels: tuple       # (("HH", "95"), ("H", "85")), the levels it uses
+    unit: str
+    cpu: str
+    sheet: str
+
+
 # ── the lists ────────────────────────────────────────────────────────────────
 
 def _cell(cells, rx) -> str:
@@ -395,6 +404,19 @@ def _tree(db: str, sheet: int, net: str, paths: dict):
     return _fold(tree)
 
 
+def outline(folder: str, signal: str) -> str:
+    """The logic of one signal as `logic_query tree` prints it, with its constants
+    worked out: what a drawing for people needs, not the designer's spare inputs."""
+    import logic_query
+    from ui.dcs_logic import cond_tree
+    at = logic_query._resolve(folder, signal)
+    tree = cond_tree.build(at["_db"], at["_sheet"], at["_net"], depth=6)
+    logic_query._annotate(tree, at["_net"])
+    folded, lines = _fold(tree), []
+    logic_query._render(folded if folded.get("type") == "gate" else tree, lines)
+    return "\n".join(lines)
+
+
 def _ref(db: str, sheet, net: str) -> str:
     return f"{os.path.basename(db)}|{sheet}|{net}"
 
@@ -413,6 +435,28 @@ def _number(value: str) -> str:
     except ValueError:
         return ""
     return "" if abs(number) >= _UNUSED else f"{number:g}"
+
+
+def _alarm_levels(symbol: str, params: dict) -> tuple:
+    """(((level, value), ...), unit) a fixed alarm block is set to."""
+    levels, unit_no = _ALARM_LEVELS[symbol]
+    found = ((level, _number(params.get(no, ""))) for level, no in levels)
+    return tuple((level, value) for level, value in found if value), params.get(unit_no, "")
+
+
+def alarms(folder: str, section: str, but: str = "") -> list:
+    """[Alarm] of the fixed alarm blocks of the tags in a system section
+    ("10LCB10"), but one: the measurements on a machine, and what the DCS
+    alarms them at. Read from the folder's index, so it costs nothing."""
+    info, out = _folder(folder), []
+    for tag in sorted(t for t in info["blocks"] if t.startswith(section) and t != but):
+        for db, sheet, _bid, symbol, params, _rest in info["blocks"][tag]:
+            if symbol in _ALARM_LEVELS:
+                levels, unit = _alarm_levels(symbol, params)
+                if levels:
+                    out.append(Alarm(tag, params.get(2, ""), levels, unit,
+                                     info["cpus"].get(db, ""), _sheet_label(db, sheet)))
+    return out
 
 
 def logic(folder: str, tag: str) -> tuple:
@@ -449,11 +493,9 @@ def logic(folder: str, tag: str) -> tuple:
                                      _text(tree), _ref(*where), _named(tree) or title,
                                      info["cpus"].get(where[0], cpu), _sheet_label(where[0], where[1])))
         elif symbol in _ALARM_LEVELS:
-            levels, unit_no = _ALARM_LEVELS[symbol]
-            set_ = [(level, _number(params.get(no, ""))) for level, no in levels]
-            set_ = [f"{level} {value}" for level, value in set_ if value]
+            levels, unit = _alarm_levels(symbol, params)
+            set_ = [f"{level} {value}" for level, value in levels]
             if set_:
-                unit = params.get(unit_no, "")
                 out.append(Condition(f"DCS alarm{'s' if len(set_) > 1 else ''}"
                                      + (f" ({rest})" if rest else ""),
                                      " · ".join(set_) + (f" {unit}" if unit else ""), "",

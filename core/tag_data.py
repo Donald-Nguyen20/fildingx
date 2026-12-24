@@ -3,7 +3,7 @@ core/tag_data.py — what the plant's lists say about one KKS tag.
 
 DB Search shows it beside the preview when the search is a whole tag: for a
 measurement its set points, for a valve its size and type, for a motor its
-power. Nothing here is typed in by hand or guessed: every value is a cell of a
+power, for a machine an equipment list gives its capacity. Nothing here is typed in by hand or guessed: every value is a cell of a
 list document in the database -- a set point list, a motor list, a valve list,
 an instrument data sheet -- read with the header of the column it sits in, and
 shown with the document and page it came from. Qt-free; the database and the
@@ -28,6 +28,7 @@ Limits, measured on the plant library: a scanned list has no text layer and is
 skipped (its OCR text has no positions), and a data sheet laid out as a form,
 one item to a page, has no row to read.
 """
+import bisect
 import os
 import re
 import sqlite3
@@ -50,6 +51,7 @@ _FIRST = {
     "measurement": re.compile(r"SET\s*POINT|ALARM|INSTRUMENT|DATA\s*SHEET|\bI\s*/?\s*O\b", re.I),
     "valve": re.compile(r"VALVE|DATA\s*SHEET|\bI\s*/?\s*O\b", re.I),
     "motor": re.compile(r"MOTOR|LOAD\s+LIST|EQUIPMENT\s+LIST|DATA\s*SHEET", re.I),
+    "": re.compile(r"EQUIPMENT\s+(\w+\s+){0,2}(LIST|SCHEDULE)|SET\s*POINT|DATA\s*SHEET", re.I),
 }
 PAGES_MAX = 24          # list pages read for one tag
 PAGES_PER_DOC = 8       # of them from one document
@@ -85,7 +87,7 @@ _TAG_PARTS = re.compile(r"^(\d\d)([A-Z]{3})(\d\d)(?:([A-Z]{2})(\d{3}))?([A-Z]{2}
 # The headings a key value is read from, by what the tag is; the first heading
 # a row has that matches wins. A numeric value must look like one ("3770",
 # "3-3-10500", "NWL+210"): a data sheet's prose lands under a heading too.
-# Set points and ranges are read as wholes (_measurement_keys), not here.
+# Set points and ranges are read as wholes (measurement_keys), not here.
 _KEYS = {
     "valve": (
         ("Type", r"^(?!.*(ACTUAT|OPERAT|CONN|FAIL|SIGNAL|SUB)).*(\bTYPE\b|BODY\s+STYLE)", False),
@@ -131,6 +133,15 @@ _PURPOSE = re.compile(r"PURPOSE|FUNCTION|ALARM\s+TYPE", re.I)
 _SHEET_NO = re.compile(r"DATA\s*SHEET|^(?!.*P&ID).*DRAWING\s+N", re.I)
 _DOC_NO = re.compile(r"\bVP1-\w-\w+-\w-\w+-\d{5}\b", re.I)
 _NOTES = re.compile(r"^NOTES?\b|REMARK", re.I)
+# What an equipment list gives for a machine's duty: the Lot 3 list writes it
+# under "Specification" ("55490 m3/hr D.H.: 19.56 m", "1.2m3", "850 CMH, 3.8
+# kW"), others under a heading that says so. Lot 2's "Capacity x No. of
+# Equipment" is how many there are ("1 x 100%"), not what one does.
+_EQUIPMENT_LIST = re.compile(r"EQUIPMENT\s+(\w+\s+){0,2}(LIST|SCHEDULE)", re.I)
+_CAPACITY = re.compile(r"^SPECIFICATIONS?$|^(?!.*\bNO\.?\s+OF\b).*(CAPACITY|RATED\s+FLOW|FLOW\s*RATE)", re.I)
+_RATE = re.compile(r"(?<![A-Za-z])(N?m3|N?m³|CMH|LPS|L\s*/\s*(h|hr|min)\b|t\s*/\s*h\b|tons?\b|kg\s*/\s*h\b)",
+                   re.I)
+CAPACITY_MAX = 120      # characters: a specification can run on into the medium and its pressure
 # A list that gives each level a column of its own ("HH Alarm", "L Alarm").
 _LEVEL_COLUMN = re.compile(r"\b(H{1,3}|L{1,3})\s*(ALARM|TRIP)\b", re.I)
 _LEVELS = ("HHH", "HH", "H", "", "L", "LL", "LLL")      # as a ladder, top down
@@ -265,14 +276,15 @@ def _lines(page) -> list:
     return lines
 
 
-def _line_tags(words) -> list:
-    """[(normalised tag, first word, last word)] of the tags on one line."""
+def _line_tags(words, rx=None) -> list:
+    """[(normalised tag, first word, last word)] of the tags on one line, as
+    rx reads them (kks.KKS_RE unless given)."""
     text, starts = "", []
     for w in words:
         starts.append(len(text) + (1 if text else 0))
         text += (" " if text else "") + w[4]
     found = []
-    for m in kks.KKS_RE.finditer(text.upper()):
+    for m in (rx or kks.KKS_RE).finditer(text.upper()):
         idx = [i for i, s in enumerate(starts)
                if s < m.end() and s + len(words[i][4]) > m.start()]
         if idx:
@@ -301,6 +313,13 @@ class _Grid:
         self.words = words
         self.width = page.rect.width
         self.h, self.v = self._edges(page)
+        # The words by the height of their middle, for text(): a cable list
+        # page of 3,000 words asked for 65,000 cells' text took 13 s scanning
+        # them all.
+        self._mid = [(w[1] + w[3]) / 2 for w in words]
+        self._by_mid = sorted(range(len(words)), key=self._mid.__getitem__)
+        self._mids = [self._mid[i] for i in self._by_mid]
+        self._across = {}                   # (left, right) -> the lines across that column
 
     @staticmethod
     def _edges(page):
@@ -372,19 +391,27 @@ class _Grid:
         right = min((k for k, a, b in self.v if k > x and a - 1 <= y <= b + 1), default=None)
         if left is None or right is None:
             return None
-        need = 0.8 * (right - left)
-        lines = [k for k, a, b in self.h if min(b, right) - max(a, left) >= need]
-        top = max((k for k in lines if k <= y), default=None)
-        bottom = min((k for k in lines if k > y), default=None)
-        return None if top is None or bottom is None else (left, top, right, bottom)
+        lines = self._across.get((left, right))
+        if lines is None:                   # the lines that close a column, once per column
+            need = 0.8 * (right - left)
+            lines = sorted(k for k, a, b in self.h if min(b, right) - max(a, left) >= need)
+            self._across[left, right] = lines
+        at = bisect.bisect_right(lines, y)
+        if not 0 < at < len(lines):
+            return None
+        return left, lines[at - 1], right, lines[at]
 
     def text(self, cell, newline: str = " ") -> str:
-        """The words in a cell, its lines joined by newline."""
+        """The words in a cell, its lines joined by newline, in the page's
+        reading order."""
         x0, y0, x1, y1 = cell
+        lo = bisect.bisect_left(self._mids, y0 - 0.5)
+        hi = bisect.bisect_right(self._mids, y1 + 0.5)
         out, last = "", None
-        for w in self.words:
-            y = (w[1] + w[3]) / 2
-            if x0 <= (w[0] + w[2]) / 2 <= x1 and y0 - 0.5 <= y <= y1 + 0.5:
+        for i in sorted(self._by_mid[lo:hi]):
+            w = self.words[i]
+            if x0 <= (w[0] + w[2]) / 2 <= x1:
+                y = self._mid[i]
                 if last is not None:
                     out += newline if y - last > 0.4 * (w[3] - w[1]) else " "
                 out, last = out + w[4], y
@@ -414,13 +441,13 @@ def _shared_tags(grid, word) -> list:
     return [m.group(1) + part for part in re.findall(r"[A-Z]{2}\d{3}", m.group(2))] if m else []
 
 
-def _grid_rows(grid, tag_word) -> list:
+def _grid_rows(grid, tag_word, rx=None) -> list:
     """The rows of the ruled table a tag's word sits in: [[cell, ...], ...].
     More than one when the tag's cell is merged over several rows (one tag,
     several set points). [] when the lines do not make a row of it."""
     x, y = (tag_word[0] + tag_word[2]) / 2, (tag_word[1] + tag_word[3]) / 2
     own = grid.cell(x, y)
-    if own is None or len(kks.KKS_RE.findall(grid.text(own).upper())) != 1:
+    if own is None or len((rx or kks.KKS_RE).findall(grid.text(own).upper())) != 1:
         return []                       # rows not ruled apart: a cell of many tags
     inner = sorted({k for k, a, b in grid.h
                     if own[1] + 3 < k < own[3] - 3 and b - a > 0.02 * grid.width
@@ -430,7 +457,7 @@ def _grid_rows(grid, tag_word) -> list:
     return [r for r in rows if len(r) >= 4]
 
 
-def _grid_names(grid, cells, own) -> list:
+def _grid_names(grid, cells, own, rx=None) -> list:
     """The heading of each cell of a ruled row: the text of the cells over it,
     in the header the tag's column leads up to. A heading merged over several
     columns names each of them ("DGN. PRESS." over IN and OUT)."""
@@ -460,7 +487,7 @@ def _grid_names(grid, cells, own) -> list:
             return blank
         text = grid.text(c)
         y = c[1]
-        if not re.search(r"[A-Za-z]{2}", text) or _line_tags([(0, 0, 0, 0, text)]):
+        if not re.search(r"[A-Za-z]{2}", text) or _line_tags([(0, 0, 0, 0, text)], rx):
             continue
         names = over(c[1], c[3])
         if len({n for n in names if _HEADING.search(n)}) < 3:
@@ -537,12 +564,13 @@ def _headings(cells, header) -> list:
     return [" ".join(n) for n in names]
 
 
-def read_rows(page, tag: str) -> list:
+def read_rows(page, tag: str, rx=None) -> list:
     """[(tag as the row writes it, ((heading, value), ...))] of the rows of
     one PDF page that hold tag or a longer tag it begins, without the rows
-    the list has withdrawn."""
+    the list has withdrawn. tag "" reads every row with a tag. rx: the
+    pattern a tag is read with, kks.KKS_RE unless given."""
     lines = _lines(page)
-    tagged = [(i, _line_tags(words)) for i, (_y, words) in enumerate(lines)]
+    tagged = [(i, _line_tags(words, rx)) for i, (_y, words) in enumerate(lines)]
     hits = [(i, norm, a, b) for i, tags in tagged for norm, a, b in tags
             if norm.startswith(tag) or tag[7:] and norm[:7] == tag[:7]]
     if not hits:
@@ -558,7 +586,7 @@ def read_rows(page, tag: str) -> list:
             if tag not in _shared_tags(grid, word):
                 continue
             norm = tag
-        rows = _grid_rows(grid, word)
+        rows = _grid_rows(grid, word, rx)
         if not rows:
             by_line.append((i, norm, a))
             continue
@@ -569,7 +597,7 @@ def read_rows(page, tag: str) -> list:
                 continue                    # the row names its tag twice
             done.add(at)
             own = next(c for c in cells if c[0] <= x <= c[2])
-            names = _grid_names(grid, cells, own)
+            names = _grid_names(grid, cells, own, rx)
             # A column not ruled across is one tall cell, the text of every row
             # in it: of that, what stands beside the tag.
             tall = 3 * (own[3] - own[1])
@@ -672,7 +700,7 @@ def _purpose(purpose: str, about: str) -> tuple:
     return kind, level, does.strip(" ,.;") if re.search(r"[A-Za-z]{2}", does) else ""
 
 
-def _measurement_keys(rows) -> list:
+def measurement_keys(rows) -> list:
     """Trip, interlock and alarm points, the most serious first and each kind
     from its highest level down, then the measuring range."""
     points, ranges = [], []
@@ -758,7 +786,7 @@ def _keys(group: str, rows) -> tuple:
     VOLTAGE column too. Two lists that disagree are both shown."""
     out = []
     if group not in _KEYS:                  # a relay or a switch has set points too
-        for k in _measurement_keys(rows):
+        for k in measurement_keys(rows):
             if not any(o.label == k.label and o.value == k.value and k.note in ("", o.note)
                        for o in out):
                 out.append(k)
@@ -785,7 +813,33 @@ def _keys(group: str, rows) -> tuple:
     return tuple(out)
 
 
-def _description(rows, tag: str) -> str:
+def capacity(rows, tag: str) -> tuple:
+    """What an equipment list gives for the item's duty, each value once:
+    ("Capacity", "55490 m3/hr D.H.: 19.56 m"). A specification that gives no
+    flow, volume or load (a gate's size and angle) is called that. The
+    lists' Chinese fonts turn a full-width colon into "烉" and ℃ into "ć"."""
+    out = []
+    for row in sorted(rows, key=lambda r: r.tag != tag):
+        if not _EQUIPMENT_LIST.search(title_of(row.doc) or row.doc):
+            continue
+        for heading, value in row.cells:
+            heading = (heading or "").strip()
+            value = value.replace("烉", ":").replace("：", ":")
+            value = re.sub(r"\s+", " ", re.sub(r"(?<=\d)ć", "°C", value)).strip()
+            if not heading or not _CAPACITY.search(heading) or value.upper() in _NONE \
+                    or not re.search(r"\d", value):
+                continue
+            if len(value) > CAPACITY_MAX:
+                value = value[:CAPACITY_MAX - 1].rstrip(" ,;:") + "…"
+            label = ("Specification" if heading.upper().startswith("SPEC") and not _RATE.search(value)
+                     else "Capacity")
+            if not any(k.value.upper() == value.upper() for k in out):
+                out.append(Key(label, value, "", row))
+            break
+    return tuple(out)
+
+
+def description(rows, tag: str) -> str:
     """What the lists call the tag: from a row of the tag itself before one
     of its signals (10LAB33AA201, not 10LAB33AA201XB01 "... VALVE OPEN")."""
     for row in sorted(rows, key=lambda r: r.tag != tag):
@@ -851,5 +905,6 @@ def gather(db_path: str, tag: str, latest_only: bool = True) -> Card:
         place = tuple(tag_place.keys(conn, tag, rows, latest, tag_dcs.pid_number(io)))
     finally:
         conn.close()
-    return Card(tag, kind, _description(rows, tag), _keys(group, rows) + supply + place + dcs,
+    values = _keys(group, rows) if group == "measurement" else capacity(rows, tag) + _keys(group, rows)
+    return Card(tag, kind, description(rows, tag), values + supply + place + dcs,
                 len(pages), scans, cited(rows) if group in _KEYS else ())

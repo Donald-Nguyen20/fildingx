@@ -8,9 +8,17 @@ Create DB before pages, revisions and KKS tags were indexed) is not searched
 in part: the tab says it needs rebuilding and offers to drop it from the list.
 
 Selecting a result shows, beside the list, the part of its page where the
-keyword is, boxed in red (core/hit_preview.py), drawn off the UI thread.
-Ctrl+wheel zooms it about the mouse, and draws it again finer once the wheel
-stops.
+keyword is, boxed in red (core/hit_preview.py), drawn off the UI thread and
+shaped like the panel so it fills it; a resize draws it again to the new
+shape once it stops. Ctrl+wheel zooms it about the mouse, and draws it again
+finer once the wheel stops. Under it, the KKS tags on the page shown
+(core/page_tags.py), the list only as tall as they are: a click marks one and
+shows its card in Properties.
+
+Properties, beside the preview, shows what the lists say about a searched
+KKS tag (core/tag_data.py and the modules it calls), or what a searched
+switchboard feeds (core/board_loads.py). A tag clicked there or under the
+preview shows its own card, and ◀ goes back to what was searched.
 """
 import collections
 import html
@@ -31,9 +39,8 @@ from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QRect, QSize, QThread, Si
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QTextDocument
 
 import paths
-from core import (doc_category, doc_source, fts_search, hit_preview, kks, tag_data,
-                  tag_dcs, tag_sheets)
-from core.ai_grouper import GroupWorker
+from core import (board_loads, doc_category, doc_source, fts_search, hit_preview, kks,
+                  page_tags, tag_data, tag_dcs, tag_measures, tag_sheets)
 from ui import themes
 from ui.hud_widgets import qss_hud_metal_header_feel, qss_white_results
 
@@ -91,6 +98,10 @@ _CAPTION_UNMARKED = "font-size: 12px; font-weight: 600; color: #D97706;"
 _ZOOM_STEP = 1.25
 _ZOOM_NOTCHES = (-6, 9)
 _SHARPEN_MS = 250
+# The part of a page drawn round a hit is shaped like the panel; when the
+# panel changes shape -- a splitter dragged, the tag list under it fitted to
+# another page's tags -- it is drawn again once the resizing stops.
+_RESHAPE_MS = 150
 _DIGITS = re.compile(r"(\d+)")
 
 # A file that holds every word of the keyword, but not together, is listed
@@ -99,6 +110,7 @@ _LOOSE_INK = "#8A94A3"
 # The two set points that matter most, in the Properties panel; both read on a
 # white page and on a dark one.
 _POINT_INK = {"Trip": "#DC2626", "Alarm": "#D97706"}
+_MEASURES_SHOWN = 10    # measurements on a machine shown before "N more"
 _LOOSE_TIP = "Has every word of the search, but not together as a phrase"
 
 
@@ -309,17 +321,31 @@ def _absolute_path(db_path: str, relative_path: str):
     return os.path.join(row[0], relative_path) if row else None
 
 
+def _at_page(spots: list, page: int) -> tuple:
+    """(spots, index of the first on page): an unmarked spot, the page shown
+    whole, goes first when none is on it."""
+    at = next((i for i, s in enumerate(spots) if s.page == page), None)
+    if at is None:
+        return [hit_preview.Spot(page, (), False)] + list(spots), 0
+    return spots, at
+
+
 class _PreviewJob(QThread):
     """Finds a result's spots and draws one of them, off the UI thread: the
-    page has to be opened, and a large drawing takes a moment to read."""
-    # seq, spots or None, index, (rgb, w, h) or error, the scale it was drawn at
-    done = Signal(int, object, int, object, float)
+    page has to be opened, and a large drawing takes a moment to read. With
+    page, the first spot on that page is drawn: a tag's other places may be
+    on other pages, which ◀ ▶ then reach. room, the panel's size, shapes the
+    part of the page drawn round a spot like the panel (hit_preview._crop)."""
+    # seq, spots or None, index, (rgb, w, h) or error, the scale it was drawn
+    # at, the room it was shaped for
+    done = Signal(int, object, int, object, float, object)
 
     def __init__(self, seq: int, hit, query: str, spots=None, index: int = 0,
-                 whole: bool = False, scale: float = 1.0):
+                 whole: bool = False, scale: float = 1.0, page: int = 0, room=None):
         super().__init__()
         self.seq, self.hit, self.query = seq, hit, query
         self.spots, self.index, self.whole, self.scale = spots, index, whole, scale
+        self.page, self.room = page, room
 
     def run(self):
         try:
@@ -331,17 +357,19 @@ class _PreviewJob(QThread):
                 if spots is None:
                     spots = hit_preview.locate(self.hit.db, path, self.hit.path, self.query,
                                                self.hit.pages, self.hit.loose)
+                    if self.page:
+                        spots, self.index = _at_page(spots, self.page)
                 spot = spots[self.index]
                 if self.whole:                  # every place on the page, not just this one
                     spot = spot._replace(rects=tuple(
                         r for s in spots if s.page == spot.page for r in s.rects))
-                image = hit_preview.render(path, spot, self.whole, self.scale)
-            self.done.emit(self.seq, spots, self.index, image, self.scale)
+                image = hit_preview.render(path, spot, self.whole, self.scale, self.room)
+            self.done.emit(self.seq, spots, self.index, image, self.scale, self.room)
         except FileNotFoundError as e:
-            self.done.emit(self.seq, None, 0, f"File not found: {e}", self.scale)
+            self.done.emit(self.seq, None, 0, f"File not found: {e}", self.scale, self.room)
         except Exception as e:
             self.done.emit(self.seq, None, 0, f"No preview: {type(e).__name__}: {e}",
-                           self.scale)
+                           self.scale, self.room)
 
 
 def _dcs_folder() -> str:
@@ -449,6 +477,65 @@ class _TagLogicJob(QThread):
         except Exception as e:
             conditions, why = [], f"{type(e).__name__}: {e}"
         self.done.emit(self.seq, conditions, why)
+
+
+class _TagMeasuresJob(QThread):
+    """The measurements on the searched machine and their trip and alarm
+    points (core/tag_measures.py), after the card: a dozen set point list
+    pages are read, a few seconds the values do not wait for."""
+    done = Signal(int, object)           # seq, [(db, Measures)]
+
+    def __init__(self, seq: int, dbs: list, tag: str, latest_only: bool, folder: str):
+        super().__init__()
+        self.seq, self.dbs, self.tag = seq, dbs, tag
+        self.latest_only, self.folder = latest_only, folder
+
+    def run(self):
+        found = []
+        for db in self.dbs:
+            try:
+                found.append((db, tag_measures.find(db, self.tag, self.latest_only, self.folder)))
+            except Exception:
+                continue
+        self.done.emit(self.seq, found)
+
+
+class _BoardJob(QThread):
+    """What a searched switchboard feeds and what feeds it
+    (core/board_loads.py), off the UI thread: its load list pages, single
+    line diagrams and cable lists are read, 1-3 s. For any other keyword it
+    finds no board at once, the load lists' title blocks read before."""
+    done = Signal(int, object, str)      # seq, [(db, Board)], errors
+
+    def __init__(self, seq: int, dbs: list, keyword: str, latest_only: bool):
+        super().__init__()
+        self.seq, self.dbs, self.keyword, self.latest_only = seq, dbs, keyword, latest_only
+
+    def run(self):
+        boards, errors = [], []
+        for db in self.dbs:
+            try:
+                boards += [(db, b) for b in board_loads.find(db, self.keyword, self.latest_only)]
+            except Exception as e:
+                errors.append(f"{os.path.basename(db)}: {type(e).__name__}: {e}")
+        self.done.emit(self.seq, boards, "; ".join(errors))
+
+
+class _PageTagsJob(QThread):
+    """The KKS tags on the page the preview shows (core/page_tags.py), off
+    the UI thread: a drawing book's file holds many."""
+    done = Signal(int, object)           # seq, PageTags or None
+
+    def __init__(self, seq: int, db: str, path: str, page: int):
+        super().__init__()
+        self.seq, self.db, self.path, self.page = seq, db, path, page
+
+    def run(self):
+        try:
+            found = page_tags.find(self.db, self.path, self.page)
+        except Exception:
+            found = None                # the page is still shown; its list is not
+        self.done.emit(self.seq, found)
 
 
 class _PropsView(QTextBrowser):
@@ -607,7 +694,8 @@ def search_database(db_path: str, keyword: str, latest_only: bool = False) -> tu
         if missing:
             raise _OutdatedDB(missing)
         globs = kks.search_globs(keyword)
-        strict, loose, params = fts_search.conditions(keyword, globs)
+        strict, loose, params = fts_search.conditions(keyword, globs,
+                                                      boxes=fts_search.has_boxes(conn))
         params["limit"] = _RESULT_LIMIT + 1
         latest = ("AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest = 0)"
                   if latest_only else "")
@@ -735,7 +823,6 @@ class IndexSearchWidget(QWidget):
         super().__init__(parent)
         self.db_paths: list = _load_db_list()
         self._last_rows: list = []
-        self._group_worker = None
         self._outdated_reported: set = set()   # told about this session already
         self._no_embed_reported: set = set()   # databases without a semantic index
         self._last_keyword = ""
@@ -748,19 +835,39 @@ class IndexSearchWidget(QWidget):
         self._dcs_jobs: list = []
         self._logic_shown = None
         self._open_logic = None
-        # The Properties panel: the tag searched, its cards once read
-        # ([(db, Card)], None while reading), the rows its links point at, and
-        # the hit made for the link last followed.
+        # The Properties panel: the tag whose card it shows (the one searched,
+        # or one clicked since), its cards once read ([(db, Card)], None while
+        # reading), the rows its links point at, and the hit made for the link
+        # last followed. home_tag is the tag searched, ◀'s way back; a card
+        # read whole is kept for the search, so going back shows it at once.
         self._card_seq = 0
         self._card_tag = ""
+        self._home_tag = ""
         self._cards = None
         self._card_error = ""
         self._card_rows: list = []
         self._card_latest = True
+        self._card_dbs: list = []           # the databases the search read
+        self._card_cache: dict = {}         # tag -> its card's parts, read whole
+        # A switchboard searched: [(db, Board)], None while reading; board_on
+        # says the panel shows it. go_rows are (db, Row, tag to box) its links
+        # open, board_loads (db, Load) its loads' tags.
+        self._board_seq = 0
+        self._boards = None
+        self._board_error = ""
+        self._board_on = False
+        self._go_rows: list = []
+        self._board_loads: list = []
+        self._props_shown = ""              # what the panel shows: a tag, "board" or ""
+        self._props_scroll: dict = {}       # where each was scrolled to, to come back to
         self._sheets = None                 # [(db, Sheet)]; None until looked for
         self._logic = None                  # [tag_dcs.Condition]; None while read
         self._logic_why = ""                # why there are none
         self._logic_on = False              # a DCS folder is set, so it is looked for
+        self._measures = None               # [(db, tag_measures.Measures)]; None while read
+        self._measures_on = False           # the tag is a machine, so they are looked for
+        self._measures_all = False          # every one shown, not the first few
+        self._measure_rows: list = []       # (db, Row, tag to box) the links point at
         self._linked = None                 # the _Hit of a page opened from the panel
         self._linked_sheet = False          # ... which is a data sheet's
         self._props_width = 0               # the width they were last drawn at
@@ -770,11 +877,18 @@ class IndexSearchWidget(QWidget):
         self._props_timer.timeout.connect(self._refit_props)
         # The preview: a running job, at most one waiting (the latest asked
         # for -- keyboard scrolling skips the rows in between), and what the
-        # panel shows. seq tells a stale answer from the one wanted.
+        # panel shows. seq tells a stale answer from the one wanted. query is
+        # what is marked: the keyword, or a tag clicked or linked to.
         self._preview_jobs: list = []
         self._preview_next = None
         self._preview_seq = 0
         self._preview_hit = None
+        self._preview_query = ""
+        # The tags on the page shown: (db, path, page) they are of, and
+        # page_tags.PageTags once read.
+        self._tags_seq = 0
+        self._tags_key = None
+        self._page_tags = None
         self._spots: list = []
         self._spot_index = 0
         self._preview_pixmap = None
@@ -791,6 +905,13 @@ class IndexSearchWidget(QWidget):
         self._sharpen_timer.setSingleShot(True)
         self._sharpen_timer.setInterval(_SHARPEN_MS)
         self._sharpen_timer.timeout.connect(self._sharpen_preview)
+        # The panel's size the picture was shaped for; it is drawn again to the
+        # new shape once a resize of the panel stops.
+        self._preview_room = None
+        self._reshape_timer = QTimer(self)
+        self._reshape_timer.setSingleShot(True)
+        self._reshape_timer.setInterval(_RESHAPE_MS)
+        self._reshape_timer.timeout.connect(self._reshape_preview)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -851,11 +972,6 @@ class IndexSearchWidget(QWidget):
         self.copy_name_btn.setFixedHeight(38)
         self.copy_name_btn.setToolTip("Copy file name")
 
-        self.btn_group = QPushButton("🤖 Group")
-        self.btn_group.setFixedHeight(38)
-        self.btn_group.setEnabled(False)
-        self.btn_group.setToolTip("Nhờ AI phân nhóm kết quả tìm kiếm theo loại tài liệu")
-
         h_layout.addWidget(self.import_btn)
         h_layout.addWidget(self.db_selector)
         h_layout.addWidget(self.mode_selector)
@@ -864,7 +980,6 @@ class IndexSearchWidget(QWidget):
         h_layout.addWidget(self.chk_group)
         h_layout.addWidget(self.search_btn)
         h_layout.addWidget(self.copy_name_btn)
-        h_layout.addWidget(self.btn_group)
 
         # ── Semantic device / recommendation notice (shown in Semantic mode) ──
         self.lbl_semantic_hint = QLabel("")
@@ -943,8 +1058,24 @@ class IndexSearchWidget(QWidget):
         self.preview_image.installEventFilter(self)
         self._clear_preview()
 
-        # ── Properties: what the lists say about a searched KKS tag, and its
-        # data sheets; shown only when the search is one ──
+        # ── Under it, the KKS tags on the page shown, by what they are; a
+        # click marks one and shows its card. Hidden when the page has none,
+        # and only as tall as its tags (_fit_page_tags): a window made taller
+        # gives the room to the page ──
+        self.page_tags = QTextBrowser()
+        self.page_tags.setOpenLinks(False)
+        self.page_tags.anchorClicked.connect(self._on_page_tag)
+        self.page_tags.setVisible(False)
+        self.preview_split = QSplitter(Qt.Vertical)
+        self.preview_split.addWidget(self.preview)
+        self.preview_split.addWidget(self.page_tags)
+        self.preview_split.setStretchFactor(0, 1)
+        self.preview_split.setStretchFactor(1, 0)
+        self.preview_split.setChildrenCollapsible(False)
+        self.preview_split.setSizes([600, 200])
+
+        # ── Properties: what the lists say about a KKS tag, and its data
+        # sheets, or what a switchboard feeds; shown only when there is one ──
         self.props = _PropsView()
         self.props.installEventFilter(self)
         self.props.anchorClicked.connect(self._on_props_link)
@@ -953,7 +1084,7 @@ class IndexSearchWidget(QWidget):
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.addWidget(self.result_table)
-        self.splitter.addWidget(self.preview)
+        self.splitter.addWidget(self.preview_split)
         self.splitter.addWidget(self.props)
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 2)
@@ -971,7 +1102,6 @@ class IndexSearchWidget(QWidget):
         self.chk_latest.toggled.connect(self._on_latest_toggled)
         self.chk_group.toggled.connect(self._on_group_toggled)
         self.copy_name_btn.clicked.connect(self._copy_name)
-        self.btn_group.clicked.connect(self._run_group)
         self.result_table.itemDoubleClicked.connect(self._open_file)
         self.result_table.currentItemChanged.connect(
             lambda current, _previous: self._preview_item(current))
@@ -986,7 +1116,7 @@ class IndexSearchWidget(QWidget):
 
         Sorting is off while they go in -- with it on, every insert re-sorts --
         and comes back with no column chosen, so a new result keeps its own
-        order (name matches first, or the AI grouping) until a header is clicked.
+        order (name matches first, or the groups by function) until a header is clicked.
         """
         table = self.result_table
         table.setSortingEnabled(False)
@@ -1029,12 +1159,13 @@ class IndexSearchWidget(QWidget):
     def eventFilter(self, obj, event):
         """The ✕ in the database list: hover turns it red, a click on it takes
         that database off the list instead of selecting it. Also the preview:
-        it is fitted to the panel's width, Ctrl+wheel zooms it, and a
-        double-click opens the file; and the data sheets in Properties, fitted
-        to its width."""
+        it is fitted to the panel's width, and drawn again to its new shape
+        once a resize stops; Ctrl+wheel zooms it, and a double-click opens the
+        file; and the data sheets in Properties, fitted to its width."""
         scroll = getattr(self, "preview_scroll", None)   # filters run before it is built
         if scroll is not None and obj is scroll.viewport() and event.type() == QEvent.Resize:
             self._fit_preview(*(self._zoom_aim or ()))   # a scroll bar coming or going too
+            self._reshape_timer.start()
             return False
         if scroll is not None and event.type() == QEvent.Wheel and \
                 obj in (scroll.viewport(), self.preview_image) and \
@@ -1188,28 +1319,27 @@ class IndexSearchWidget(QWidget):
                 f"Found {len(rows)} result(s) for \"{keyword}\"{latest_note}"
                 f"{apart_note}{copies_note}{capped_note}{skipped_note}"
             )
-            self.btn_group.setEnabled(True)
         else:
             self.lbl_count.setText(f"No results for \"{keyword}\"{skipped_note}")
-            self.btn_group.setEnabled(False)
         self._report_outdated(outdated)
         self._report_no_embeddings(no_embed)
         folder = _dcs_folder()
         if folder:
             self._start_job(_DcsFind(self._dcs_seq, folder, keyword), self._on_dcs_found)
-        self._card_seq += 1
-        self._card_tag = "" if semantic_mode else tag_data.tag_of(keyword)
-        self._cards, self._card_error, self._sheets = None, "", None
-        self._card_latest = latest_only
-        if self._card_tag:
-            dbs = [db for db in targets if db not in outdated and db not in no_embed]
-            self._start_job(_TagCardJob(self._card_seq, dbs, self._card_tag, latest_only),
-                            self._on_card)
-        self._logic, self._logic_why = None, ""
-        self._logic_on = bool(self._card_tag and folder)
-        if self._logic_on:
-            self._start_job(_TagLogicJob(self._card_seq, folder, self._card_tag), self._on_logic)
-        self._render_props()
+        # Properties: the card of a whole tag, or what a board feeds. Any
+        # other keyword is looked up among the boards too, and finds none at
+        # once; only one shaped as a board's code says it is reading.
+        self._card_dbs = [db for db in targets if db not in outdated and db not in no_embed]
+        self._card_latest, self._card_cache, self._props_scroll = latest_only, {}, {}
+        self._home_tag = "" if semantic_mode else tag_data.tag_of(keyword)
+        self._board_seq += 1
+        self._boards, self._board_error, self._board_on = None, "", False
+        if not self._home_tag and not semantic_mode and self._card_dbs:
+            self._board_on = board_loads.looks_like(keyword)
+            self._start_job(_BoardJob(self._board_seq, self._card_dbs, keyword, latest_only),
+                            self._on_boards)
+        self._card_tag = ""                 # the last search's card is not kept
+        self._show_card(self._home_tag)
 
     # ── Grouped by function ──────────────────────────────────────
 
@@ -1301,6 +1431,7 @@ class IndexSearchWidget(QWidget):
 
     def _preview_logic(self, sig: dict):
         """Draw the logic behind a DCS signal in the preview panel."""
+        self._hide_page_tags()
         folder = _dcs_folder()
         if not folder:
             self._clear_preview("No DCS folder is set in Data Brain any more.")
@@ -1352,6 +1483,49 @@ class IndexSearchWidget(QWidget):
 
     # ── Properties ───────────────────────────────────────────────
 
+    def _show_card(self, tag: str):
+        """Show tag's card in Properties ("": none, so the board searched if
+        there is one): as kept from earlier in the search when it was read
+        whole, else read again, its DCS logic and measurements with it."""
+        self._stash_card()
+        self._card_seq += 1
+        self._card_tag, self._measures_all = tag, False
+        folder = _dcs_folder() if tag else ""
+        self._logic_on = bool(tag and folder)
+        self._measures_on = bool(tag and tag_measures.wanted(tag))
+        kept = self._card_cache.get(tag) if tag else None
+        if kept is not None:
+            (self._cards, self._card_error, self._sheets, self.props.pictures,
+             self._logic, self._logic_why, self._measures) = kept
+        else:
+            self._cards, self._card_error, self._sheets = None, "", None
+            self._logic, self._logic_why, self._measures = None, "", None
+            self.props.pictures = []
+            if tag:
+                self._start_job(_TagCardJob(self._card_seq, self._card_dbs, tag,
+                                            self._card_latest), self._on_card)
+                if self._logic_on:
+                    self._start_job(_TagLogicJob(self._card_seq, folder, tag), self._on_logic)
+        self._render_props()
+        self._render_page_tags()            # the tag shown is marked in the page's list
+
+    def _stash_card(self):
+        """Keep the card shown for the rest of the search, once all of it is in."""
+        if not self._card_tag or self._cards is None or self._sheets is None \
+                or (self._logic_on and self._logic is None) \
+                or (self._measures_on and self._measures is None):
+            return
+        self._card_cache[self._card_tag] = (
+            self._cards, self._card_error, self._sheets, self.props.pictures,
+            self._logic, self._logic_why, self._measures)
+
+    def _on_boards(self, seq: int, boards: list, error: str):
+        if seq != self._board_seq:
+            return                              # another search since
+        self._boards, self._board_error = boards, error
+        self._board_on = bool(boards) or (self._board_on and bool(error))
+        self._render_props()
+
     def _on_card(self, seq: int, cards: list, error: str):
         if seq != self._card_seq:
             return                              # another search since
@@ -1359,6 +1533,15 @@ class IndexSearchWidget(QWidget):
         self._render_props()
         self._start_job(_TagSheetsJob(seq, cards, self._card_tag, self._card_latest),
                         self._on_sheets)
+        if self._measures_on:
+            self._start_job(_TagMeasuresJob(seq, [db for db, _c in cards], self._card_tag,
+                                            self._card_latest, _dcs_folder()), self._on_measures)
+
+    def _on_measures(self, seq: int, found: list):
+        if seq != self._card_seq:
+            return
+        self._measures = found
+        self._render_props()
 
     def _on_logic(self, seq: int, conditions: list, why: str):
         if seq != self._card_seq:
@@ -1376,13 +1559,144 @@ class IndexSearchWidget(QWidget):
         self._render_props()
 
     def _render_props(self):
-        self._card_rows = []
-        self.props.setVisible(bool(self._card_tag))
+        """Draw the panel again: the card shown, or the board searched. Each
+        keeps where it was scrolled to when the other is shown."""
+        self._card_rows, self._measure_rows, self._go_rows, self._board_loads = [], [], [], []
         self._props_width = self.props.picture_width()
-        where = self.props.verticalScrollBar().value()
-        self.props.setHtml(self._card_html() + self._logic_html() + self._sheets_html()
-                           if self._card_tag else "")
-        self.props.verticalScrollBar().setValue(where)
+        if self._card_tag:
+            body = (self._back_html() + self._card_html() + self._logic_html()
+                    + self._measures_html() + self._sheets_html())
+        else:
+            body = self._board_html() if self._board_on else ""
+        shown = self._card_tag or ("board" if body else "")
+        bar = self.props.verticalScrollBar()
+        where = bar.value()
+        if shown != self._props_shown:
+            self._props_scroll[self._props_shown] = where
+            where, self._props_shown = self._props_scroll.get(shown, 0), shown
+        self.props.setVisible(bool(body))
+        self.props.setHtml(body)
+        bar.setValue(where)
+
+    def _back_html(self) -> str:
+        """◀ back to what was searched, over a card that is another tag's; ✕
+        to close a card when the search was neither a tag nor a board."""
+        if self._home_tag:
+            if self._card_tag == self._home_tag:
+                return ""
+            label = f"◀ {self._home_tag}"
+        elif self._board_on and self._boards:
+            label = "◀ " + " / ".join(b.name or b.code for _db, b in self._boards)
+        else:
+            label = "✕ Close"
+        return f"<p style='margin:0'><a href='back:'>{html.escape(label)}</a></p>"
+
+    def _go(self, db: str, row, box: str, text: str) -> str:
+        """A link that opens row's page in the preview with box marked on it."""
+        self._go_rows.append((db, row, box))
+        tip = html.escape(_list_title(row.doc), quote=True)
+        return f"<a href='go:{len(self._go_rows) - 1}' title='{tip}'>{html.escape(text)}</a>"
+
+    def _board_html(self) -> str:
+        """What the searched switchboard feeds, breaker by breaker, and what
+        feeds it, each with the page it was read from. A load's tag opens its
+        own card, where every list that names its supply speaks."""
+        esc = html.escape
+
+        def muted(text):
+            return f'<span style="color:{_LOOSE_INK}">{esc(text)}</span>'
+
+        if self._boards is None:
+            return (f"<h3 style='margin-bottom:0'>{esc(self._last_keyword.strip().upper())}</h3>"
+                    f"<p>{muted('Reading its load list, single line diagrams and cable lists…')}</p>")
+        if not self._boards:
+            return f"<p>{muted(self._board_error)}</p>" if self._board_error else ""
+        out = []
+        for db, b in self._boards:
+            written = dict(b.written)
+            title = _list_title(b.pages[0].doc) if b.pages else ""
+            pages = ", ".join(self._go(db, r, b.code, f"p.{r.page}") for r in b.pages)
+            out.append(f"<h3 style='margin-bottom:0'>{esc(b.name or b.code)}</h3>"
+                       f"<p style='margin-top:2px'>{esc(b.code)} · {muted(title)} {pages}</p>")
+            if b.typed:
+                out.append(f"<p>{muted(f'{b.typed} is a section of this board: its loads are marked ▸.')}</p>")
+            rows = []
+            for f in b.fed_from:
+                notes = [t for t in (f"via {f.via}" if f.via else "", f.rating,
+                                     "in a cable list" if f.source == "cable list" else "") if t]
+                line = muted(" · ".join(notes)) if notes else ""
+                if f.breaker:
+                    link = self._breaker_link(db, f.breaker[0], f.breaker[1], written)
+                    line = f"{line} · {link}" if line else link
+                rows.append(f"<tr><td><b>Fed from</b></td><td>{esc(f.board)}"
+                            f"{'<br>' + line if line else ''}</td><td align='right' valign='top'>"
+                            f"{self._go(db, f.row, f.row.tag, f'p.{f.row.page}')}</td></tr>")
+            if b.where:
+                rows.append(f"<tr><td><b>Location</b></td><td>{esc(b.where)}</td><td></td></tr>")
+            if rows:
+                out.append("<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows)
+                           + "</table>")
+            listed = [load for load in b.loads if not load.listed]
+            others = [load for load in b.loads if load.listed]
+            out.append(f"<h3 style='margin-bottom:0'>Loads ({len(listed)})</h3><p style='margin-top:2px'>"
+                       + muted("From the board's pages of the load list; each breaker from the "
+                               "single line diagrams, each drawer from a cable list.") + "</p>"
+                       "<table width='100%' cellspacing='0' cellpadding='3'>"
+                       + "".join(self._load_html(db, b, load, written) for load in listed)
+                       + "</table>")
+            if others:
+                out.append(f"<h3 style='margin-bottom:0'>Only in other lists ({len(others)})</h3>"
+                           "<p style='margin-top:2px'>"
+                           + muted("Another list puts these on this board; the load list does not.")
+                           + "</p><table width='100%' cellspacing='0' cellpadding='3'>"
+                           + "".join(self._load_html(db, b, load, written) for load in others)
+                           + "</table>")
+            if b.spares:
+                links = ", ".join(self._go(db, r, code, code) for code, r in b.spares)
+                out.append("<p>" + muted(
+                    f"{len(b.spares)} breaker{'s' if len(b.spares) > 1 else ''} of the board with no "
+                    "load read above: spares, the incomer, or under a tag OCR did not read.")
+                    + f"<br>{links}</p>")
+        out.append(f"<p>{muted('A load’s tag shows what every list says about its supply.')}</p>")
+        return "".join(out)
+
+    def _breaker_link(self, db: str, code: str, row, written: dict) -> str:
+        """A breaker's link, saying so when its diagram writes it with another
+        board's code: someone may look for it on that board."""
+        link = self._go(db, row, code, f"CB\u00a0{code}")
+        if code in written:
+            link += (f' <span style="color:{_POINT_INK["Alarm"]}">'
+                     f"(the diagram gives it {html.escape(written[code])}'s code)</span>")
+        return link
+
+    def _load_html(self, db: str, board, load, written: dict) -> str:
+        """One load of a board: its tag (a link to its card), what it is, its
+        rating, breaker and drawer, and the page that lists it."""
+        esc = html.escape
+
+        def muted(text):
+            return f'<span style="color:{_LOOSE_INK}">{esc(text)}</span>'
+
+        self._board_loads.append((db, load))
+        mark = "▸ " if board.typed and any(
+            code.startswith(board.typed) for code, _r in load.breakers + load.feeder) else ""
+        name = f"{load.tag}-{load.motor}" if load.motor else load.tag
+        about = " · ".join(t for t in (load.rating, load.duty) if t)
+        parts = [muted(about)] if about else []
+        parts += [self._breaker_link(db, code, row, written) for code, row in load.breakers]
+        parts += [self._go(db, row, load.tag, f"drawer\u00a0{drawer}") for drawer, row in load.feeder]
+        if not load.breakers and not load.feeder:
+            parts.append(muted("no breaker read"))
+        if load.listed:
+            parts.append(muted(f"in the {load.listed}"))
+        if load.elsewhere:
+            text, row = load.elsewhere
+            parts.append(muted("load list: ") + self._go(db, row, load.tag, text))
+        source = load.rows[0]
+        return (f"<tr><td>{mark}<a href='load:{len(self._board_loads) - 1}' "
+                f"title='What the lists say about it'><b>{esc(name)}</b></a> "
+                f"{esc(load.description)}<br>{' · '.join(parts)}</td><td align='right' valign='top'>"
+                f"{self._go(db, source, load.tag, f'p.{source.page}')}</td></tr>")
 
     def _refit_props(self):
         if self._sheets and self.props.picture_width() != self._props_width:
@@ -1416,6 +1730,62 @@ class IndexSearchWidget(QWidget):
                         f"<td>{esc(c.text)}<br>{muted(f'{c.cpu}, sheet {c.sheet}')}</td>"
                         f"<td align='right'>{link}</td></tr>")
         return ("<h3 style='margin-bottom:0'>DCS logic</h3>"
+                "<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows) + "</table>")
+
+    def _measures_html(self) -> str:
+        """The measurements on a machine, those that trip it first, each
+        with its points and the page of the list they come from."""
+        if not self._measures_on:
+            return ""
+        esc = html.escape
+
+        def muted(text):
+            return f'<span style="color:{_LOOSE_INK}">{esc(text)}</span>'
+
+        if self._measures is None:
+            # Said once the values are in; nothing when there are none.
+            return (f"<p>{muted('Reading the measurements on it…')}</p>"
+                    if self._cards is not None else "")
+        db, found = next(((db, m) for db, m in self._measures if m.items), (None, None))
+        if found is None:
+            return ""
+        items = found.items if self._measures_all else found.items[:_MEASURES_SHOWN]
+        sources = "the set point lists" + (" and the DCS alarm blocks"
+                                           if any(m.dcs for m in found.items) else "")
+        about = (f"Unit 1's, of section {found.section}: the set point lists give Unit 1's tags only"
+                 if found.twin else f"System section {found.section}, from {sources}")
+        rows = []
+        for m in items:
+            lines = []
+            for signal, keys in m.signals:
+                points = []
+                for kind, label, value in tag_measures.points_text(keys):
+                    ink = _POINT_INK.get(kind, "")
+                    style = f" style='color:{ink}'" if ink else ""
+                    points.append(f"<b{style}>{esc(label)}</b> {esc(value)}")
+                if points:
+                    lines.append((muted(signal + ": ") if signal else "") + " · ".join(points))
+            notes = [tag_measures.acts_on(m.keys)]
+            if m.dcs and m.keys:
+                notes.append(f"DCS: {m.dcs} ({m.dcs_where})")
+            elif m.dcs:
+                lines.append(f"<b>DCS alarm</b> {esc(m.dcs)}")
+                notes.append(m.dcs_where)
+            link = ""
+            if m.keys:
+                row = m.keys[0].row
+                self._measure_rows.append((db, row, m.tag))
+                link = (f"<a href='mrow:{len(self._measure_rows) - 1}' "
+                        f"title='{esc(_list_title(row.doc), quote=True)}'>p.{row.page}</a>")
+            note = "".join(f"<br>{muted(n)}" for n in notes if n)
+            rows.append(f"<tr><td><b>{esc(m.tag)}</b> {muted(m.description)}<br>"
+                        f"{'<br>'.join(lines)}{note}</td>"
+                        f"<td align='right' valign='top'>{link}</td></tr>")
+        more = len(found.items) - len(items)
+        if more:
+            rows.append(f"<tr><td colspan='2'><a href='more:measures'>{more} more</a></td></tr>")
+        return (f"<h3 style='margin-bottom:0'>Measurements on it ({len(found.items)})</h3>"
+                f"<p style='margin-top:2px'>{muted(about)}</p>"
                 "<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows) + "</table>")
 
     def _sheets_html(self) -> str:
@@ -1489,9 +1859,25 @@ class IndexSearchWidget(QWidget):
         return "".join(out)
 
     def _on_props_link(self, url):
-        """A value's page or a data sheet: show it in the preview, the tag
-        boxed, whether or not the document is among the results."""
+        """A value's page, a data sheet, a board's or a load's row: show it in
+        the preview, the tag boxed, whether or not the document is among the
+        results. A load's tag shows its card; ◀ goes back to what was searched."""
         kind, _, number = url.toString().partition(":")
+        if kind == "back":
+            self._show_card(self._home_tag)
+            return
+        if kind == "load":
+            try:
+                db, load = self._board_loads[int(number)]
+            except (ValueError, IndexError):
+                return
+            self._open_row(db, load.rows[0], load.tag)
+            self._show_card(load.tag)
+            return
+        if kind == "more":
+            self._measures_all = True
+            self._render_props()
+            return
         if kind == "dcs":
             try:
                 c = (self._logic or [])[int(number)]
@@ -1501,20 +1887,33 @@ class IndexSearchWidget(QWidget):
             self._preview_next, self._open_logic, self._linked = None, None, None
             self._preview_logic({"name": c.name, "ref": c.ref, "cpu": c.cpu, "sheet": c.sheet})
             return
+        box = self._card_tag
         try:
-            db, source = {"row": self._card_rows, "sheet": self._sheets or []}[kind][int(number)]
+            if kind == "mrow":                  # a measurement's: box that, not the machine
+                db, source, box = self._measure_rows[int(number)]
+            elif kind == "go":                  # a board's: box what the link names
+                db, source, box = self._go_rows[int(number)]
+            else:
+                db, source = {"row": self._card_rows, "sheet": self._sheets or []}[kind][int(number)]
         except (KeyError, ValueError, IndexError):
             return
-        is_sheet = kind == "sheet"
+        self._open_row(db, source, box, kind == "sheet")
+
+    def _open_row(self, db: str, source, box: str, is_sheet: bool = False):
+        """Show a list row's page, or a data sheet, in the preview, box marked:
+        on the row's own page, though the tag may have a place on another."""
         page = source.spots[0].page if is_sheet else source.page
         hit = _Hit(source.doc, source.path, ".pdf", "", 0, None, 0, db, "", False, str(page))
         self._preview_seq += 1
         self._preview_next, self._open_logic = None, None
+        self._leave_page_tags(hit)
         self._clear_preview(f"Opening page {page} of {_list_title(source.doc)}…")
         self._preview_hit, self._linked, self._linked_sheet = hit, hit, is_sheet
-        self._queue_preview(_PreviewJob(self._preview_seq, hit, self._card_tag,
+        self._preview_query = box
+        self._queue_preview(_PreviewJob(self._preview_seq, hit, box,
                                         list(source.spots) if is_sheet else None,
-                                        whole=self._whole()))
+                                        whole=self._whole(), page=0 if is_sheet else page,
+                                        room=self._crop_room()))
 
     def _on_sheet(self) -> bool:
         """Whether the preview holds a data sheet opened from the panel; ◀ ▶
@@ -1589,10 +1988,10 @@ class IndexSearchWidget(QWidget):
             _save_db_list(self.db_paths)
             self._refresh_selector()
 
-    def _make_item(self, hit: _Hit, label: str = "") -> QTreeWidgetItem:
+    def _make_item(self, hit: _Hit) -> QTreeWidgetItem:
         rev = f"{hit.revision} (superseded)" if hit.superseded else hit.revision
         source = doc_source.source_label(hit.is_scanned, hit.ocr)
-        item = _Row([label or hit.name, hit.system_code, rev, hit.pages])
+        item = _Row([hit.name, hit.system_code, rev, hit.pages])
         item.setData(_COL_PAGES, _PAGE_COUNT_ROLE, len(doc_source.page_set(hit.pages)))
         item.setData(0, Qt.UserRole, hit.db)
         item.setData(0, _PATH_ROLE, hit.path)
@@ -1626,85 +2025,6 @@ class IndexSearchWidget(QWidget):
         else:
             self.lbl_count.setText("Select a file first.")
 
-    # ── AI Group ─────────────────────────────────────────────────
-
-    def _run_group(self):
-        if not self._last_rows:
-            return
-        from core.llm_config import load_llm_config
-        provider = load_llm_config().get("translate_provider", "gemini")
-        self.btn_group.setEnabled(False)
-        self.btn_group.setText("⏳ Grouping…")
-        pairs = [(hit.name, hit.path) for hit in self._last_rows]
-        self._group_worker = GroupWorker(pairs, provider)
-        self._group_worker.done.connect(self._on_group_done)
-        self._group_worker.error.connect(self._on_group_error)
-        self._group_worker.start()
-
-    def _on_group_done(self, result: dict):
-        self.btn_group.setText("🤖 Group")
-        self.btn_group.setEnabled(True)
-        self._display_grouped(result)
-
-    def _on_group_error(self, msg: str):
-        self.btn_group.setText("🤖 Group")
-        self.btn_group.setEnabled(True)
-        QMessageBox.warning(self, "AI Group Error", msg)
-
-    def _display_grouped(self, result: dict):
-        # GroupWorker truncates to its first _MAX_FILES rows, preserving order —
-        # so indices line up 1:1 with the same prefix of self._last_rows.
-        rows = self._last_rows
-        groups = result.get("groups", [])
-        dupes = result.get("dupes", [])
-        copies = result.get("copies", [])
-
-        tops = []
-        for grp in groups:
-            label = grp["label"]
-            files = grp["files"]  # [(filename, orig_idx), ...]
-            header = QTreeWidgetItem([f"📂 {label}  ({len(files)} files)", ""])
-            for fname, orig_idx in files:
-                header.addChild(self._make_item(rows[orig_idx], fname))
-            tops.append(header)
-
-        # Two kinds of repeat, kept apart because they ask different questions:
-        # several revisions leave you deciding which is current, while identical
-        # copies only leave you deciding which folder to open.
-        for title, sets in (
-                (f"⚠️ Multiple Revisions  ({len(dupes)} document(s))", dupes),
-                (f"📑 Same File in Several Folders  ({len(copies)} document(s))", copies)):
-            section = self._duplicate_section(title, sets, rows)
-            if section is not None:
-                tops.append(section)
-        self._refill(tops)
-
-        note = result.get("note", "")
-        self.lbl_count.setText(
-            f"Grouped into {len(groups)} categories. "
-            + (f"{len(dupes)} document(s) with several revisions. " if dupes else "")
-            + (f"{len(copies)} duplicated file(s). " if copies else "")
-            + note
-        )
-        # A fallback or a cut-off reply is easy to miss in a small grey label,
-        # and both mean the grouping on screen is not what was asked for. A
-        # note that only reports a few files labelled offline does not earn a
-        # dialog -- it stays in the label, where it can be read and ignored.
-        if result.get("alert"):
-            QMessageBox.warning(self, "AI Group", note)
-
-    def _duplicate_section(self, title: str, sets: list, rows: list):
-        """A header item holding one sub-item per repeated document, or None."""
-        if not sets:
-            return None
-        header = QTreeWidgetItem([title, ""])
-        for entry in sets:
-            sub = QTreeWidgetItem([f"  📄 {entry['base']}", ""])
-            for fname, orig_idx in entry["files"]:
-                sub.addChild(self._make_item(rows[orig_idx], fname))
-            header.addChild(sub)
-        return header
-
     def _open_file(self, item: QTreeWidgetItem, _column: int):
         sig = item.data(0, _LOGIC_ROLE)
         if sig is not None:
@@ -1717,7 +2037,7 @@ class IndexSearchWidget(QWidget):
             return
         db_path = item.data(0, Qt.UserRole)
         if not db_path:
-            return  # group/dupe header row — nothing to open
+            return  # a group's header: nothing to open
         self._open_path(db_path, item.data(0, _PATH_ROLE))
 
     def _open_path(self, db_path: str, relative_path: str):
@@ -1739,8 +2059,9 @@ class IndexSearchWidget(QWidget):
                                          "on its page."):
         self._preview_hit, self._spots, self._spot_index = None, [], 0
         self._preview_pixmap, self._zoom_aim = None, None
-        self._logic_shown = None
+        self._logic_shown, self._preview_room = None, None
         self._sharpen_timer.stop()
+        self._reshape_timer.stop()
         self._fit_preview()
         self.lbl_preview.setStyleSheet(_CAPTION_PLAIN)
         self.lbl_preview.setText(text)
@@ -1760,15 +2081,19 @@ class IndexSearchWidget(QWidget):
         hit = item.data(0, _HIT_ROLE) if item is not None else None
         if hit is None:                         # nothing selected, or a group header
             self._clear_preview()
+            self._hide_page_tags()
             return
         ext = os.path.splitext(hit.path)[1].lower()
         if ext not in hit_preview.PDF + hit_preview.IMAGES:
             self._clear_preview(f"No preview for {ext or 'this'} files - double-click to open.")
+            self._hide_page_tags()
             return
+        self._leave_page_tags(hit)
         self._clear_preview("Finding the keyword on the page…")
-        self._preview_hit = hit
+        self._preview_hit, self._preview_query = hit, self._last_keyword
         self._queue_preview(_PreviewJob(self._preview_seq, hit, self._last_keyword,
-                                        whole=self.btn_whole.isChecked()))
+                                        whole=self.btn_whole.isChecked(),
+                                        room=self._crop_room()))
 
     def _step_spot(self, step: int):
         if len(self._spots) > 1:
@@ -1776,13 +2101,34 @@ class IndexSearchWidget(QWidget):
             self._render_spot()
 
     def _render_spot(self):
-        """Draw the current spot again: another place, or Whole page toggled."""
+        """Draw the current spot again: another place, Whole page toggled, or
+        the panel's new shape."""
         if self._preview_hit is None or not self._spots:
             return
         self._preview_seq += 1
         self._queue_preview(_PreviewJob(self._preview_seq, self._preview_hit,
-                                        self._last_keyword, self._spots,
-                                        self._spot_index, self._whole()))
+                                        self._preview_query, self._spots,
+                                        self._spot_index, self._whole(),
+                                        room=self._crop_room()))
+
+    def _crop_room(self) -> tuple:
+        """The (width, height) a crop is shaped for: the panel as it is without
+        scroll bars, less the margin _preview_shown keeps."""
+        size = self.preview_scroll.maximumViewportSize()
+        return (size.width() - 4, size.height() - 4)
+
+    def _reshape_preview(self):
+        """Once a resize of the panel stops, draw the crop again shaped like
+        the panel, so it fills it again. Not a whole page, which has no more
+        to show, nor a view zoomed in, which keeps its zoom."""
+        room = self._preview_room
+        if room is None or self._preview_pixmap is None or self._preview_hit is None \
+                or not self._spots or self._whole() or self._preview_notches \
+                or not self._spots[self._spot_index].marked:
+            return
+        now = self._crop_room()
+        if abs(now[0] - room[0]) > 4 or abs(now[1] - room[1]) > 4:
+            self._render_spot()
 
     def _queue_preview(self, job: _PreviewJob):
         """Start job, or keep it as the next one while another runs. PyMuPDF
@@ -1801,13 +2147,14 @@ class IndexSearchWidget(QWidget):
         if job is not None:
             QTimer.singleShot(0, lambda: self._queue_preview(job))
 
-    def _on_preview(self, seq: int, spots, index: int, image, scale: float):
+    def _on_preview(self, seq: int, spots, index: int, image, scale: float, room):
         if seq != self._preview_seq:
             return                              # the selection has moved on
         if spots is None:
             hit = self._preview_hit
             self._clear_preview(str(image))
             self._preview_hit = hit
+            self._hide_page_tags()
             return
         self._spots, self._spot_index = spots, index
         data, w, h = image
@@ -1822,6 +2169,7 @@ class IndexSearchWidget(QWidget):
             return
         self._preview_pixmap = pixmap
         self._preview_base = pixmap.size()
+        self._preview_room = room               # drawn finer later, the same part
         self._preview_notches, self._zoom_aim = 0.0, None
         self._preview_scale, self._scale_cap = 1.0, math.inf
         self._fit_preview()
@@ -1835,7 +2183,11 @@ class IndexSearchWidget(QWidget):
         if self._linked is not None and self._preview_hit is self._linked:
             # Not the row selected: say whose page it is.
             caption = f"{_list_title(self._linked.name)} - {caption}"
+        elif self._preview_query != self._last_keyword:
+            caption = f"{self._preview_query} - {caption}"      # a tag clicked under it
         self.lbl_preview.setText(caption)
+        hit = self._preview_hit
+        self._update_page_tags(hit.db, hit.path, spots[index].page)
 
     def _caption(self, spot, index: int, count: int) -> str:
         if self._on_sheet():
@@ -1843,17 +2195,115 @@ class IndexSearchWidget(QWidget):
         if spot.marked:
             where = f"Page {spot.page}"
             return where + (f" - place {index + 1} of {count}" if count > 1 else "")
-        if self._last_semantic:
+        if self._last_semantic and self._preview_query == self._last_keyword:
             why = "a meaning match has no single place to mark"
         elif not self._preview_hit.pages:
             why = "it matched the file name"
-        elif kks.search_globs(self._last_keyword):
+        elif kks.search_globs(self._preview_query):
             why = ("this tag was read by OCR and the database has no position for it - "
                    "rebuild it (with OCR drawings for drawings) to mark it")
         else:
             why = ("this page's text was read by OCR, where only KKS tags keep "
                    "their position")
         return f"Page {spot.page}, not marked: {why}."
+
+    # ── The tags on the page shown ───────────────────────────────
+
+    def _update_page_tags(self, db: str, path: str, page: int):
+        """List the tags of the page the preview now shows; read again only
+        for another page."""
+        if (db, path, page) == self._tags_key:
+            return
+        self._tags_seq += 1
+        self._tags_key, self._page_tags = (db, path, page), None
+        self._start_job(_PageTagsJob(self._tags_seq, db, path, page), self._on_page_tags)
+
+    def _leave_page_tags(self, hit):
+        """A file other than the list's is being opened: the list is emptied
+        until its page is shown, so no tag is taken for one on the new page.
+        It keeps its room meanwhile: the new page's crop is shaped for the
+        panel above it, which then changes only if the new list is taller or
+        shorter."""
+        if self._tags_key is not None and self._tags_key[:2] != (hit.db, hit.path):
+            self._tags_seq += 1
+            self._tags_key, self._page_tags = None, None
+            self.page_tags.clear()
+
+    def _hide_page_tags(self):
+        self._tags_seq += 1
+        self._tags_key, self._page_tags = None, None
+        self.page_tags.setVisible(False)
+
+    def _on_page_tags(self, seq: int, found):
+        if seq != self._tags_seq:
+            return                              # the preview has moved on
+        self._page_tags = found
+        self.page_tags.verticalScrollBar().setValue(0)
+        self._render_page_tags()
+        if not self.page_tags.isHidden():
+            self._fit_page_tags()
+        # A list taller or shorter than the last changes the page's room: its
+        # crop is drawn again now rather than once the resize timer runs out.
+        QTimer.singleShot(0, self._reshape_preview)
+
+    def _fit_page_tags(self):
+        """The list only as tall as its tags, a third of the column at most and
+        scrolled beyond; the rest is the page's, whose crop is then drawn again
+        to fill it (_reshape_preview). Fitted for a new page only, so a list
+        dragged taller keeps its height while its tags are clicked."""
+        tb = self.page_tags
+        frame = 2 * tb.frameWidth()
+        doc = tb.document().clone()
+        doc.setTextWidth(max(1, self.preview_split.width() - frame))
+        total = sum(self.preview_split.sizes())
+        need = min(math.ceil(doc.size().height()) + frame + 2, total // 3)
+        self.preview_split.setSizes([total - need, need])
+
+    def _render_page_tags(self):
+        """The page's tags by what they are, the one Properties shows marked."""
+        found = self._page_tags
+        if not found or not found.total:
+            self.page_tags.setVisible(False)
+            return
+        esc = html.escape
+        parts = [f"<p style='margin:0'><b>Tags on page {found.page}</b> "
+                 f"<span style='color:{_LOOSE_INK}'>{found.total} - click one to mark it "
+                 "and see what the lists say</span></p>"]
+        for label, tags in found.groups:
+            links = []
+            for tag in tags:
+                text = esc(tag)
+                if tag == self._card_tag:
+                    text = f"<span style='background-color:#FDE68A; color:#111827'>{text}</span>"
+                links.append(f"<a href='ptag:{tag}'>{text}</a>")
+            parts.append(f"<p style='margin:6px 0 0 0'><b>{esc(label)}</b> "
+                         f"<span style='color:{_LOOSE_INK}'>{len(tags)}</span><br>"
+                         + " &nbsp; ".join(links) + "</p>")
+        bar = self.page_tags.verticalScrollBar()
+        where = bar.value()
+        self.page_tags.setHtml("".join(parts))
+        bar.setValue(where)
+        self.page_tags.setVisible(True)
+
+    def _on_page_tag(self, url):
+        """A tag under the preview: mark it on the page shown, and show its card."""
+        kind, _, tag = url.toString().partition(":")
+        hit = self._preview_hit
+        if kind != "ptag" or not tag or self._tags_key is None or hit is None \
+                or self._tags_key[:2] != (hit.db, hit.path):
+            return
+        page = self._tags_key[2]
+        shown = hit._replace(pages=str(page), loose=False)
+        linked = self._linked is not None and hit is self._linked
+        self._preview_seq += 1
+        self._preview_next, self._open_logic = None, None
+        self._preview_hit, self._preview_query = shown, tag
+        if linked:                              # still a list page opened from Properties
+            self._linked, self._linked_sheet = shown, False
+        self._queue_preview(_PreviewJob(self._preview_seq, shown, tag,
+                                        whole=self.btn_whole.isChecked(), page=page,
+                                        room=self._crop_room()))
+        self._show_card(tag)
 
     def _preview_shown(self) -> QSize:
         """The size the picture is painted at: the panel's width, never
@@ -1919,9 +2369,10 @@ class IndexSearchWidget(QWidget):
             return
         self._preview_seq += 1
         self._queue_preview(_PreviewJob(self._preview_seq, self._preview_hit,
-                                        self._last_keyword, self._spots,
+                                        self._preview_query, self._spots,
                                         self._spot_index, self._whole(),
-                                        scale=math.ceil(want * 2) / 2))
+                                        scale=math.ceil(want * 2) / 2,
+                                        room=self._preview_room))
 
 
 class IndexSearchWindow(QDialog):

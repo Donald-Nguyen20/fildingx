@@ -22,6 +22,7 @@ Two lists that name different boards are both shown, each with its page.
 """
 import os
 import re
+import sqlite3
 
 from core import kks
 from core.doc_category import title_of
@@ -264,14 +265,27 @@ def _page_tags(conn, fid: int, page_no: int, path: str) -> list:
     return out
 
 
+def _diagram_pages(conn, tag: str, latest: str) -> list:
+    """[(file id, name, path, page)] of the single line diagram pages that
+    carry tag, in their text or as a place: OCR can misread a label in a
+    page's text that it read right where it stands (the 10.5 kV diagram has
+    "=1OHFE11ANO E11ANO01" for 10HFE11AN001)."""
+    pages = "SELECT file_id, page FROM kks_tags WHERE tag_norm GLOB ? AND page IS NOT NULL"
+    sql = f"""SELECT DISTINCT f.id, f.name, f.path, k.page FROM ({{pages}}) k JOIN files f ON f.id = k.file_id
+              WHERE {_DIAGRAM} AND lower(f.path) LIKE '%.pdf' {latest}
+              ORDER BY f.name, k.page LIMIT 6"""
+    try:
+        return conn.execute(sql.format(pages=pages + " UNION SELECT file_id, page FROM tag_boxes "
+                                                     "WHERE tag_norm GLOB ?"),
+                            (tag + "*", tag + "*")).fetchall()
+    except sqlite3.OperationalError:            # a database from before tag_boxes
+        return conn.execute(sql.format(pages=pages), (tag + "*",)).fetchall()
+
+
 def _breakers(conn, base: str, tag: str, latest: str, make_row) -> list:
     """[(breaker, M02 or "", row)] off the single line diagrams."""
     out = []
-    for fid, name, path, page in conn.execute(
-            f"""SELECT DISTINCT f.id, f.name, f.path, k.page FROM kks_tags k JOIN files f ON f.id = k.file_id
-                WHERE k.tag_norm GLOB ? AND k.page IS NOT NULL AND {_DIAGRAM}
-                  AND lower(f.path) LIKE '%.pdf' {latest} ORDER BY f.name, k.page LIMIT 6""",
-            (tag + "*",)).fetchall():
+    for fid, name, path, page in _diagram_pages(conn, tag, latest):
         tags = _page_tags(conn, fid, page, os.path.join(base, path))
         loads = sorted((t for t in tags if t[0].startswith(tag)), key=lambda t: (round(t[2], 2), t[1]))
         motors = _motors_named(conn, fid, page, tag)
