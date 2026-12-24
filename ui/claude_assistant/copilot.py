@@ -61,6 +61,11 @@ RULES
 - `/x` in a formula means x inverted. Leaf kinds: cross-reference (defined on
   another sheet — follow it with `tree` if it matters), source (a plant input),
   unresolved (block semantics unknown).
+- A signal that comes straight out of a DCS block (a sequence master SEQ-S, an
+  alarm block ALM1F) prints as `via SEQ-S  <signal>` with that block's wired
+  inputs under it, each led by the pin it enters: `Start: cross-reference  X`.
+  The pins say what each input is for, but the block's own logic is not in the
+  tree: never read its inputs as an AND or an OR, and say that it decides.
 - Settings are printed where the drawing sets them. `[550 degC, reset 545]` on a
   COMPARE line is the setpoint and its reset — between the two the output holds
   its last state, so that pair IS the deadband. `[35.8 MW]` alone means set and

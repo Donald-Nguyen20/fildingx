@@ -23,6 +23,11 @@ lossless:
 - auto-generated net names are not printed on gates -- they name a wire, not a
   signal anyone on the plant would recognise.
 
+A signal that comes straight out of a DCS block (a sequence step, an alarm) is
+drawn as that block: a box with its name, and the pin each input goes to. The
+outline does not say what the block does with them, and the drawing's legend
+says so.
+
 Parsing is Qt-free. Layout and painting need a QGuiApplication for the fonts.
 """
 from __future__ import annotations
@@ -40,7 +45,8 @@ LINK_SCHEME = "logic:"
 # writes it:   [NOT ]HEAD  label[  [setting]][  [note]][  (through a, b 3s)]
 # HEAD never contains two spaces in a row; a label may ("C-NET       FAILURE"),
 # so the head is split off at the first double space and the annotations are
-# taken off the end.
+# taken off the end. A line right under a "via BLOCK" line is one of that
+# block's inputs and starts with its pin: "Start: cross-reference  SEQ STRT".
 
 _GATE_HEADS = {"AND", "OR", "XOR", "NOT"}
 _LEAF_HEADS = {"cross-reference": "cross", "source": "source",
@@ -52,6 +58,7 @@ _SR_RE = re.compile(r"^SR \(priority=(\w+)\)$")
 _CONST_RE = re.compile(r"^CONST=(-?\d+)$")
 _COMPARE_RE = re.compile(r"^COMPARE (\S+)$")
 _BLOCK_RE = re.compile(r"^via (.+)$")
+_PIN_RE = re.compile(r"^([^:]+): (\S.*)$")
 # A net the CAD named by itself: a8, b0, d3. Such a name identifies a wire on
 # one sheet and nothing else.
 _AUTO_NET_RE = re.compile(r"^[a-z]{1,2}\d{1,4}$")
@@ -63,13 +70,14 @@ _VIA_ITEM_RE = re.compile(
 @dataclass(eq=False)
 class Node:
     kind: str                       # "gate" | "input"
-    op: str                         # gate: AND OR XOR NOT SR
+    op: str                         # gate: AND OR XOR NOT SR BLOCK
                                     # input: cross source unresolved unconnected
                                     #        const compare block repeat
     label: str = ""
     neg: bool = False               # inverted on the way to its parent
     detail: str = ""                # SR priority, COMPARE relation, CONST value,
                                     # the block name of a `via` line
+    pin: str = ""                   # the pin of a BLOCK it goes to
     setting: str = ""
     note: str = ""
     via: list = field(default_factory=list)
@@ -155,9 +163,16 @@ def _parse_group(lines: list[str]) -> Node | None:
         if rel % 2:
             return None
         level = rel // 2
-        node = _parse_line(ln.strip())
+        line, pin = ln.strip(), ""
+        if 0 < level <= len(stack) and stack[level - 1].op in ("block", "BLOCK"):
+            m = _PIN_RE.match(line)
+            if not m:
+                return None
+            pin, line = m.groups()
+        node = _parse_line(line)
         if node is None:
             return None
+        node.pin = pin
         if level == 0:
             if root is not None:
                 return None             # two roots without a blank line between
@@ -166,6 +181,8 @@ def _parse_group(lines: list[str]) -> Node | None:
             if level > len(stack):
                 return None             # skipped a level
             parent = stack[level - 1]
+            if parent.op == "block":    # its inputs follow: a box, not a leaf
+                parent.kind, parent.op = "gate", "BLOCK"
             if parent.kind != "gate":
                 return None
             parent.children.append(node)
@@ -226,6 +243,7 @@ def _fold(n: Node) -> Node:
         # The NOT inverts; a NOT that is itself printed negated cancels it.
         if not n.neg:
             child.neg = not child.neg
+        child.pin = n.pin
         return child
     return n
 
@@ -233,7 +251,7 @@ def _fold(n: Node) -> Node:
 def _sign(n: Node) -> tuple:
     """What a subtree computes, without the connection to its parent."""
     n.sig = (n.kind, n.op, n.label, n.detail, n.setting, n.note,
-             tuple((c.neg, tuple(c.via), _sign(c)) for c in n.children))
+             tuple((c.neg, c.pin, tuple(c.via), _sign(c)) for c in n.children))
     return n.sig
 
 
@@ -256,7 +274,7 @@ def _collapse(root: Node) -> None:
                 if first is not None:
                     first.repeated = True
                     n.children[i] = Node("input", "repeat", c.label, c.neg,
-                                         via=c.via, ref=first)
+                                         pin=c.pin, via=c.via, ref=first)
                     continue
                 seen[c.sig] = c
             visit(c)
@@ -301,6 +319,7 @@ _C = {
     "XOR": ("#fef9c3", "#a16207", "#713f12"),
     "SR": ("#ede9fe", "#6d28d9", "#4c1d95"),
     "NOT": ("#f1f5f9", "#334155", "#1e293b"),
+    "BLOCK": ("#f0f9ff", "#0369a1", "#0c4a6e"),
     # input kind -> fill, border, text, dashed
     "cross": ("#ffffff", "#94a3b8", "#1e293b", False),
     "source": ("#ecfdf5", "#059669", "#065f46", False),
@@ -413,6 +432,17 @@ def _via_width(items: list, F: _Fonts) -> float:
     return total
 
 
+def _pin_room(n: Node, F: _Fonts) -> float:
+    """The width of a block's pin names, down its left side."""
+    return 6 + max([F.w(F.via, c.pin) for c in n.children] + [0]) + 8
+
+
+def _gate_width(n: Node, F: _Fonts) -> float:
+    if n.op != "BLOCK":
+        return GATE_W
+    return _pin_room(n, F) + F.w(F.out, n.detail) + 10
+
+
 def _out_extra(n: Node, F: _Fonts) -> float:
     """Room a gate needs on its output wire before the next gate's pins."""
     w = 4.0
@@ -475,6 +505,7 @@ class _Layout:
         for g in self.gates:
             cols.setdefault(self.D - g.depth, []).append(g)
         self.col_x: dict = {}
+        self.gate_w = {g: _gate_width(g, F) for g in self.gates}
         x = self.x_in
         for k in range(self.D + 1):
             here = cols.get(k, [])
@@ -488,7 +519,7 @@ class _Layout:
                    + (2 * BUB_R + 3 if bub else 0))
             x += gap
             self.col_x[k] = x
-            x += GATE_W
+            x += max([self.gate_w[g] for g in here] + [GATE_W])
         self.root_out = x
         x += 2 * BUB_R + 2 if root.neg else 0
         x += _via_width(root.via, F)
@@ -500,6 +531,10 @@ class _Layout:
         self.body_bottom = self.top + self.rows * PITCH
 
         self.legend = self._legend_items()
+        if any(key == "BLOCK" for key, _caption in self.legend):
+            # The one caption that can be wider than a small drawing.
+            self.width = max(self.width, 2 * MARGIN + 22 + max(
+                F.w(F.legend, caption) for _key, caption in self.legend) + 4)
         self.legend_rows = self._legend_rows(self.width - 2 * MARGIN)
         self.height = self.body_bottom + 10 + 18 * len(self.legend_rows) + MARGIN
 
@@ -529,7 +564,7 @@ class _Layout:
     def out_x(self, n: Node) -> float:
         if n.kind == "input":
             return self.x_in
-        return self.x(n) + GATE_W
+        return self.x(n) + self.gate_w[n]
 
     def _jog_count(self, g: Node) -> int:
         return sum(1 for c, p in zip(g.children, g.pins) if abs(c.y - p) > 0.5)
@@ -559,6 +594,9 @@ class _Layout:
         kinds = {n.op for n in self.inputs}
         nodes = list(self.inputs) + list(self.gates)
         items = []
+        if any(g.op == "BLOCK" for g in self.gates):
+            items.append(("BLOCK", "DCS block: its own logic decides, not an AND or OR "
+                                   "of its inputs"))
         if "cross" in kinds:
             items.append(("cross", "signal from another sheet"))
         if "source" in kinds:
@@ -727,6 +765,13 @@ def render(d: Diagram, scale: float = 1.0, dpr: float = 1.0):
             for i, letter in enumerate(("S", "R")):
                 if i < len(g.pins):
                     text(x0 + 3, g.pins[i], letter, F.small, ink)
+        elif g.op == "BLOCK":
+            width, room = L.gate_w[g], _pin_room(g, F)
+            p.drawRoundedRect(QRectF(x0, top, width, bottom - top), 3, 3)
+            for c, y in zip(g.children, g.pins):
+                text(x0 + 6, y, c.pin, F.via, ink)
+            text(x0 + room + (width - room - 4) / 2, mid, g.detail, F.out, ink,
+                 Qt.AlignmentFlag.AlignHCenter)
         else:                                            # an explicit NOT
             tip = x0 + GATE_W - 9
             poly = QPolygonF([QPointF(x0 + 6, mid - 12), QPointF(tip, mid),
@@ -806,8 +851,8 @@ def render(d: Diagram, scale: float = 1.0, dpr: float = 1.0):
                 p.drawPolygon(QPolygonF([
                     QPointF(x, y - 5), QPointF(x + 12, y - 5), QPointF(x + 16, y),
                     QPointF(x + 12, y + 5), QPointF(x, y + 5)]))
-            elif key in ("source", "unresolved", "repeat"):
-                fill, border, _ink, dashed = _C[key]
+            elif key in ("source", "unresolved", "repeat", "BLOCK"):
+                fill, border, _ink, dashed = (_C[key] + (False,))[:4]
                 p.setPen(pen(border, 1.1, dashed))
                 p.setBrush(QColor(fill))
                 p.drawRoundedRect(QRectF(x, y - 5, 16, 10), 2, 2)

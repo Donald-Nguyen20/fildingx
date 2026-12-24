@@ -307,6 +307,68 @@ def _annotate(node: dict, pin_net=None) -> None:
         _annotate(child, feeds[i][0] if i < len(feeds) else None)
 
 
+# ── a signal straight out of a block ──────────────────────────────────────
+#
+# cond_tree walks through gates, latches, timers and comparators, and stops at
+# any other block: a sequence step, an alarm, a selector. For a branch deep in
+# a tree that is where the reading ends, but a signal such as the start command
+# of a sequence IS the output of such a block, and its whole tree was the one
+# line "via SEQ-S <signal>". What feeds the block is on the sheet and the
+# vendor's catalogue names its pins ("Start", "ST INH", "Reset"), so the block
+# at the top of a tree is opened one level. What it does with those inputs is
+# inside it and stays unsaid.
+
+def _pin_name(spec: dict, number) -> str:
+    """What the macro catalogue calls a pin, or "pin 3" where it leaves it
+    blank. Free of ": ", which ends the name in the outline."""
+    name = ((spec.get("pins") or {}).get(str(number)) or {}).get("name") or ""
+    return " ".join(name.replace(":", " ").replace("=", " ").split()) or "pin %s" % number
+
+
+def _block_inputs(db: str, sheet, net: str) -> list:
+    """[(pin name, net, inverted)] of the wired inputs behind a block's output.
+
+    cond_tree._producers holds these inputs without their pin numbers, so the
+    pins are read again here, and picked by the same two rules: the catalogue
+    says which pins are outputs, and the dependency table, where it has the
+    block, which inputs this output depends on.
+    """
+    producer = cond_tree._producers(db, sheet).get(net)
+    if not producer:
+        return []
+    spec = (sheet_render._macro_pins() or {}).get(producer.get("sym")) or {}
+    pins = dbreader.connect(db).cursor().execute(
+        "SELECT PINNO,SIGNALID,NOT_SIGN FROM CAD_BLOCK_PIN WHERE BLOCK_ID=? "
+        "ORDER BY PINNO", (producer["bid"],)).fetchall()
+    ins, outs = [], []
+    for i, (number, signal, sign) in enumerate(pins):
+        signal = dbreader._clean(signal)
+        if signal_graph._pin_out(spec, number, i, len(pins)):
+            outs.append(signal)
+        else:
+            ins.append((_pin_name(spec, number), signal, dbreader._clean(sign) == "1"))
+    table = signal_graph._iodep().get(producer.get("code")) or {}
+    if (table.get("dep") and net in outs
+            and (table.get("nin"), table.get("nout")) == (len(ins), len(outs))):
+        ins = [ins[i] for i in table["dep"].get(str(outs.index(net)), [])
+               if 0 <= i < len(ins)]
+    return [pin for pin in ins if pin[1]]
+
+
+def _open_block(tree: dict, depth: int) -> dict:
+    """The tree of a signal that comes straight out of a block, with the logic
+    behind each wired input under it; any other tree as it is."""
+    if tree.get("type") != "opaque":
+        return tree
+    children = []
+    for pin, net, inverted in _block_inputs(tree["db"], tree["sheet"], tree["net"]):
+        child = cond_tree.build(tree["db"], tree["sheet"], net, depth=depth - 1)
+        _annotate(child, net)
+        children.append(dict(child, _pin=pin,
+                             neg=bool(child.get("neg")) != inverted))
+    return dict(tree, children=children) if children else tree
+
+
 # ── rendering ─────────────────────────────────────────────────────────────
 
 def _render(node: dict, out: list, depth: int = 0) -> None:
@@ -320,13 +382,15 @@ def _render(node: dict, out: list, depth: int = 0) -> None:
         if node["op"] == "SR":
             head += " (priority=%s)" % node.get("priority", "reset")
     elif kind == "const":
-        head = "CONST=%d" % node.get("val", 0)
+        head = "%sCONST=%d" % (neg, node.get("val", 0))
     elif kind == "cmp":
         head = "%sCOMPARE %s" % (neg, node.get("rel", ""))
     elif kind == "opaque":
         head = "%svia %s" % (neg, node.get("block", "?"))
     else:
         head = neg + _LEAF_KINDS.get(node.get("kind", ""), node.get("kind", "leaf"))
+    if node.get("_pin"):                    # an input of an opened block
+        head = "%s: %s" % (node["_pin"], head)
     line = "%s%s  %s" % ("  " * depth, head, node.get("label") or node.get("net") or "")
     setting = node.get("_setpoint")
     if setting:
@@ -345,9 +409,17 @@ def _render(node: dict, out: list, depth: int = 0) -> None:
         _render(child, out, depth + 1)
 
 
+def _leaves(tree: dict) -> list:
+    """cond_tree.leaves, which counts an opened block as one leaf: the inputs
+    under it are what is left to read, not the block."""
+    if tree.get("type") == "opaque" and tree.get("children"):
+        return [leaf for child in tree["children"] for leaf in cond_tree.leaves(child)]
+    return cond_tree.leaves(tree)
+
+
 def _leaf_rows(tree: dict) -> list:
     seen, rows = set(), []
-    for leaf in cond_tree.leaves(tree):
+    for leaf in _leaves(tree):
         label = leaf.get("label") or leaf.get("net") or ""
         key = (label, leaf.get("kind"))
         if key in seen:
@@ -402,6 +474,7 @@ def cmd_tree(folder: str, target: str, depth: int = 12) -> dict:
     depth = max(1, min(int(depth), MAX_DEPTH))
     tree = cond_tree.build(at["_db"], at["_sheet"], at["_net"], depth=depth)
     _annotate(tree, at["_net"])
+    tree = _open_block(tree, depth)
     lines: list = []
     _render(tree, lines)
     return dict(_where(at), depth=depth, tree="\n".join(lines),
