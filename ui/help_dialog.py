@@ -416,12 +416,14 @@ class HelpDialog(QDialog):
         </ol>
 
         <p>The document codes an answer cites are links that open the file. In Web Ask, the line under
-        the answer names the cited pages that were never opened. The dot beside the title pulses while an
+        the answer names the cited pages that were never opened. The dot beside the title glows green while an
         answer is being worked on.</p>
 
         <h3>Chat panel (bên phải)</h3>
         <ul>
           <li><b>Send</b> (or Enter): send the question.</li>
+          <li>The paper clip attaches files to the question. You can also drop files on the chat, or
+              paste a screenshot with <b>Ctrl+V</b>; click its chip above the input box to remove it.</li>
           <li>The clock button opens History; the bin clears the chat and the attached files.</li>
           <li>Câu trả lời hiển thị dạng streaming (chữ chạy dần), có thể kèm trích dẫn <code>Doc:</code>/<code>Section:</code> khi lấy từ DB.</li>
         </ul>

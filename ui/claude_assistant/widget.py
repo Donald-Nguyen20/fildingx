@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QThread, QUrl, Signal
 from PySide6.QtGui import (
-    QDesktopServices, QFont, QFontMetrics, QIcon, QTextCursor,
+    QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QTextCursor,
 )
 
 from ui import icons
@@ -37,6 +37,26 @@ from ui.claude_assistant import (attachments, chat_render, copilot, form_fill,
                                  history, trend_import, web_research)
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
 from ui.claude_assistant import logic_diagram
+
+
+def _local_files(mime) -> list[str]:
+    """The files a drop or the clipboard names; none for a folder or a web link."""
+    if mime is None or not mime.hasUrls():
+        return []
+    return [u.toLocalFile() for u in mime.urls()
+            if u.isLocalFile() and os.path.isfile(u.toLocalFile())]
+
+
+def _is_picture(mime) -> bool:
+    """A picture and no text: Excel puts a picture of the copied cells beside
+    their text, and there the text is what is wanted in a question."""
+    return (mime is not None and mime.hasImage()
+            and not (mime.hasFormat("text/plain") and mime.text().strip()))
+
+
+def _is_attachable(mime) -> bool:
+    return bool(_local_files(mime)) or _is_picture(mime)
+
 
 def _load_saved_paths() -> dict:
     """Đọc các đường dẫn đã lưu, bỏ đường dẫn không còn tồn tại."""
@@ -628,14 +648,14 @@ class ClaudeAssistantWidget(QWidget):
         hdr.setContentsMargins(12, 0, 12, 0)
         hdr.setSpacing(8)
 
-        # Still while idle, pulsing while an answer is worked on: the sign of
-        # work now that the orb has gone (animations.PulsingOrb).
+        # Still while idle, glowing green while an answer is worked on: the sign
+        # of work now that the orb has gone (animations.PulsingOrb).
         self._pulse = PulsingOrb()
 
         # The tab's own name; it said "Assistant" under a tab called Data Brain.
         lbl_title = QLabel("Data Brain")
         lbl_title.setFont(QFont("Segoe UI", 13, QFont.Bold))
-        # Indigo, the colour the pulsing dot beside it is drawn in.
+        # Indigo, the colour the dot beside it rests in.
         lbl_title.setStyleSheet("color: #4f46e5; background: transparent;")
 
         # The extra instructions sit behind a button. As a row of its own they
@@ -766,12 +786,15 @@ class ClaudeAssistantWidget(QWidget):
         self._btn_attach.setFixedSize(36, 36)
         self._btn_attach.setToolTip(
             "Attach files to the question — PDF, pictures, text, Word, Excel.\n"
-            "Or drop them on the chat. They stay attached until removed.")
+            "Or drop them on the chat, or paste a screenshot with Ctrl+V.\n"
+            "They stay attached until removed.")
         self._btn_attach.setStyleSheet(_COMPOSER_BTN_STYLE)
         self._btn_attach.clicked.connect(lambda: self._on_attach())
-        # Dropping files: the chat and the input box both take them.
+        # Dropping files and pasting pictures: the chat and the input box both
+        # take them. The chat's drops arrive at its viewport, its keys at itself.
         self._chat.setAcceptDrops(True)
         self._chat.viewport().installEventFilter(self)
+        self._chat.installEventFilter(self)
         self._inp_msg = QLineEdit()
         self._inp_msg.setPlaceholderText("Type a question… (Enter to send)")
         self._inp_msg.setFixedHeight(36)
@@ -1422,10 +1445,50 @@ class ClaudeAssistantWidget(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         self._refresh_attach_bar()
+        self._report_attach_problems(problems)
+
+    def _report_attach_problems(self, problems: list[str]) -> None:
         if problems:
             self._append(
                 '<p style="color:#b45309;font-size:11px;margin:2px 0">📎 '
                 + "<br>".join(_esc_html(p) for p in problems) + "</p>")
+
+    def _paste_attachments(self) -> bool:
+        """Attach the files or the picture on the clipboard. False when it holds
+        neither, and the paste is the text box's own."""
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData()
+        files = _local_files(mime)
+        if files:
+            self._add_attachments(files)
+            return True
+        if not _is_picture(mime):
+            return False
+        image = clipboard.image()
+        path = ""
+        if not image.isNull():
+            try:
+                path = attachments.pasted_picture_path()
+            except OSError as e:
+                print(f"[attachments] no folder for a pasted picture: {e!r}",
+                      file=sys.stderr)
+        if path and image.save(path, "PNG"):
+            self._add_attachments([path])
+        else:
+            self._report_attach_problems(
+                ["The picture on the clipboard could not be attached. Save it as "
+                 "a file and attach that."])
+        return True
+
+    def _show_input_menu(self, pos) -> None:
+        """The input box's own menu, with a way to paste a picture: its Paste is
+        greyed out when the clipboard holds no text."""
+        menu = self._inp_msg.createStandardContextMenu()
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.addSeparator()
+        menu.addAction("Attach from clipboard").triggered.connect(
+            lambda: self._paste_attachments())
+        menu.popup(pos)
 
     def _remove_attachment(self, att) -> None:
         self._attachments = [a for a in self._attachments if a is not att]
@@ -1471,13 +1534,22 @@ class ClaudeAssistantWidget(QWidget):
         self._refresh_attach_bar()
 
     def eventFilter(self, obj, event):
-        """Files dropped on the chat or on the input box become attachments."""
+        """Files dropped or pasted on the chat or on the input box become
+        attachments, and so does a pasted picture."""
         kind = event.type()
-        if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
-            mime = event.mimeData()
-            files = ([u.toLocalFile() for u in mime.urls() if u.isLocalFile()
-                      and os.path.isfile(u.toLocalFile())]
-                     if mime is not None and mime.hasUrls() else [])
+        if kind == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste):
+            # A held key repeats, and would attach the same screenshot each time.
+            if event.isAutoRepeat() and _is_attachable(QApplication.clipboard().mimeData()):
+                return True
+            if self._paste_attachments():
+                self._inp_msg.setFocus()
+                return True
+        elif (kind == QEvent.Type.ContextMenu and obj is self._inp_msg
+                and _is_attachable(QApplication.clipboard().mimeData())):
+            self._show_input_menu(event.globalPos())
+            return True
+        elif kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            files = _local_files(event.mimeData())
             if files:
                 if kind == QEvent.Type.Drop:
                     self._add_attachments(files)
@@ -1881,7 +1953,6 @@ class ClaudeAssistantWidget(QWidget):
         self._worker.text_chunk.connect(self._on_text_chunk)
         self._worker.tool_used.connect(self._on_tool_used)
         self._worker.tool_call.connect(self._on_tool_call)
-        self._worker.bash_running.connect(self._on_bash_running)
         self._worker.done.connect(self._on_done)
         self._worker.error.connect(self._on_error)
         self._worker.start()
@@ -1923,12 +1994,6 @@ class ClaudeAssistantWidget(QWidget):
             f'<p style="color:#b45309;font-size:11px;margin:1px 0">'
             f'⚙️ {tool_name}</p>'
         )
-
-    def _on_bash_running(self, running: bool):
-        """The header's dot glows blue while the agent's Bash command runs."""
-        # A worker that has been replaced (a retry) may still report its end.
-        if self.sender() is self._worker:
-            self._pulse.set_bash(running)
 
     def _on_tool_call(self, tool_name: str, args: dict):
         """Keep the call with its arguments — the record the source audit reads.

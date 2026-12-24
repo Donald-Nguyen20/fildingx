@@ -94,8 +94,25 @@ def _folder_for(source: str) -> str:
     return folder
 
 
+def pasted_picture_path() -> str:
+    """Where a picture pasted into the chat is saved, to be attached like a file.
+
+    Named by the time, which is what tells two screenshots apart on their chips.
+    prune_scratch drops it after a day, like a converted copy.
+    """
+    folder = os.path.join(paths.DATABRAIN_SCRATCH, "attachments")
+    os.makedirs(folder, exist_ok=True)
+    stem = time.strftime("pasted_%Y%m%d_%H%M%S")
+    path, n = os.path.join(folder, stem + ".png"), 1
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(folder, "%s_%d.png" % (stem, n))
+    return path
+
+
 def prune_scratch() -> None:
-    """Drop converted copies, rendered pages and long prompts more than a day old."""
+    """Drop converted copies, pasted pictures, rendered pages and long prompts
+    more than a day old."""
     for sub in ("attachments", "pages", "prompts"):
         root = os.path.join(paths.DATABRAIN_SCRATCH, sub)
         if not os.path.isdir(root):
