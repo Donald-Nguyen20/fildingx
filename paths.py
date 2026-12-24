@@ -114,6 +114,10 @@ DATABRAIN_SCRATCH = os.path.join(tempfile.gettempdir(), "fildingx_databrain")
 # Plant forms, so gitignored like reports/.
 FORM_TEMPLATES_DIR = os.path.join(DATA_DIR, "form_templates")
 
+# The PowerPoint templates the user added to Data Brain's Create PPT. The ones the
+# app ships are in ui/claude_assistant/deck_templates.
+DECK_TEMPLATES_DIR = os.path.join(DATA_DIR, "deck_templates")
+
 
 # ── Carry a user's existing config into DATA_DIR on first launch ──
 # Config lives in DATA_DIR (beside the dist) so an update that only swaps the
@@ -211,3 +215,11 @@ def page_image_cmd() -> str:
     if is_frozen():
         return f'"{program_exe()}" --page-image'
     return f'"{sys.executable}" page_image.py'
+
+
+def tag_card_cmd() -> str:
+    """Command prefix that runs tag_card.py -- frozen or from source. It reads
+    the plant's lists with PyMuPDF, so it too names the interpreter."""
+    if is_frozen():
+        return f'"{program_exe()}" --tag-card'
+    return f'"{sys.executable}" tag_card.py'

@@ -9,7 +9,9 @@ mode's list now goes into both.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import subprocess
 from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
@@ -25,6 +27,26 @@ _READ_DENIED = (
 # about 750 kB -- most drawings -- killed the whole answer with "JSON message
 # exceeded maximum buffer size", and a dense page picture was not far off.
 _MAX_MESSAGE = 64 * 1024 * 1024
+
+# The system prompt travels on the CLI's command line, and Windows starts no
+# program with more than 32,767 characters there. It says "file not found" then,
+# which the SDK reports as "Claude Code not found". DATABRAIN.md alone is 23,000,
+# so a mode's own instructions reach the limit: a longer prompt goes in a file.
+_MAX_INLINE_PROMPT = 24_000
+
+
+def _system_prompt(text: str) -> Any:
+    """The prompt itself, or the file it was put in when it is a long one."""
+    if len(subprocess.list2cmdline([text])) <= _MAX_INLINE_PROMPT:
+        return text
+    from paths import DATABRAIN_SCRATCH
+    folder = os.path.join(DATABRAIN_SCRATCH, "prompts")
+    os.makedirs(folder, exist_ok=True)
+    data = text.encode("utf-8")
+    path = os.path.join(folder, hashlib.sha1(data).hexdigest()[:16] + ".md")
+    with open(path, "wb") as f:
+        f.write(data)
+    return {"type": "file", "path": path}
 
 
 def make_options(
@@ -58,7 +80,8 @@ def make_options(
             matcher="Read", hooks=[read_gate(list(read_paths), [DATABRAIN_SCRATCH])])]}
 
     return ClaudeAgentOptions(
-        system_prompt=system_prompt or "Bạn là trợ lý thông minh, trả lời bằng tiếng Việt.",
+        system_prompt=_system_prompt(
+            system_prompt or "Bạn là trợ lý thông minh, trả lời bằng tiếng Việt."),
         tools=tools,
         allowed_tools=tools,
         hooks=hooks,

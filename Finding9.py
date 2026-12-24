@@ -41,7 +41,8 @@ pyinstaller --noconfirm --clean --onedir --windowed --name "Finding9.6.2" "Findi
   --hidden-import=openpyxl --hidden-import=requests `
   --hidden-import=pytesseract --hidden-import=PIL `
   --add-data "DATABRAIN.md;." `
-  --add-data "ui/dcs_logic/*.json;ui/dcs_logic"
+  --add-data "ui/dcs_logic/*.json;ui/dcs_logic" `
+  --add-data "ui/claude_assistant/deck_templates;ui/claude_assistant/deck_templates"
 
   # Nuitka: double-click build_nuitka.bat (asks CPU or GPU, then the name), or:
   # Nuitka, CPU -> build_nuitka\<release name>\   (asks for the name)
@@ -56,8 +57,8 @@ the --add-data copy above is only a fallback inside the bundle, and the one
 outside can be edited without rebuilding. A Nuitka build needs no copying:
 
 DATABRAIN.md ships inside _internal\, which is the folder holding its .exe.
-db_query.py and logic_query.py need no copying either -- the exe runs them
-itself through --db-query / --logic-query. Check any packaged build with
+db_query.py, logic_query.py, page_image.py and tag_card.py need no copying
+either -- the exe runs them itself (--db-query and so on). Check any packaged build with
 "<exe> --selftest" (imports and resolved paths, one JSON line).
 
 Create DB (the Tools panel) runs core/create_index_v3.py, which OCRs
@@ -105,16 +106,17 @@ if getattr(sys, "frozen", False) or "__compiled__" in globals():
 
 # ── Helper CLI mode: the exe is its own interpreter ───────────────
 # The Data Brain agent reads the databases by running db_query.py and
-# logic_query.py through Bash, and looks at a document page with page_image.py.
+# logic_query.py through Bash, looks at a document page with page_image.py and
+# has the app's own reading of a KKS tag from tag_card.py.
 # A packaged build has no python.exe beside it, so the agent calls this exe with
-# --db-query / --logic-query / --page-image instead and the arguments go
-# straight to the matching script. The imports are spelt out rather than
+# --db-query / --logic-query / --page-image / --tag-card instead and the
+# arguments go straight to the matching script. The imports are spelt out rather than
 # resolved through importlib because that is also what makes PyInstaller bundle
 # the modules. Placed above the PySide6 import so a query never loads Qt, and
 # sys.argv is rewritten rather than the scripts changed, so each still runs on
 # its own from source.
 _HELPER_FLAGS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py",
-                 "--page-image": "page_image.py"}
+                 "--page-image": "page_image.py", "--tag-card": "tag_card.py"}
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in _HELPER_FLAGS:
     _helper_name = _HELPER_FLAGS[sys.argv[1]]
@@ -122,6 +124,8 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in _HELPER_FLAGS
         import db_query as _helper
     elif sys.argv[1] == "--page-image":
         import page_image as _helper
+    elif sys.argv[1] == "--tag-card":
+        import tag_card as _helper
     else:
         import logic_query as _helper
     sys.argv = [_helper_name, *sys.argv[2:]]   # each helper reads sys.argv directly
@@ -152,6 +156,8 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
     if paths.is_frozen():
         _brain = os.path.join(paths.bundle_dir() or paths.APP_DIR, "DATABRAIN.md")
         _ocr = paths.ocr_rec_model()
+        _decks = os.path.join(paths.bundle_dir() or paths.APP_DIR,
+                              "ui", "claude_assistant", "deck_templates")
         _web = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
         # The chrome.exe Playwright will launch, as Playwright itself names it:
         # a build once shipped the Chromium folder with no .exe or .dll in it.
@@ -164,6 +170,8 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
         for _k, _p, _ok in (("program_exe", paths.program_exe(), os.path.isfile(paths.program_exe())),
                             ("DATABRAIN.md", _brain, os.path.isfile(_brain)),
                             ("ocr_model", _ocr or "", bool(_ocr)),
+                            ("deck_templates", _decks, os.path.isdir(_decks) and
+                             any(f.endswith(".pptx") for f in os.listdir(_decks))),
                             ("ms-playwright", _web, os.path.isdir(_web)),
                             ("chromium", _chrome, os.path.isfile(_chrome))):
             _report[_k] = ("ok " + _p) if _ok else f"FAIL: not found ({_p or 'unset'})"

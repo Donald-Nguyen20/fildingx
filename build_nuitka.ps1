@@ -108,6 +108,9 @@ $nuitkaArgs = @(
   '--include-data-dir=models/ocr=models/ocr'
   '--include-data-files=DATABRAIN.md=DATABRAIN.md'
   '--include-data-files=ui/dcs_logic/*.json=ui/dcs_logic/'
+  # Create PPT's own templates, and python-pptx's parts for speaker notes.
+  '--include-data-dir=ui/claude_assistant/deck_templates=ui/claude_assistant/deck_templates'
+  '--include-package-data=pptx'
   '--include-package=notebooklm';             '--include-package-data=notebooklm'
   '--include-package=playwright';             '--include-package-data=playwright'
   '--include-package=pdfplumber';             '--include-package-data=pdfplumber'
@@ -128,6 +131,8 @@ $nuitkaArgs = @(
   '--include-module=PIL'
   '--include-module=db_query'
   '--include-module=logic_query'
+  '--include-module=page_image'
+  '--include-module=tag_card'
   # nofollow: pymupdf/fitz (xem đầu file), sympy (chỉ onnxruntime-gpu dùng, app không),
   # và các thư viện app không dùng để exe gọn.
   '--nofollow-import-to=sympy'

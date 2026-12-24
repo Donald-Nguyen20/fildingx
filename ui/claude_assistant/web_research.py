@@ -372,10 +372,12 @@ def verdict(sources: Sequence[WebSource],
         bits.append(f"{searches} search{'es' if searches != 1 else ''}")
     line = " · ".join(bits)
 
-    gap = len(sources) - opened
+    # Named by their number in the answer's SOURCES block: the line is all
+    # that says which pages to take on trust, since the cards that did it went
+    # with the column beside the chat.
+    gap = [s for s in sources if not s.opened]
     if gap:
-        return (line + f" — {gap} cited page"
-                + ("s were" if gap != 1 else " was")
-                + " never opened, so check "
-                + ("those" if gap != 1 else "that one") + " yourself.", "warn")
+        names = ", ".join(f"[{s.n}]" if s.n else (s.domain or s.url) for s in gap)
+        return (line + f" — never opened: {names}, so check "
+                + ("those" if len(gap) != 1 else "that one") + " yourself.", "warn")
     return (line + ".", "ok")

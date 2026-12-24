@@ -160,6 +160,18 @@ def set_description(name: str, desc: str) -> None:
     _save_index(index)
 
 
+def forget(name: str) -> None:
+    """Drop a removed form's words and last use, so that a form added later
+    under the same name does not inherit them."""
+    index = _load_index()
+    if index.pop(name, None) is None:
+        return
+    try:
+        _save_index(index)
+    except OSError:
+        pass            # the entry only matters if a form of that name comes back
+
+
 def mark_used(path: str) -> None:
     name = os.path.basename(path)
     index = _load_index()
@@ -583,8 +595,9 @@ def build_retry_prompt(previous: str, template: str, template_outline: str) -> s
             f"{_SCHEMAS[kind_of(template)]}\n\nTHE ANSWER:\n{previous[-60_000:]}")
 
 
-def extract_spec(text: str) -> Optional[dict]:
-    """The last ```json block of an answer that says what goes where.
+def extract_spec(text: str, keys: tuple = _SPEC_KEYS) -> Optional[dict]:
+    """The last ```json block of an answer that says what goes where -- one with
+    any of `keys` in it.
 
     Found by its fences rather than by one regex over the braces: the block is
     nested JSON, often thousands of lines, and a summary above it may quote
@@ -598,7 +611,7 @@ def extract_spec(text: str) -> Optional[dict]:
                 data = json.loads(text[start:start + end.start()])
             except ValueError:
                 continue
-            if isinstance(data, dict) and any(k in data for k in _SPEC_KEYS):
+            if isinstance(data, dict) and any(k in data for k in keys):
                 return data
             break
     return None

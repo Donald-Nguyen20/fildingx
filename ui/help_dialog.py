@@ -319,13 +319,11 @@ class HelpDialog(QDialog):
           <li><b>Copy</b> → copy file name hoặc full path để dán sang email/biên bản.</li>
         </ul>
 
-        <h3>🤖 Group — AI tự phân nhóm kết quả</h3>
-        <p>Sau khi search ra kết quả, nút <b>🤖 Group</b> (cạnh ô search) sẽ bật lên (enable).
-        Bấm để nhờ AI (LLM) tự động <b>phân nhóm kết quả theo loại tài liệu</b>
-        (VD: gom riêng bản vẽ, manual, báo cáo, datasheet…) — hữu ích khi kết quả trả về quá nhiều và lẫn lộn nhiều loại.</p>
-        <div class="hint">
-          <b>Lưu ý:</b> Chức năng này gọi LLM (provider cấu hình ở NotebookLM ⚙ Settings), có thể mất vài giây và tốn 1 lượt gọi API.
-        </div>
+        <h3>Group by function</h3>
+        <p>With <b>Group by function</b> ticked (beside the keyword box), the files found are put under
+        P&amp;ID, Piping, Logic, Instruments &amp; control, Manuals, Equipment, Electrical,
+        Commissioning &amp; tests, Layout &amp; structure, Training and Other — the groups of DB Search,
+        told from the file name and folder alone, with no file opened. Untick it for one list.</p>
 
         <div class="hint">
           <b>Mẹo:</b> Khi có nhiều bản, hãy ưu tiên theo <b>Date Modified</b> và kiểm tra nội dung nhanh trước khi dùng.
@@ -352,13 +350,15 @@ class HelpDialog(QDialog):
 
         <h3>Chọn Database tài liệu</h3>
         <ul>
-          <li><b>📂 Select DB</b>: chọn file <code>.db/.sqlite</code> chứa tài liệu kỹ thuật đã index (bảng <code>files</code>/<code>chunks</code> + FTS5).</li>
+          <li><b>Select DB</b>: chọn file <code>.db/.sqlite</code> chứa tài liệu kỹ thuật đã index (bảng <code>files</code>/<code>chunks</code> + FTS5).</li>
           <li>App tự nhớ đường dẫn DB đã chọn (lưu vào <code>claude_db.json</code>) — mở app lần sau không cần chọn lại.</li>
-          <li><b>✕</b>: bỏ chọn DB hiện tại.</li>
-          <li><b>System:</b> ô nhập system prompt tùy chỉnh (VD: "Answer in Vietnamese").</li>
+          <li><b>×</b> beside it clears the DB; <b>Select logic</b> picks the folder of DCS logic databases.</li>
+          <li><b>⚙</b> (top right): extra instructions sent with every question, e.g. "Answer in Vietnamese".
+              The gear turns indigo while some are set.</li>
         </ul>
 
-        <h3>7 chế độ thao tác (nút bên trái, dưới orb)</h3>
+        <h3>The modes (left column)</h3>
+        <p>The lit tile is the mode the next question goes to.</p>
         <table>
           <tr><th>Nút</th><th>Chế độ</th><th>Dùng khi nào?</th></tr>
           <tr><td>💬 <b>Ask</b></td><td>Chat tự do</td><td>Hỏi bất kỳ câu hỏi kỹ thuật nào</td></tr>
@@ -368,6 +368,9 @@ class HelpDialog(QDialog):
           <tr><td>📇 <b>Quick Card</b></td><td>Thẻ tra cứu nhanh thiết bị</td><td>Cần tóm tắt thông số/thông tin 1 thiết bị</td></tr>
           <tr><td>🔧 <b>Work Pack</b></td><td>Gói chuẩn bị công việc</td><td>Sắp làm 1 công việc (VD thay bearing IDF-A), cần gom đủ procedure + drawing + setpoint + safety</td></tr>
           <tr><td>📈 <b>Trend Data</b></td><td>Chẩn đoán kèm số liệu trend/log</td><td>Có bảng số liệu DCS/log sheet, cần phân tích và đối chiếu setpoint trước khi tìm nguyên nhân</td></tr>
+          <tr><td>📄 <b>Create File</b></td><td>Fill a form of your own</td><td>A Word, Excel or PDF form from the template library, filled from the DB. Right-click a form in the list to edit its keywords, show it in its folder or remove it</td></tr>
+          <tr><td>📽 <b>Create PPT</b></td><td>Equipment training slides</td><td>A PowerPoint deck on one machine: drawings cut from the documents with numbered parts, its data, set points, DCS logic, start-up steps and questions. Pick one of five templates or ➕ add your own .pptx. The speaker notes hold what to say and the sources. A short deck takes 7 to 14 minutes</td></tr>
+          <tr><td>🌐 <b>Web Ask</b></td><td>Answer from the internet</td><td>Standards and vendor information; every source is checked against the pages actually opened</td></tr>
         </table>
         <div class="warn">
           <b>Lưu ý:</b> Các chế độ <b>Diagnose</b>, <b>Quick Card</b>, <b>Work Pack</b>, <b>Trend Data</b>
@@ -413,18 +416,14 @@ class HelpDialog(QDialog):
               (số liệu sẽ vào phần Abnormal Status của báo cáo).</li>
         </ol>
 
-        <h3>Orb (JARVIS) — phản ánh trạng thái thật</h3>
-        <p>Quả cầu neural bên trái <b>không chỉ để trang trí</b> — nó phản ánh đúng trạng thái xử lý thật của app:</p>
-        <ul>
-          <li>Nghỉ (REST) khi không có tác vụ.</li>
-          <li>Sáng/nhịp nhanh hơn khi đang xử lý hoặc đang stream câu trả lời (cường độ tăng theo tốc độ ký tự trả về).</li>
-          <li>Đổi màu cảnh báo khi có lỗi.</li>
-        </ul>
+        <p>The document codes an answer cites are links that open the file. In Web Ask, the line under
+        the answer names the cited pages that were never opened. The dot beside the title pulses while an
+        answer is being worked on.</p>
 
         <h3>Chat panel (bên phải)</h3>
         <ul>
-          <li><b>📤 Send</b> (hoặc Enter): gửi câu hỏi/yêu cầu.</li>
-          <li><b>🗑</b> (nút cạnh Send): xóa toàn bộ nội dung chat hiện tại.</li>
+          <li><b>Send</b> (or Enter): send the question.</li>
+          <li>The clock button opens History; the bin clears the chat and the attached files.</li>
           <li>Câu trả lời hiển thị dạng streaming (chữ chạy dần), có thể kèm trích dẫn <code>Doc:</code>/<code>Section:</code> khi lấy từ DB.</li>
         </ul>
         </body>
@@ -748,6 +747,26 @@ del install.cmd</pre>
         <code>10HAC10-AA001</code>), and the longer tags it begins: <code>10HAC10</code> finds
         <code>10HAC10AA001</code>.</p>
 
+        <h3>The tags on the page shown</h3>
+        <p>Under the preview, the KKS tags on the page it shows are listed by what they are: pumps,
+        valves, temperatures, pressures and so on. Click one to mark it on the page and to see what the
+        lists say about it in <b>Properties</b>. <b>◀</b> at the top of Properties goes back to what you
+        searched; <b>✕ Close</b> closes a card when you searched neither a tag nor a board.</p>
+        <p>The list is only as tall as its tags. The preview above it shows as much of the page around the
+        hit as it has room for — on a list, the rows that follow — and is drawn again to fit when you
+        resize it.</p>
+
+        <h3>A switchboard: what it feeds</h3>
+        <p>Search a board's code (<code>10BFD01</code>) or name (<code>MCC-STG-1B</code>) and
+        <b>Properties</b> lists its loads from the board's pages of the Electrical Load List, each with its
+        rating, its breaker from the single line diagrams and its drawer from a cable list, every value
+        with the page it came from. Above them, what feeds the board and through which breaker. Loads that
+        only another list puts on the board are listed apart, saying which list does: when the lists
+        disagree, both are shown. A section's code (<code>10BFD04</code>) marks that section's loads with ▸.
+        Breakers with no load read above them — spares, the incomer, or a label OCR did not read — are
+        listed at the end. A breaker in amber is written on its diagram with another board's code. Click a
+        load's tag for everything the lists say about its supply.</p>
+
         <h3>Building a database for DB Search</h3>
         <ol>
           <li>Open <b>Tools → Create DB</b> and choose the document folder and the database file.</li>
@@ -766,6 +785,20 @@ del install.cmd</pre>
         <div class="hint">
           The list of imported databases is remembered between sessions (in <code>db_list.json</code>).
         </div>
+
+        <h3>Damaged text layers</h3>
+        <p>Some PDFs look right but copy as nonsense (<code>GLVFKDUJH</code> for <i>discharge</i>), so a
+        search never found those pages. Create DB now decodes them, and reads by OCR the ones it cannot.
+        For a database built earlier, run Create DB once with <b>Incremental</b> and <b>OCR</b> ticked:
+        only the damaged pages are read again, and the Done message says how many.</p>
+
+        <h3>Library report</h3>
+        <p><b>Tools → Create DB → Library report</b> writes an Excel workbook about the folder a database
+        was built from: the files kept twice (which copy to keep, and the folders that are mostly copies),
+        the files the build cannot read (archives, older Office formats, videos), the pages search cannot
+        find (scanned pages OCR did not read, damaged text layers no build has read yet) and the
+        files with no document number, each with what to do. It reads the database and the folder and
+        changes nothing. A file deleted from the folder leaves the database at the next build.</p>
         </body>
         """
 
@@ -1048,7 +1081,7 @@ del install.cmd</pre>
 
         <div class="ok">
           <b>Pro tip:</b> Nếu bạn muốn app "không bao giờ đơ", các tác vụ nặng (search folder lớn, duplicates,
-          gọi AI) đều nên chạy trong <b>QThread/QRunnable</b> nền — app hiện đã làm vậy cho Duplicates, Group AI, Claude chat.
+          gọi AI) đều nên chạy trong <b>QThread/QRunnable</b> nền — app hiện đã làm vậy cho Duplicates, Claude chat.
         </div>
         </body>
         """

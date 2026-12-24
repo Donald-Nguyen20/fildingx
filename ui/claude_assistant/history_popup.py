@@ -26,7 +26,7 @@ from ui.claude_assistant import history
 
 MODE_ICONS = {
     "chat": "💬", "diagnose": "🔬", "trend": "📈", "report": "📝",
-    "quickcard": "📇", "workpackage": "🔧", "form": "📄", "web": "🌐",
+    "quickcard": "📇", "workpackage": "🔧", "form": "📄", "deck": "📽", "web": "🌐",
 }
 
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July",

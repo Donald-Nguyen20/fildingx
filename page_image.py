@@ -12,6 +12,13 @@ Usage:
 
     tile  "RxC:n" -- the page cut into R rows and C columns, piece n, counted
           left to right, top to bottom. "2x2:1" is the top-left quarter.
+          Or "x0,y0,x1,y1" -- a part of the page by its corners, as fractions of
+          its width and height: "0,0.5,1,1" is the lower half. Create PPT crops
+          its pictures this way (ui/claude_assistant/deck.py), and with marks
+          after it -- "x,y;x,y", fractions of the part shown -- numbered points
+          are drawn on it, so the agent sees where its labels will land. "@90"
+          after the corners turns the part clockwise ("0,0,1,1@90"), for a
+          drawing that lies on its side; marks are then of the turned picture.
 
 The --file form takes a file directly: one the user attached to the question,
 which need not be in any DB. Without it, an attached drawing could only be read
@@ -49,6 +56,8 @@ MAX_GRID = 4
 PDF = (".pdf",)
 IMAGES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp")
 _TILE_RE = re.compile(r"^(\d)x(\d):(\d{1,2})$")
+_TURN_RE = re.compile(r"^(.*,.*)@(90|180|270)$")
+MIN_PART = 0.02             # of the page's width or height, the least a part may be
 
 
 class Failure(Exception):
@@ -59,10 +68,28 @@ class Failure(Exception):
         self.payload = {"error": message, **extra}
 
 
+def _numbers(text: str, count: int, what: str) -> list[float]:
+    try:
+        out = [float(v) for v in text.split(",")]
+    except ValueError:
+        out = []
+    if len(out) != count or not all(0 <= v <= 1 for v in out):
+        raise Failure("%s takes %d numbers from 0 to 1, not %r." % (what, count, text))
+    return out
+
+
 def _tile(spec: str | None):
-    """(rows, cols, n) from "RxC:n", or None for the whole page."""
+    """What of the page to show: (rows, cols, n) from "RxC:n", (x0, y0, x1, y1)
+    from "x0,y0,x1,y1", or None for the whole page."""
     if not spec:
         return None
+    if _TURN_RE.match(spec):
+        spec = _TURN_RE.match(spec).group(1)
+    if "," in spec:
+        x0, y0, x1, y1 = _numbers(spec, 4, "A part of the page")
+        if x1 - x0 < MIN_PART or y1 - y0 < MIN_PART:
+            raise Failure("A part of the page is x0,y0,x1,y1: left, top, right, bottom.")
+        return x0, y0, x1, y1
     m = _TILE_RE.match(spec.strip().lower())
     if not m:
         raise Failure('Tile must look like "2x2:1" -- rows x columns : piece.')
@@ -78,6 +105,8 @@ def _piece(width: float, height: float, tile):
     """(x0, y0, x1, y1) of the tile within a width x height page."""
     if tile is None:
         return 0.0, 0.0, width, height
+    if len(tile) == 4:
+        return tile[0] * width, tile[1] * height, tile[2] * width, tile[3] * height
     rows, cols, n = tile
     r, c = divmod(n - 1, cols)
     w, h = width / cols, height / rows
@@ -162,6 +191,27 @@ def _render_image(path: str, page: int, tile, out: str) -> tuple[int, int, int]:
     return pages, img.width, img.height
 
 
+def _draw_marks(path: str, marks: str) -> int:
+    """Number the points of "x,y;x,y" on a picture. Returns how many."""
+    from PIL import Image, ImageDraw, ImageFont
+    points = [_numbers(m, 2, "A mark") for m in marks.split(";") if m.strip()]
+    with Image.open(path) as src:
+        img = src.convert("RGB")
+    draw, r = ImageDraw.Draw(img), max(10, max(img.size) // 90)
+    font = ImageFont.load_default(size=int(r * 1.3))
+    for n, (fx, fy) in enumerate(points, 1):
+        x, y = fx * img.width, fy * img.height
+        draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill="red")
+        # The number beside the point: over it, it would hide what it marks.
+        cx = x + 2.2 * r if x < img.width - 4 * r else x - 2.2 * r
+        cy = y - 2.2 * r if y > 4 * r else y + 2.2 * r
+        draw.line((x, y, cx, cy), fill="red", width=2)
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill="white", outline="red", width=2)
+        draw.text((cx, cy), str(n), fill="red", font=font, anchor="mm")
+    img.save(path, "PNG")
+    return len(points)
+
+
 def _page_no(page: str) -> int:
     try:
         return int(page)
@@ -170,7 +220,7 @@ def _page_no(page: str) -> int:
 
 
 def _picture(path: str, name: str, page_no: int, tile_spec: str | None,
-             stem: str, ident: dict, instead: str) -> dict:
+             stem: str, ident: dict, instead: str, marks: str | None = None) -> dict:
     """Render one page of `path` into the scratch folder and describe it."""
     tile = _tile(tile_spec)
     ext = os.path.splitext(path)[1].lower()
@@ -180,10 +230,23 @@ def _picture(path: str, name: str, page_no: int, tile_spec: str | None,
 
     folder = os.path.join(DATABRAIN_SCRATCH, "pages")
     os.makedirs(folder, exist_ok=True)
-    suffix = "_%dx%d-%d" % tile if tile else ""
+    suffix = ""
+    if tile and len(tile) == 3:
+        suffix = "_%dx%d-%d" % tile
+    elif tile:
+        suffix = "_" + hashlib.sha1(f"{tile_spec} {marks}".encode()).hexdigest()[:8]
     out = os.path.join(folder, "%s_p%d%s.png" % (stem, page_no, suffix))
     render = _render_pdf if ext in PDF else _render_image
     pages, w, h = render(path, page_no, tile, out)
+    turn = _TURN_RE.match(tile_spec or "")
+    if turn:
+        from PIL import Image
+        with Image.open(out) as src:
+            img = src.rotate(-int(turn.group(2)), expand=True)
+        img.save(out, "PNG")
+        w, h = img.size
+    if marks:
+        _draw_marks(out, marks)
 
     result = {"image": out, **ident, "doc": name, "page": page_no,
               "pages": pages, "tile": tile_spec or None, "size": [w, h]}
@@ -196,16 +259,18 @@ def _picture(path: str, name: str, page_no: int, tile_spec: str | None,
     return result
 
 
-def page_image(db: str, doc: str, page: str, tile_spec: str | None = None) -> dict:
+def page_image(db: str, doc: str, page: str, tile_spec: str | None = None,
+               marks: str | None = None) -> dict:
     """A page of a document the DB lists."""
     page_no = _page_no(page)
     _tile(tile_spec)                        # a bad tile fails before the DB is opened
     fid, name, path = _resolve(db, doc)
     return _picture(path, name, page_no, tile_spec, "f%d" % fid, {"file_id": fid},
-                    "Read its text from chunks instead.")
+                    "Read its text from chunks instead.", marks)
 
 
-def page_image_file(path: str, page: str, tile_spec: str | None = None) -> dict:
+def page_image_file(path: str, page: str, tile_spec: str | None = None,
+                    marks: str | None = None) -> dict:
     """A page of a file named directly -- an attachment, in or out of any DB."""
     page_no = _page_no(page)
     _tile(tile_spec)
@@ -217,7 +282,7 @@ def page_image_file(path: str, page: str, tile_spec: str | None = None) -> dict:
     key = path.lower() + str(os.path.getmtime(path))
     stem = "a" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
     return _picture(path, os.path.basename(path), page_no, tile_spec, stem,
-                    {"file": path}, "Open it with the Read tool instead.")
+                    {"file": path}, "Open it with the Read tool instead.", marks)
 
 
 def main() -> None:
@@ -231,13 +296,13 @@ def main() -> None:
     direct = bool(args) and args[0] == "--file"
     if len(args) < 3:
         _emit({"error": "Usage: page_image.py <db path> <file id | doc_number | "
-                        "file name> <page> [RxC:n]   or   page_image.py --file "
-                        "<pdf or picture> <page> [RxC:n]"}, 1)
+                        "file name> <page> [RxC:n | x0,y0,x1,y1[@90] [marks]]   or   "
+                        "page_image.py --file <pdf or picture> <page> [...]"}, 1)
     try:
         if direct:
-            _emit(page_image_file(*args[1:4]), 0)
+            _emit(page_image_file(*args[1:5]), 0)
         else:
-            _emit(page_image(*args[:4]), 0)
+            _emit(page_image(*args[:5]), 0)
     except Failure as e:
         _emit(e.payload, 1)
     except Exception as e:                       # noqa: BLE001 -- report, don't crash

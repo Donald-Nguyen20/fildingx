@@ -95,8 +95,8 @@ def _folder_for(source: str) -> str:
 
 
 def prune_scratch() -> None:
-    """Drop converted copies and rendered pages more than a day old."""
-    for sub in ("attachments", "pages"):
+    """Drop converted copies, rendered pages and long prompts more than a day old."""
+    for sub in ("attachments", "pages", "prompts"):
         root = os.path.join(paths.DATABRAIN_SCRATCH, sub)
         if not os.path.isdir(root):
             continue

@@ -17,28 +17,25 @@ from typing import NamedTuple
 import paths
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QButtonGroup,
     QPushButton, QToolButton, QLabel, QLineEdit, QTextEdit, QFileDialog,
     QDialog, QMessageBox, QSizePolicy, QTextBrowser, QApplication,
 )
-from PySide6.QtCore import Qt, QEvent, QRectF, QSize, QTimer, QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QThread, QUrl, Signal
 from PySide6.QtGui import (
-    QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPixmap, QTextCursor,
+    QDesktopServices, QFont, QFontMetrics, QIcon, QTextCursor,
 )
 
+from ui import icons
 from ui.claude_assistant.agent import make_options
 from ui.claude_assistant.cli_locator import INSTALL_HINT, find_claude_cli
 from ui.claude_assistant.worker import AgentWorker
 from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
-from ui.claude_assistant.neural_orb_widget import (
-    _CANVAS_H, _CANVAS_W, NeuralOrbWidget,
-)
-from ui.claude_assistant.orb_controls import OrbControls
-from ui.claude_assistant.sources_panel import CitedSource, CitedSourcesPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
-from ui.claude_assistant import (attachments, chat_render, copilot, form_fill,
+from ui.claude_assistant import (attachments, chat_render, copilot, deck, form_fill,
                                  history, trend_import, web_research)
+from ui.claude_assistant.create_deck_dialog import CreateDeckDialog
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
 from ui.claude_assistant import logic_diagram
 
@@ -69,21 +66,6 @@ def _save_path(key: str, path: str):
     except Exception:
         pass
 
-_STOPWORDS = {
-    "là", "gì", "vậy", "của", "và", "với", "có", "không", "trong",
-    "tên", "hãy", "cho", "từ", "về", "này", "đó", "đây", "thì",
-    "được", "bị", "những", "các", "một", "hay", "hoặc", "nào",
-    "tôi", "bạn", "mình", "cho", "muốn", "cần", "biết", "nói",
-    "the", "and", "for", "that", "this", "with", "are", "was",
-}
-
-
-def _extract_keywords(msg: str) -> list[str]:
-    """Lấy các từ khóa có nghĩa từ câu hỏi (bỏ stopword, từ ngắn)."""
-    words = msg.replace("?", " ").replace(",", " ").split()
-    return [w for w in words if len(w) >= 3 and w.lower() not in _STOPWORDS]
-
-
 # A document code is an uppercase token of at least three hyphenated segments
 # (VP1-C-L3-G-HNC-50056, ABC-M-2201-001). Kept plant-agnostic on purpose: the DB
 # decides whether a candidate is a real document, so the pattern only has to be
@@ -96,13 +78,14 @@ _DOC_CODE_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}(?:-[A-Z0-9][A-Z0-9.]{0,9}){2,}
 # as though the answer had rested on all of it.
 _MAX_PATHS_PER_CITATION = 25
 
-# Workspace splitter columns: modes | orb | chat | diagnosis.
+# Workspace splitter columns: modes | chat | diagnosis.
 #
-# The orb column is pinned to the same width in every state, diagnosis included.
-# NeuralOrbWidget draws at min(w/620, h/560), and _OrbColumn hands it a box of
-# exactly that aspect, so the width term is what the orb ends up drawn at: this
-# number IS the orb's size. Letting another panel take width from this column
-# resizes the orb, so width is taken from the chat column instead.
+# A column between the modes and the chat held the orb until 2026-12-24, and
+# for a day after it a list of the evidence behind an answer. Neither earned
+# the room: the orb drew the DB as a picture nobody could check anything
+# against, at a full CPU core while the tab was open, and the evidence list
+# repeated what the answer already carries -- its document codes are links,
+# the chip above it counts the lookups, a diagnosis has its own panel.
 #
 # The mode column is the width of proposal E's left rail, which is what makes
 # its two-column grid of modes fit: 236 less the 14px side padding leaves 208
@@ -114,63 +97,51 @@ _MODES_COL_W = 236
 # tile stops holding its label: "Make Report" is 66px at 11px type, a tile pads
 # it by 3px a side, and the column adds a 7px gutter and 14px margins.
 _MODES_COL_MIN_W = 2 * (66 + 6) + 7 + 28
-_ORB_COL_W = 450
-_CHAT_COL_W = 600
+_CHAT_COL_W = 1000
 # Chat and diagnosis split what is left when the diagnosis column is open.
-_CHAT_COL_W_DIAG = 340
+_CHAT_COL_W_DIAG = 700
 _DIAG_COL_W = 400
-
-# The orb's own drawing aspect, taken from its canvas so the two cannot drift.
-_ORB_ASPECT = _CANVAS_H / _CANVAS_W
+# The answer runs no wider than this, centred however wide the chat is: on a
+# 3440px screen a line of it ran past 300 characters.
+_CHAT_MAX_W = 1000
 
 # Column width less its 14px side margins and the DB label's own 8px padding
 # and 1px border.
 _DB_NAME_W = _MODES_COL_W - 48
 
-# (icon, label, input prefix, orb state, mode) for the mode column.
+# (emoji, icon, label, input prefix, mode) for the mode column. The tiles draw
+# the icon (ui/icons.py); the emoji is what the History list writes in front of
+# a question one of the prefix buttons asked.
 _ACTIONS = [
-    ("🔍", "Find Docs",   "Find in document DB about: ",    1, "chat"),
-    ("📝", "Make Report", "Create operation report about: ", 3, "chat"),
-    ("🔬", "Diagnose",    "",                                2, "diagnose"),
-    ("💬", "Ask",         "",                                0, "chat"),
-    # 📇 rather than the 🪪 this used to carry: Segoe UI Emoji has no glyph for
-    # 🪪, so it drew as an empty box. This is also the icon proposal E gives it.
-    ("📇", "Quick Card",  "",                                1, "quickcard"),
-    ("🔧", "Work Pack",   "",                                1, "workpackage"),
+    ("🔍", "search",         "Find Docs",   "Find in document DB about: ",    "chat"),
+    ("📝", "clipboard-list", "Make Report", "Create operation report about: ", "chat"),
+    ("🔬", "stethoscope",    "Diagnose",    "",                                "diagnose"),
+    ("💬", "message-circle", "Ask",         "",                                "chat"),
+    ("📇", "id-card",        "Quick Card",  "",                                "quickcard"),
+    ("🔧", "wrench",         "Work Pack",   "",                                "workpackage"),
     # Beside Work Pack, the other mode that ends in a file: this one in a form
     # of the user's own (form_fill.py), picked in a dialog of its own.
-    ("📄", "Create File", "",                                1, "form"),
-    # State 5 rather than the 2 this used to share with Diagnose: it is the warm
-    # red->yellow one, and Trend Data was the mode with no look of its own.
-    ("📈", "Trend Data",  "",                                5, "trend"),
+    ("📄", "file-plus",      "Create File", "",                                "form"),
+    # And a training deck in a PowerPoint template picked by its look (deck.py).
+    ("📽", "presentation",   "Create PPT",  "",                                "deck"),
+    ("📈", "trending-up",    "Trend Data",  "",                                "trend"),
     # The one mode that does not read this plant's documents at all: it answers
     # from the live web and has to show where each sentence came from. Last in
     # the list on purpose, so it sits apart from the modes that read the DB.
-    ("🌐", "Web Ask",     "",                                1, "web"),
+    ("🌐", "globe",          "Web Ask",     "",                                "web"),
 ]
 
-# What a mode button puts in front of the question. It is an instruction to
-# Claude, not something to look for in the documents, so the orb's highlight
-# takes it back off: searching for "Find in document DB about: X" asks the DB
-# for files containing the word "Find", which is noise at best and, when every
-# word has to match, drowns out X entirely.
-_MODE_PREFIXES = tuple(sorted(
-    (prefix for _icon, _label, prefix, _state, _mode in _ACTIONS if prefix),
-    key=len, reverse=True,
-))
-
-
-def _strip_mode_prefix(msg: str) -> str:
-    """The question a mode button asked, without the instruction it added."""
-    for prefix in _MODE_PREFIXES:
-        if msg.startswith(prefix):
-            return msg[len(prefix):].strip()
-    return msg
-
+# The tile each mode lights. Find Docs and Make Report put words in front of an
+# Ask, so once their question has gone it is Ask that is lit; a KV-OP report is
+# made from a diagnosis, under Diagnose.
+_MODE_TILE = {"chat": "Ask", "diagnose": "Diagnose", "report": "Diagnose",
+              "quickcard": "Quick Card", "workpackage": "Work Pack",
+              "form": "Create File", "deck": "Create PPT", "trend": "Trend Data",
+              "web": "Web Ask"}
 
 # (prefix, icon) of the buttons that put an instruction in front of a question,
 # so the history list can show the icon in its place.
-_PREFIX_ICONS = tuple((prefix, icon) for icon, _l, prefix, _s, _m in _ACTIONS if prefix)
+_PREFIX_ICONS = tuple((prefix, emoji) for emoji, _i, _l, prefix, _m in _ACTIONS if prefix)
 
 # A panel mode ends its answer with a ```json``` block that the panel (or the
 # .docx it renders) shows in full; the chat leaves that block out once it parses.
@@ -182,6 +153,7 @@ _PANEL_JSON = {
     "quickcard":   copilot.extract_quickcard_json,
     "workpackage": copilot.extract_workpackage_json,
     "form":        form_fill.extract_spec,
+    "deck":        deck.extract_spec,
 }
 
 # Saved turns that "Ask again" can repeat from the question alone. A report is
@@ -198,19 +170,6 @@ def _esc_html(text: str) -> str:
     return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def _tool_line(name: str, args: dict) -> str:
-    """One tool call as a line of text: the command, the URL or the query."""
-    if name == "Bash":
-        what = args.get("command", "")
-    elif name == "WebFetch":
-        what = args.get("url", "")
-    elif name == "WebSearch":
-        what = args.get("query", "")
-    else:
-        what = json.dumps(args, ensure_ascii=False)
-    what = " ".join(str(what).split())
-    return f"{name}: {what[:700]}{'…' if len(what) > 700 else ''}"
-
 # Given the full width of the column and its own accent colour rather than a
 # slot in the grid: it is the mode the tab opens in and the one every other mode
 # falls back to when it finishes or is refused.
@@ -221,12 +180,13 @@ _PRIMARY_MODE = "Ask"
 _MODE_PRIMARY_H = 44
 _MODE_TILE_H = 52
 _MODE_GAP = 7
-_MODE_ICON_PX = 15
+_MODE_ICON_PX = 18
 
 # Light chrome, slate on white: white tiles on the #f1f5f9 rail, labels in
-# slate-600, and the accent gradient for the primary. Hover borrows the
-# primary's teal, so the tile the pointer is on reads as one step towards being
-# the button that is always lit. Every label clears 4.5:1 on its own fill.
+# slate-600. The mode in use is lit in teal -- the primary in the full accent
+# gradient, a tile in a teal tint -- so the column says which mode the next
+# question goes to; it used to light Ask whatever the mode. Hover borrows a
+# lighter teal. Every label clears 4.5:1 on its own fill.
 _MODE_STYLE = """
     QToolButton {
         background: #ffffff; color: #475569;
@@ -236,35 +196,67 @@ _MODE_STYLE = """
     QToolButton:hover   { background: #f0fdfa; border-color: #5eead4;
                           color: #0f766e; }
     QToolButton:pressed { background: #ccfbf1; }
+    QToolButton:checked { background: #ccfbf1; border: 1px solid #14b8a6;
+                          color: #115e59; font-weight: 600; }
 """
+_MODE_INK, _MODE_INK_ON = "#475569", "#115e59"
 
 _PRIMARY_MODE_STYLE = """
     QPushButton {
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 #2ad0b8, stop: 1 #17a894);
-        color: #05201c; border: none; border-radius: 10px;
+        background: #ffffff; color: #0f766e;
+        border: 1px solid #5eead4; border-radius: 10px;
         font-size: 14px; font-weight: 600;
     }
-    QPushButton:hover   {
+    QPushButton:hover   { background: #f0fdfa; }
+    QPushButton:checked {
+        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+                                    stop: 0 #2ad0b8, stop: 1 #17a894);
+        color: #05201c; border: none;
+    }
+    QPushButton:checked:hover {
         background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
                                     stop: 0 #43e0c8, stop: 1 #1cbda6);
     }
-    QPushButton:pressed { background: #17a894; }
 """
+_PRIMARY_INK, _PRIMARY_INK_ON = "#0f766e", "#05201c"
 
 _DB_BTN_STYLE = """
     QPushButton {
         background: #ffffff; color: #2563eb;
         border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12px;
+        padding: 0 8px;
     }
     QPushButton:hover { background: #eff6ff; color: #1d4ed8;
                         border-color: #93c5fd; }
 """
+_DB_BTN_INK = "#2563eb"
+
+# The header's icon buttons (the extra instructions): flat until hovered, tinted
+# while open. Padding 0, or the theme's own QToolButton padding pushes a 16px
+# icon out of a 30px button and it draws nothing.
+_HEADER_BTN_STYLE = """
+    QToolButton { background: transparent; border: 1px solid transparent;
+                  border-radius: 6px; padding: 0; }
+    QToolButton:hover   { background: #eef2ff; border-color: #c7d2fe; }
+    QToolButton:checked { background: #e0e7ff; border-color: #a5b4fc; }
+"""
+
+# The square buttons beside the input: attach, history, clear.
+_COMPOSER_BTN_STYLE = """
+    QPushButton {
+        background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 8px;
+        padding: 0;
+    }
+    QPushButton:hover { background: #e0e7ff; border-color: #a5b4fc; }
+    QPushButton:disabled { background: #f8fafc; }
+"""
+_COMPOSER_INK = "#475569"
 
 _DB_BTN_CLEAR_STYLE = """
     QPushButton {
         background: #ffffff; color: #64748b;
         border: 1px solid #e2e8f0; border-radius: 5px; font-size: 12px;
+        padding: 0;
     }
     QPushButton:hover { background: #fef2f2; color: #b91c1c;
                         border-color: #fecaca; }
@@ -282,8 +274,8 @@ def _extract_doc_codes(text: str) -> list[str]:
 def _build_doc_lookup(files: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """(UPPERCASE name, path) pairs for resolving cited codes to real files.
 
-    Built from the file list the orb already loads, so selecting a DB costs no
-    extra query. Matching on the file name rather than the doc_number column is
+    Built from the file list read when the DB is selected, so a citation costs
+    no query. Matching on the file name rather than the doc_number column is
     deliberate: it keeps working on DBs that have no such column, and it still
     catches the ~3% of files whose name puts a sequence number or a note in
     front of the code."""
@@ -295,9 +287,8 @@ def _resolve_cited_sources(
 ) -> list[tuple[str, str]]:
     """(code, path) for the files whose name carries one of the cited codes.
 
-    The code travels with the path so the orb markers and the cards under it are
-    built from one traversal: two passes could disagree about which citations
-    landed, and the panel would then be captioning dots that are not there.
+    The code travels with the path, so a code in the answer becomes a link only
+    when there is a file behind it to open.
     """
     resolved: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -312,141 +303,13 @@ def _resolve_cited_sources(
     return resolved
 
 
-def _diagnosis_sources(data: dict) -> list[CitedSource]:
-    """Evidence from every cause in tree order, one card per distinct quote.
-
-    The same document is often cited by more than one cause; the quote is what
-    makes an entry worth its own card, so that is what deduplicates.
-    """
-    out: list[CitedSource] = []
-    seen: set[tuple[str, str]] = set()
-    for cause in (data.get("causes") or []):
-        for e in (cause.get("evidence") or []):
-            code = str(e.get("doc_number") or "").strip()
-            quote = str(e.get("quote") or "").strip()
-            if not code or (code, quote) in seen:
-                continue
-            seen.add((code, quote))
-            out.append(CitedSource(
-                code=code,
-                section=str(e.get("section") or "").strip(),
-                quote=quote,
-                verified=e.get("verified"),
-            ))
-    return out
-
-
-# A word carrying no search value once it is on its own: FTS5 reads ":" as a
-# column filter and the rest as operators, so a term containing one is a syntax
-# error that takes the whole query down with it rather than just itself.
-_FTS_PUNCT = ':"()*^-,.?!;'
-
-# Words per LIKE scan. Each one is another substring pass over an 800MB content
-# column, and past a handful the scan costs more than the extra precision buys.
-_MAX_LIKE_WORDS = 6
-
-
-def _fts_terms(keyword: str) -> list[str]:
-    """The words of a search, cleaned of characters FTS5 reads as syntax."""
-    return [w for w in (t.strip(_FTS_PUNCT) for t in keyword.split()) if w]
-
-
-def _like_paths(cur, words: list[str], joiner: str, limit: int) -> list[str]:
-    """Files whose name or content contains the words, all of them or any."""
-    cond = f" {joiner} ".join(["(f.name LIKE ? OR f.content LIKE ?)"] * len(words))
-    args: list = []
-    for w in words:
-        args += [f"%{w}%", f"%{w}%"]
-    cur.execute(
-        f"SELECT f.path FROM files f WHERE ({cond}) AND f.name != 'BASE_PATH' "
-        f"LIMIT ?",
-        (*args, limit),
-    )
-    return [r[0] for r in cur.fetchall() if r[0]]
-
-
-def _query_search_paths(db_path: str, keyword: str, limit: int = 8000) -> list[str]:
-    """Paths of every file matching the search, for lighting up the orb.
-
-    The cap is deliberately high: the highlight has to show truthfully where
-    hits sit across the whole document set, and a small cap would silently
-    under-light entire regions of the orb.
-
-    Two routes, because the DBs this opens are not all built alike. One carries
-    chunks and an FTS index; the one in daily use is a single `files` table with
-    no index at all, so on that one the FTS query raises and every search comes
-    down to the LIKE below. That made the fallback the main path, and it was
-    matching the whole question as one literal substring -- so anything longer
-    than a phrase that appears verbatim in a document found nothing at all and
-    the orb went dark. Matching word by word is what makes a real question
-    answerable: all of the words first, and only if nothing holds all of them,
-    any of them.
-    """
-    terms = _fts_terms(keyword)
-    fts_query = " OR ".join(f"{w}*" for w in terms)
-    try:
-        with closing(sqlite3.connect(db_path)) as conn:
-            cur = conn.cursor()
-            try:
-                if fts_query:
-                    cur.execute(
-                        """
-                        SELECT DISTINCT f.path
-                        FROM files f
-                        WHERE f.id IN (
-                            SELECT c.file_id FROM chunks c
-                            WHERE c.id IN (
-                                SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?
-                            )
-                        )
-                          AND f.name != 'BASE_PATH'
-                        LIMIT ?
-                        """,
-                        (fts_query, limit),
-                    )
-                    rows = cur.fetchall()
-                    if rows:
-                        return [r[0] for r in rows if r[0]]
-            except Exception:
-                pass
-
-            words = terms[:_MAX_LIKE_WORDS] or [keyword.strip()]
-            # Narrow first. A file holding every word of the question is what
-            # was asked for; widening to any of them is the consolation prize,
-            # and offering it first would light half the orb on the strength of
-            # one common word.
-            return (_like_paths(cur, words, "AND", limit)
-                    or _like_paths(cur, words, "OR", limit))
-    except Exception:
-        return []
-
-
-class _HighlightWorker(QThread):
-    """Runs _query_search_paths off the UI thread.
-
-    On the real DB this query takes up to ~0.5s, which would stall the window
-    at the exact moment the user hits Enter.
-    """
-
-    found = Signal(list)
-
-    def __init__(self, db_path: str, keyword: str, parent=None):
-        super().__init__(parent)
-        self._db_path = db_path
-        self._keyword = keyword
-
-    def run(self) -> None:
-        self.found.emit(_query_search_paths(self._db_path, self._keyword))
-
-
 class _DbSnapshot(NamedTuple):
-    """Everything the orb needs from a DB, read in a single pass.
+    """Everything the tab needs from a DB, read in a single pass.
 
     `error` is the whole point of this type: an unreadable DB and an empty one
     both yield zero documents, but they must not look alike in the UI. Without
-    the distinction a wrong or corrupt file reports itself as loaded while the
-    orb falls back to its full-density decorative layout -- so the app appears
-    to hold more data than a real DB does, and the user has no way to tell.
+    the distinction a wrong or corrupt file reports itself as loaded, and the
+    user has no way to tell that no document is reachable.
     """
 
     total_docs: int
@@ -458,10 +321,10 @@ class _DbSnapshot(NamedTuple):
 def _read_db_snapshot(db_path: str, safety_cap: int = 50000) -> _DbSnapshot:
     """Read document count, file list and BASE_PATH over one connection.
 
-    Every file is fetched (not sampled) so the orb can assign all of them to
-    neurons -- grouping several files per neuron when there are more files than
-    neurons -- and none get dropped. safety_cap only guards against an
-    unexpectedly huge DB.
+    Every file is fetched, not sampled: the list is what a code cited in an
+    answer is resolved against (_build_doc_lookup), and a file left out would be
+    a citation that never links. safety_cap only guards against an unexpectedly
+    huge DB.
     """
     try:
         with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
@@ -488,10 +351,8 @@ def _read_db_snapshot(db_path: str, safety_cap: int = 50000) -> _DbSnapshot:
 
 _EMPTY_DB_SNAPSHOT = _DbSnapshot(0, [], "", "")
 
-# (text, background, border) for each state the DB label can be in.
-# The DB row sits in the left rail, beside the orb, because the orb IS this
-# database drawn out -- the label naming it belongs next to it rather than at
-# the top of the chat pane. Each text colour clears 4.5:1 on its own fill.
+# (text, background, border) for each state the DB label can be in. Each text
+# colour clears 4.5:1 on its own fill.
 _DB_LABEL_NONE = ("#64748b", "#ffffff", "#e2e8f0")  # nothing selected
 _DB_LABEL_OK = ("#1e3a8a", "#eff6ff", "#bfdbfe")    # readable, has documents
 _DB_LABEL_BAD = ("#92400e", "#fffbeb", "#fcd34d")   # unreadable, or indexed nothing
@@ -509,26 +370,14 @@ def _column_header(text: str) -> QLabel:
     return lbl
 
 
-def _emoji_icon(ch: str, px: int) -> QIcon:
-    """An emoji as an icon, so a mode tile can size its glyph apart from its label.
-
-    A button carries one font for the whole of its text, so an "icon over
-    label" string would draw both at the same size -- and proposal E draws the
-    glyph at 15px over an 11px label. Handing the glyph over as an icon lets
-    setIconSize decide it. Rendered at twice the size and marked as such so it
-    stays sharp on a scaled display.
-    """
-    scale = 2
-    pm = QPixmap(px * scale, px * scale)
-    pm.setDevicePixelRatio(scale)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    font = QFont("Segoe UI Emoji")
-    font.setPixelSize(px)
-    p.setFont(font)
-    p.drawText(QRectF(0, 0, px, px), Qt.AlignCenter, ch)
-    p.end()
-    return QIcon(pm)
+def _icon(name: str, ink: str, ink_on: str | None = None, px: int = 16) -> QIcon:
+    """An app icon (ui/icons.py) in `ink`, and in `ink_on` while its button is
+    checked. The controls drew emoji until 2026-12; at 14px several were
+    unreadable, and none matched the icons of the rest of the app."""
+    icon = QIcon(icons.pixmap(name, ink, px))
+    if ink_on:
+        icon.addPixmap(icons.pixmap(name, ink_on, px), QIcon.Mode.Normal, QIcon.State.On)
+    return icon
 
 
 def _db_label_style(fg: str, bg: str, border: str) -> str:
@@ -549,6 +398,49 @@ _AUTH_STYLES = {
     "no_cli":  "color: #dc2626; font-size: 11px; background: transparent;",
     "unknown": "color: #64748b; font-size: 11px; background: transparent;",
 }
+
+
+class _DeckBuild(QThread):
+    """Writes a training deck off the UI thread: the DCS drawings its slides ask
+    for, then the .pptx, each picture of which is cut from its document."""
+
+    done = Signal(str, object, str)          # path, what was left out, error
+
+    def __init__(self, spec: dict, template: str, db_path: str, dcs_folder: str,
+                 files: list, parent=None):
+        super().__init__(parent)
+        self._args = (spec, template, db_path)
+        self._dcs_folder, self._files = dcs_folder, files
+
+    def run(self):
+        try:
+            spec, template, db_path = self._args
+            path, left_out = deck.build(spec, template, db_path,
+                                        logic=self._draw_logic(spec), files=self._files)
+            self.done.emit(path, left_out, "")
+        except Exception as exc:                        # noqa: BLE001 -- shown in the chat
+            self.done.emit("", [], f"{type(exc).__name__}: {exc}")
+
+    def _draw_logic(self, spec: dict) -> dict:
+        """{signal: PNG} of the control logic the deck shows. One that cannot be
+        drawn is left out, which the builder then reports."""
+        out: dict[str, str] = {}
+        if not self._dcs_folder:
+            return out
+        from core import tag_dcs
+        os.makedirs(paths.DATABRAIN_SCRATCH, exist_ok=True)
+        for i, name in enumerate(deck.logic_signals(spec), 1):
+            try:
+                diagrams = logic_diagram.parse(tag_dcs.outline(self._dcs_folder, name))
+                if not diagrams:
+                    continue
+                image, _w, _h = logic_diagram.render(diagrams[0], 1.0, deck.LOGIC_DPR)
+                png = os.path.join(paths.DATABRAIN_SCRATCH, f"deck_logic_{os.getpid()}_{i}.png")
+                if image.save(png):
+                    out[name] = png
+            except Exception:                           # noqa: BLE001
+                continue
+        return out
 
 
 class AuthStatusWorker(QThread):
@@ -599,43 +491,25 @@ class AuthStatusWorker(QThread):
         self.done.emit(data)
 
 
-class _OrbColumn(QWidget):
-    """Column that holds the orb to the top at exactly the size it draws.
+class _ChatView(QTextBrowser):
+    """The chat, its text no wider than _CHAT_MAX_W and centred in the pane.
 
-    NeuralOrbWidget scales to min(w/620, h/560) and centres the result, so a box
-    taller than that ratio pads the orb with dead space above and below. Giving
-    the box the drawing's own aspect removes the padding: the orb sits at the top
-    of the column and every pixel below it is free for the citation cards.
-    """
+    Qt's rich text has no max-width, so the side margins go to the viewport,
+    set again as the pane is resized: the box keeps the pane's width and its
+    scroll bar stays at the right edge, while the lines -- and the logic
+    diagrams, which are drawn to the viewport's width -- keep a width that
+    reads."""
 
-    # Left below the orb on a short window, so the legend and the cited cards
-    # are not squeezed to nothing before the orb gives anything up.
-    _MIN_BELOW = 150
-
-    def __init__(self, orb: QWidget, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        # Qt fills a stylesheet background for a plain QWidget but not for a
-        # subclass of one, so without this the column's own colour is dropped and
-        # whatever the active theme paints behind it shows through instead.
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self._orb = orb
-        self._orb_h = 0
+        self._side = -1
 
     def resizeEvent(self, event):  # noqa: N802 - Qt naming
+        side = max(0, (self.width() - _CHAT_MAX_W) // 2)
+        if side != self._side:
+            self._side = side
+            self.setViewportMargins(side, 0, side, 0)
         super().resizeEvent(event)
-        # Exactly the height the drawing uses at this width, so there is no dead
-        # padding and the orb sits flush at the top -- unless the column is too
-        # short to afford that, in which case the orb shrinks before the cards do.
-        # The floor stays well under _MIN_BELOW so this stays solvable: the
-        # height asked for here is always less than the height it is read from,
-        # which is what keeps the column able to shrink into a short window.
-        h = min(round(self.width() * _ORB_ASPECT),
-                max(80, self.height() - self._MIN_BELOW))
-        # Guarded: setFixedHeight relayouts, and an unguarded write would keep
-        # answering its own resize.
-        if h != self._orb_h:
-            self._orb_h = h
-            self._orb.setFixedHeight(h)
 
 
 class TrendDataDialog(QDialog):
@@ -752,9 +626,9 @@ class ClaudeAssistantWidget(QWidget):
         self._response_started = False
         self._db_path: str = ""
         self._dcs_folder: str = ""   # DCS logic databases (one .db per controller)
-        self._orb_view: NeuralOrbWidget | None = None
-        self._hl_seq: int = 0
+        self._base_path: str = ""    # the folder the DB's file paths are relative to
         self._doc_lookup: list[tuple[str, str]] = []  # (UPPERCASE name, path)
+        self._mode_buttons: dict[str, QPushButton | QToolButton] = {}
         self._mode: str = "chat"          # "chat" | "diagnose" | "report"
         self._resp_buffer: str = ""       # gom full text để parse JSON chẩn đoán
         self._diag_retried: bool = False  # đã thử retry JSON 1 lần chưa
@@ -777,6 +651,7 @@ class ClaudeAssistantWidget(QWidget):
         # them: which URLs WebFetch really opened is the only way to tell a page
         # the answer read from one it merely credited.
         self._tool_calls: list[tuple[str, dict]] = []
+        self._deck_job: _DeckBuild | None = None         # the slides being written
         self._web_retried: bool = False   # asked once for a missing SOURCES block
         self._web_question: str = ""      # the question a retry has to repeat
 
@@ -785,17 +660,6 @@ class ClaudeAssistantWidget(QWidget):
         # the same question. None between turns.
         self._turn: dict | None = None
         self._history_popup: HistoryPopup | None = None
-
-        # Idle timer — sau khi hoàn thành/lỗi, orb tự về REST sau vài giây
-        self._idle_timer = QTimer(self)
-        self._idle_timer.setSingleShot(True)
-        self._idle_timer.timeout.connect(lambda: self._set_jarvis(0))
-
-        # Streaming intensity — đếm ký tự token, throttle 200ms đẩy 1 lần sang orb
-        self._stream_chars = 0
-        self._stream_timer = QTimer(self)
-        self._stream_timer.setInterval(200)
-        self._stream_timer.timeout.connect(self._pump_stream_intensity)
 
         # Sign-in state. The OAuth flow ends in the browser, so after the login
         # console opens there is nothing to wait on -- the state is polled for a
@@ -836,12 +700,28 @@ class ClaudeAssistantWidget(QWidget):
         hdr.setContentsMargins(12, 0, 12, 0)
         hdr.setSpacing(8)
 
-        self._orb = PulsingOrb()
+        # Still while idle, pulsing while an answer is worked on: the sign of
+        # work now that the orb has gone (animations.PulsingOrb).
+        self._pulse = PulsingOrb()
 
-        lbl_title = QLabel("Assistant")
+        # The tab's own name; it said "Assistant" under a tab called Data Brain.
+        lbl_title = QLabel("Data Brain")
         lbl_title.setFont(QFont("Segoe UI", 13, QFont.Bold))
         # Indigo, the colour the pulsing dot beside it is drawn in.
         lbl_title.setStyleSheet("color: #4f46e5; background: transparent;")
+
+        # The extra instructions sit behind a button. As a row of its own they
+        # took a line above every answer for a field few fill in, and the
+        # placeholder asked for answers in English from a user who asks in
+        # Vietnamese. The button's icon turns indigo while the field holds
+        # text, so instructions in force are never out of sight entirely.
+        self._btn_system = QToolButton()
+        self._btn_system.setCheckable(True)
+        self._btn_system.setFixedSize(30, 28)
+        self._btn_system.setIconSize(QSize(16, 16))
+        self._btn_system.setCursor(Qt.PointingHandCursor)
+        self._btn_system.setStyleSheet(_HEADER_BTN_STYLE)
+        self._btn_system.toggled.connect(self._show_system_row)
 
         # Filled in by _on_auth_status; it has to start out saying nothing
         # either way, because the previous hardcoded tick claimed a session even
@@ -849,7 +729,10 @@ class ClaudeAssistantWidget(QWidget):
         self._lbl_status = QLabel("⋯  checking sign-in")
         self._lbl_status.setStyleSheet(_AUTH_STYLES["unknown"])
 
-        self._btn_login = QPushButton("🔑 Login")
+        # Shown only while not signed in (_on_auth_status): signed in, it is a
+        # button with nothing to do.
+        self._btn_login = QPushButton(" Login")
+        self._btn_login.setIcon(_icon("log-in", "#4338ca", px=14))
         self._btn_login.setFixedHeight(26)
         self._btn_login.setToolTip(
             "Sign in to Claude Code — opens the OAuth flow in a console window"
@@ -863,21 +746,22 @@ class ClaudeAssistantWidget(QWidget):
             QPushButton:hover { background: #e0e7ff; border-color: #a5b4fc; }
         """)
         self._btn_login.clicked.connect(self._on_login)
+        self._btn_login.hide()
 
-        hdr.addWidget(self._orb)
+        hdr.addWidget(self._pulse)
         hdr.addWidget(lbl_title)
         hdr.addStretch()
+        hdr.addWidget(self._btn_system)
         hdr.addWidget(self._btn_login)
         hdr.addWidget(self._lbl_status)
         root.addWidget(hdr_w)
 
-        # ── Splitter: Modes | Orb | Chat | Diagnosis ─────────────
+        # ── Splitter: Modes | Chat | Diagnosis ────────────────────
         splitter = QSplitter(Qt.Horizontal)
         splitter.setHandleWidth(1)
         splitter.setStyleSheet("QSplitter::handle { background: #e2e8f0; }")
 
         splitter.addWidget(self._build_modes_column())
-        splitter.addWidget(self._build_orb_column())
 
         # Right — chat panel (white)
         right = QWidget()
@@ -886,14 +770,15 @@ class ClaudeAssistantWidget(QWidget):
         r_lay.setContentsMargins(10, 8, 10, 8)
         r_lay.setSpacing(6)
 
-        # System prompt row
-        sp_row = QHBoxLayout()
-        sp_lbl = QLabel("System:")
-        sp_lbl.setFixedWidth(52)
+        # The extra instructions, opened from the header's button.
+        self._system_row = QWidget()
+        sp_row = QHBoxLayout(self._system_row)
+        sp_row.setContentsMargins(0, 0, 0, 0)
+        sp_lbl = QLabel("Instructions:")
         sp_lbl.setStyleSheet("color: #64748b; font-size: 11px;")
         self._inp_system = QLineEdit()
         self._inp_system.setPlaceholderText(
-            "You are a smart assistant. Answer in English."
+            "Optional — added to every question, e.g. \"Answer briefly, in Vietnamese\""
         )
         self._inp_system.setStyleSheet("""
             QLineEdit {
@@ -903,14 +788,17 @@ class ClaudeAssistantWidget(QWidget):
             }
             QLineEdit:focus { border-color: #6366f1; }
         """)
+        self._inp_system.textChanged.connect(lambda _t: self._sync_system_button())
         sp_row.addWidget(sp_lbl)
         sp_row.addWidget(self._inp_system, 1)
-        r_lay.addLayout(sp_row)
+        self._system_row.hide()
+        r_lay.addWidget(self._system_row)
+        self._sync_system_button()
 
         # Chat history. A browser rather than a plain edit: answers carry
         # document codes, and only a browser reports a click on one so the file
         # behind it can be opened.
-        self._chat = QTextBrowser()
+        self._chat = _ChatView()
         self._chat.setOpenLinks(False)        # 'doc:' is ours, not the shell's
         self._chat.setOpenExternalLinks(False)
         self._chat.anchorClicked.connect(self._on_chat_anchor)
@@ -924,6 +812,14 @@ class ClaudeAssistantWidget(QWidget):
         """)
         r_lay.addWidget(self._chat, 1)
 
+        # The attached files and the input, held to the width of the chat's
+        # text and centred under it.
+        composer = QWidget()
+        composer.setMaximumWidth(_CHAT_MAX_W)
+        c_lay = QVBoxLayout(composer)
+        c_lay.setContentsMargins(0, 0, 0, 0)
+        c_lay.setSpacing(6)
+
         # Attached files, one chip each, just above the input; hidden while empty.
         self._attach_bar = QWidget()
         # Its own rule, or the panel's QWidget style paints a band behind it.
@@ -933,24 +829,18 @@ class ClaudeAssistantWidget(QWidget):
         self._attach_lay.setContentsMargins(0, 0, 0, 0)
         self._attach_lay.setSpacing(6)
         self._attach_bar.hide()
-        r_lay.addWidget(self._attach_bar)
+        c_lay.addWidget(self._attach_bar)
 
         # Input bar
         input_row = QHBoxLayout()
-        self._btn_attach = QPushButton("📎")
+        self._btn_attach = QPushButton()
+        self._btn_attach.setIcon(_icon("paperclip", _COMPOSER_INK))
+        self._btn_attach.setIconSize(QSize(17, 17))
         self._btn_attach.setFixedSize(36, 36)
         self._btn_attach.setToolTip(
             "Attach files to the question — PDF, pictures, text, Word, Excel.\n"
             "Or drop them on the chat. They stay attached until removed.")
-        self._btn_attach.setStyleSheet("""
-            QPushButton {
-                background: #f1f5f9; border: 1px solid #e2e8f0;
-                border-radius: 8px; color: #64748b; font-size: 14px;
-            }
-            QPushButton:hover {
-                background: #e0e7ff; color: #4338ca; border-color: #a5b4fc;
-            }
-        """)
+        self._btn_attach.setStyleSheet(_COMPOSER_BTN_STYLE)
         self._btn_attach.clicked.connect(lambda: self._on_attach())
         # Dropping files: the chat and the input box both take them.
         self._chat.setAcceptDrops(True)
@@ -969,8 +859,9 @@ class ClaudeAssistantWidget(QWidget):
         self._inp_msg.returnPressed.connect(self._on_send)
         self._inp_msg.installEventFilter(self)
 
-        self._btn_send = QPushButton("📤  Send")
-        self._btn_send.setFixedSize(88, 36)
+        self._btn_send = QPushButton()
+        self._btn_send.setFixedSize(96, 36)
+        self._btn_send.setIconSize(QSize(15, 15))
         self._btn_send.setStyleSheet("""
             QPushButton {
                 background: #6366f1; color: white;
@@ -983,33 +874,24 @@ class ClaudeAssistantWidget(QWidget):
         """)
         self._btn_send.clicked.connect(self._on_send)
 
-        self._btn_history = QPushButton("🕘")
+        self._btn_history = QPushButton()
+        self._btn_history.setIcon(_icon("clock", _COMPOSER_INK))
+        self._btn_history.setIconSize(QSize(17, 17))
         self._btn_history.setFixedSize(36, 36)
         self._btn_history.setToolTip(
             "History — every question asked here, with its answer")
-        self._btn_history.setStyleSheet("""
-            QPushButton {
-                background: #f1f5f9; border: 1px solid #e2e8f0;
-                border-radius: 8px; color: #64748b; font-size: 14px;
-            }
-            QPushButton:hover {
-                background: #e0e7ff; color: #4338ca; border-color: #a5b4fc;
-            }
-            QPushButton:disabled { background: #f8fafc; color: #cbd5e1; }
-        """)
+        self._btn_history.setStyleSheet(_COMPOSER_BTN_STYLE)
         self._btn_history.clicked.connect(lambda: self._open_history())
 
-        self._btn_clear = QPushButton("🗑")
+        self._btn_clear = QPushButton()
+        self._btn_clear.setIcon(_icon("trash-2", _COMPOSER_INK))
+        self._btn_clear.setIconSize(QSize(17, 17))
         self._btn_clear.setFixedSize(36, 36)
         self._btn_clear.setToolTip(
-            "Clear the chat and the attached files — answers stay in 🕘 History")
-        self._btn_clear.setStyleSheet("""
-            QPushButton {
-                background: #f1f5f9; border: 1px solid #e2e8f0;
-                border-radius: 8px; color: #64748b; font-size: 14px;
-            }
+            "Clear the chat and the attached files — answers stay in History")
+        self._btn_clear.setStyleSheet(_COMPOSER_BTN_STYLE + """
             QPushButton:hover {
-                background: #fee2e2; color: #dc2626; border-color: #fca5a5;
+                background: #fee2e2; border-color: #fca5a5;
             }
         """)
         self._btn_clear.clicked.connect(lambda: self._on_clear())
@@ -1019,7 +901,17 @@ class ClaudeAssistantWidget(QWidget):
         input_row.addWidget(self._btn_send)
         input_row.addWidget(self._btn_history)
         input_row.addWidget(self._btn_clear)
-        r_lay.addLayout(input_row)
+        c_lay.addLayout(input_row)
+        self._set_busy(False)
+
+        # The composer takes the width up to its maximum; past that the two
+        # spacers share what is left, which centres it.
+        centred = QHBoxLayout()
+        centred.setContentsMargins(0, 0, 0, 0)
+        centred.addStretch(0)
+        centred.addWidget(composer, 1)
+        centred.addStretch(0)
+        r_lay.addLayout(centred)
 
         splitter.addWidget(right)
 
@@ -1031,32 +923,32 @@ class ClaudeAssistantWidget(QWidget):
         splitter.addWidget(self._diag_panel)
 
         self._splitter = splitter
-        # Only the chat column stretches. The two left columns hold a fixed
-        # layout and the orb column IS the orb's size, so growing the window
-        # must not feed width into them.
-        for i, stretch in enumerate((0, 0, 1, 0)):
+        # Only the chat column stretches: the mode column holds a fixed layout,
+        # so growing the window must not feed width into it.
+        for i, stretch in enumerate((0, 1, 0)):
             splitter.setStretchFactor(i, stretch)
-        splitter.setSizes([_MODES_COL_W, _ORB_COL_W, _CHAT_COL_W, 0])
+        splitter.setSizes([_MODES_COL_W, _CHAT_COL_W, 0])
         root.addWidget(splitter, 1)
 
     def _build_modes_column(self) -> QWidget:
-        """The modes, lifted out from under the orb into their own column.
+        """The source and the modes, in the rail at the left.
 
-        Laid out as proposal E draws them: Ask across the full width in the
-        accent colour, then the rest as a two-column grid of tiles with the icon
-        stacked over the label. Ask is the mode the tab opens in and the one
-        every other mode falls back to, so it reads as the default rather than
-        as the fourth cell of a grid.
+        Laid out as proposal E draws them: Ask across the full width, then the
+        rest as a two-column grid of tiles with the icon stacked over the label.
+        Ask is the mode the tab opens in and the one every other mode falls
+        back to, so it reads as the default rather than as the fourth cell of a
+        grid. The mode the next question goes to is lit (_sync_mode_tiles).
 
         The tiles keep the order they have in _ACTIONS, which fills the grid the
         way E has it -- Find Docs beside Make Report, Diagnose beside Quick
-        Card -- then Work Pack beside Create File, the two that end in a file,
-        and Trend Data beside Web Ask. An odd tile at the end would take the
-        whole last row rather than leave a hole beside it.
+        Card -- then Work Pack beside Create File and Create PPT beside Trend
+        Data. Web Ask, the odd tile at the end, takes the whole last row rather
+        than leave a hole beside it, which also sets it apart from the modes
+        that read the DB.
         """
         col = QWidget()
-        # One step darker than the orb's ground, so the white tiles stand off it
-        # and the rail reads as its own column rather than the orb's margin.
+        # One step darker than the chat's ground, so the white tiles
+        # stand off it and the rail reads as a column of its own.
         col.setStyleSheet("background: #f1f5f9;")
         col.setMinimumWidth(_MODES_COL_MIN_W)
         lay = QVBoxLayout(col)
@@ -1068,96 +960,60 @@ class ClaudeAssistantWidget(QWidget):
         lay.addSpacing(6)
         lay.addWidget(_column_header("MODE"))
 
-        by_label = {a[1]: a for a in _ACTIONS}
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        by_label = {a[2]: a for a in _ACTIONS}
         lay.addWidget(self._build_mode_button(by_label[_PRIMARY_MODE]))
 
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)  # the column's own spacing sets the gap
         grid.setSpacing(_MODE_GAP)
-        rest = [a for a in _ACTIONS if a[1] != _PRIMARY_MODE]
+        rest = [a for a in _ACTIONS if a[2] != _PRIMARY_MODE]
         for i, action in enumerate(rest):
             alone = i == len(rest) - 1 and i % 2 == 0   # odd count: span the row
             grid.addWidget(self._build_mode_button(action),
                            i // 2, i % 2, 1, 2 if alone else 1)
         lay.addLayout(grid)
+        self._sync_mode_tiles()
 
         lay.addStretch(1)
         return col
 
     def _build_mode_button(self, action: tuple) -> QWidget:
-        """One mode: the primary as a wide button, the rest as grid tiles."""
-        icon, label, prefix, state, mode = action
+        """One mode: the primary as a wide button, the rest as grid tiles. All
+        of them checkable, in one exclusive group: the lit one is the mode."""
+        _emoji, icon, label, prefix, mode = action
         if label == _PRIMARY_MODE:
-            btn = QPushButton(f"{icon}  {label}")
+            btn = QPushButton(f"  {label}")
+            btn.setIcon(_icon(icon, _PRIMARY_INK, _PRIMARY_INK_ON, _MODE_ICON_PX))
+            btn.setIconSize(QSize(_MODE_ICON_PX, _MODE_ICON_PX))
             btn.setFixedHeight(_MODE_PRIMARY_H)
             btn.setStyleSheet(_PRIMARY_MODE_STYLE)
         else:
             btn = QToolButton()
             btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-            btn.setIcon(_emoji_icon(icon, _MODE_ICON_PX))
-            btn.setIconSize(QSize(_MODE_ICON_PX + 3, _MODE_ICON_PX + 3))
+            btn.setIcon(_icon(icon, _MODE_INK, _MODE_INK_ON, _MODE_ICON_PX))
+            btn.setIconSize(QSize(_MODE_ICON_PX, _MODE_ICON_PX))
             btn.setText(label)
             btn.setFixedHeight(_MODE_TILE_H)
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setStyleSheet(_MODE_STYLE)
+        btn.setCheckable(True)
+        self._mode_group.addButton(btn)
+        self._mode_buttons[label] = btn
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(
-            lambda _checked=False, p=prefix, s=state, m=mode:
-            self._on_action(p, s, m)
+            lambda _checked=False, lb=label, p=prefix, m=mode:
+            self._on_action(lb, p, m)
         )
         return btn
 
-    def _build_orb_column(self) -> QWidget:
-        """The orb, and under it the controls that aim it.
-
-        Everything here is about one database: the orb is that DB laid out, and
-        the band below is how you point at part of it -- a search box and a
-        folder legend, both answered in the orb's own highlight. The orb is
-        pinned to the top at its drawn size rather than centred, so the height
-        it is not using goes to the bottom instead of to padding.
-
-        The cited-sources panel survives for diagnoses only. A diagnosis card
-        carries a section, a quote and a verified flag, none of which exist
-        anywhere else; a chat answer's card carried a code the answer text had
-        already printed and linked, so for chat it said nothing twice.
-        """
-        self._orb_view = NeuralOrbWidget()
-        self._orb_view.neuron_clicked.connect(self._open_orb_file)
-        self._orb_base_path = ""
-
-        col = _OrbColumn(self._orb_view)
-        # The light page colour. The orb paints its own navy panel (_BG_COLOR)
-        # on it; the legend, search box and source cards below stay on this.
-        col.setStyleSheet("background: #f8fafc;")
-        # A minimum, not a fixed width: the splitter handle still works, so the
-        # orb can be made bigger by hand as it always could. What is fixed is
-        # that nothing else takes width from it on its own.
-        col.setMinimumWidth(200)
-        lay = QVBoxLayout(col)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-
-        # Stretch 0: its height comes from the column's width, not from whatever
-        # is left over once the panels below have taken theirs.
-        lay.addWidget(self._orb_view, 0)
-
-        self._orb_controls = OrbControls()
-        self._orb_controls.search_changed.connect(self._highlight_search_hits)
-        self._orb_controls.folder_picked.connect(self._highlight_folder)
-        lay.addWidget(self._orb_controls, 0)
-
-        self._sources_panel = CitedSourcesPanel()
-        self._sources_panel.set_db_path(self._db_path)
-        # Stretch 1 against a maximum the panel sets from its own content: it
-        # grows to fit its cards and no further, and on a short window the
-        # layout can still take height back from it rather than clip it.
-        lay.addWidget(self._sources_panel, 1)
-
-        # Whatever height none of the three claims ends up here, at the bottom,
-        # rather than being shared out as padding between them.
-        lay.addStretch(0)
-
-        return col
+    def _sync_mode_tiles(self, label: str | None = None) -> None:
+        """Light the tile of the mode the next question goes to: `label`, or
+        the one _mode stands for (_MODE_TILE)."""
+        btn = self._mode_buttons.get(label or _MODE_TILE.get(self._mode, _PRIMARY_MODE))
+        if btn is not None and not btn.isChecked():
+            btn.setChecked(True)
 
     def _build_db_row(self) -> QWidget:
         """Which database everything on this tab is answering from.
@@ -1183,19 +1039,9 @@ class ClaudeAssistantWidget(QWidget):
             "padding-left: 2px;"
         )
 
-        self._btn_pick_db = QPushButton("📂  Select DB")
-        self._btn_pick_db.setFixedHeight(26)
-        self._btn_pick_db.setToolTip("Select DB")
-        self._btn_pick_db.setCursor(Qt.PointingHandCursor)
-        self._btn_pick_db.setStyleSheet(_DB_BTN_STYLE)
-        self._btn_pick_db.clicked.connect(self._pick_db)
-
-        self._btn_clear_db = QPushButton("✕")
-        self._btn_clear_db.setFixedSize(26, 26)
-        self._btn_clear_db.setToolTip("Clear DB")
-        self._btn_clear_db.setCursor(Qt.PointingHandCursor)
-        self._btn_clear_db.setStyleSheet(_DB_BTN_CLEAR_STYLE)
-        self._btn_clear_db.clicked.connect(self._clear_db)
+        self._btn_pick_db, self._btn_clear_db = self._source_buttons(
+            "database", "Select DB", "Select the document database",
+            "Clear DB", self._pick_db, self._clear_db)
 
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
@@ -1209,6 +1055,31 @@ class ClaudeAssistantWidget(QWidget):
         lay.addSpacing(8)
         lay.addWidget(self._build_dcs_row())
         return box
+
+    def _source_buttons(self, icon: str, text: str, tip: str, clear_tip: str,
+                        pick, clear) -> tuple[QPushButton, QPushButton]:
+        """A source's two buttons: pick it, and clear it. The clear button drew
+        "✕" as text, which this font has no glyph for at this size: it showed
+        as an empty box. Both now carry icons, and 28px leaves the label room
+        for its descenders, which 26 cut off ("Select logic")."""
+        pick_btn = QPushButton(f" {text}")
+        pick_btn.setIcon(_icon(icon, _DB_BTN_INK, px=15))
+        pick_btn.setIconSize(QSize(15, 15))
+        pick_btn.setFixedHeight(28)
+        pick_btn.setToolTip(tip)
+        pick_btn.setCursor(Qt.PointingHandCursor)
+        pick_btn.setStyleSheet(_DB_BTN_STYLE)
+        pick_btn.clicked.connect(lambda: pick())
+
+        clear_btn = QPushButton()
+        clear_btn.setIcon(_icon("x", "#64748b", px=15))
+        clear_btn.setIconSize(QSize(15, 15))
+        clear_btn.setFixedSize(28, 28)
+        clear_btn.setToolTip(clear_tip)
+        clear_btn.setCursor(Qt.PointingHandCursor)
+        clear_btn.setStyleSheet(_DB_BTN_CLEAR_STYLE)
+        clear_btn.clicked.connect(lambda: clear())
+        return pick_btn, clear_btn
 
     def _build_dcs_row(self) -> QWidget:
         """Which folder of DCS engineering databases the logic tool reads.
@@ -1233,19 +1104,9 @@ class ClaudeAssistantWidget(QWidget):
             "padding-left: 2px;"
         )
 
-        self._btn_pick_dcs = QPushButton("📁  Select logic")
-        self._btn_pick_dcs.setFixedHeight(26)
-        self._btn_pick_dcs.setToolTip("Select the folder of DCS logic databases")
-        self._btn_pick_dcs.setCursor(Qt.PointingHandCursor)
-        self._btn_pick_dcs.setStyleSheet(_DB_BTN_STYLE)
-        self._btn_pick_dcs.clicked.connect(self._pick_dcs)
-
-        self._btn_clear_dcs = QPushButton("✕")
-        self._btn_clear_dcs.setFixedSize(26, 26)
-        self._btn_clear_dcs.setToolTip("Clear logic folder")
-        self._btn_clear_dcs.setCursor(Qt.PointingHandCursor)
-        self._btn_clear_dcs.setStyleSheet(_DB_BTN_CLEAR_STYLE)
-        self._btn_clear_dcs.clicked.connect(self._clear_dcs)
+        self._btn_pick_dcs, self._btn_clear_dcs = self._source_buttons(
+            "cpu", "Select logic", "Select the folder of DCS logic databases",
+            "Clear logic folder", self._pick_dcs, self._clear_dcs)
 
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
@@ -1258,38 +1119,32 @@ class ClaudeAssistantWidget(QWidget):
         lay.addLayout(btn_row)
         return box
 
-    # ── JARVIS orb control ────────────────────────────────────────────
-    def _set_jarvis(self, state: int):
-        # Mọi lần đổi state đều dừng idle timer; chỉ _schedule_idle() mới hẹn về REST
-        if state != 0:
-            self._idle_timer.stop()
-        if self._orb_view is not None:
-            self._orb_view.setS(state)
+    # ── Header controls ───────────────────────────────────────────────
+    def _show_system_row(self, show: bool) -> None:
+        self._system_row.setVisible(show)
+        if show:
+            self._inp_system.setFocus()
 
-    def _schedule_idle(self, delay_ms: int = 6000):
-        """Hẹn orb tự về REST sau khi không còn hoạt động."""
-        self._idle_timer.start(delay_ms)
-
-    def _pump_stream_intensity(self):
-        """Throttle 200ms: quy đổi số ký tự token đã nhận → cường độ orb (0..1)."""
-        chars = self._stream_chars
-        self._stream_chars = 0
-        if chars <= 0:
-            return
-        intensity = min(1.0, chars / 25.0)  # ~25 ký tự/200ms = full intensity
-        if self._orb_view is not None:
-            self._orb_view.stream_pulse(intensity)
+    def _sync_system_button(self) -> None:
+        """The instructions button in indigo while the field holds text."""
+        held = bool(self._inp_system.text().strip())
+        self._btn_system.setIcon(_icon("settings", "#4338ca" if held else "#64748b"))
+        self._btn_system.setToolTip(
+            "Extra instructions, sent with every question: on" if held
+            else "Extra instructions sent with every question")
 
     # ── Helpers ───────────────────────────────────────────────────────
-    def _on_action(self, prefix: str, state: int, mode: str = "chat"):
-        """Bấm action button: đổi orb state + chế độ + pre-fill input."""
-        # Create File starts an agent straight from its dialog, so a click while
-        # an answer is still coming would start a second one -- and setting
-        # _mode here would hand the running answer to the wrong renderer.
-        if mode == "form" and self._busy():
+    def _on_action(self, label: str, prefix: str, mode: str = "chat"):
+        """A mode tile was clicked: switch to its mode, and pre-fill the input."""
+        # Not while an answer is still coming: _on_done reads _mode to render
+        # it, so switching here would hand that answer to the new mode's
+        # renderer -- and Create File, which starts an agent straight from its
+        # dialog, would start a second one.
+        if self._busy():
+            self._sync_mode_tiles()
             return
-        self._set_jarvis(state)
         self._mode = mode
+        self._sync_mode_tiles(label)
 
         if mode == "diagnose":
             if not self._db_path:
@@ -1329,6 +1184,7 @@ class ClaudeAssistantWidget(QWidget):
             self._show_diag_panel(False)
             if not self._db_path:
                 self._mode = "chat"
+                self._sync_mode_tiles()
                 self._append(
                     '<p style="color:#dc2626;margin:4px 0">'
                     '⚠️ Please select a DB file first: the form is filled from it.</p>'
@@ -1341,11 +1197,32 @@ class ClaudeAssistantWidget(QWidget):
                 self._run_create_file(request, template)
             else:
                 self._mode = "chat"
-                self._set_jarvis(0)
+                self._sync_mode_tiles()
+            return
+        elif mode == "deck":
+            self._show_diag_panel(False)
+            if not self._db_path:
+                self._mode = "chat"
+                self._sync_mode_tiles()
+                self._append(
+                    '<p style="color:#dc2626;margin:4px 0">'
+                    '⚠️ Please select a DB file first: the slides are made from it.</p>'
+                )
+                return
+            dlg = CreateDeckDialog(self, self._inp_msg.text().strip(),
+                                   _load_saved_paths().get("deck_template", ""))
+            if dlg.exec() == QDialog.Accepted:
+                request, template, slides = dlg.values()
+                self._inp_msg.clear()
+                self._run_create_deck(request, template, slides)
+            else:
+                self._mode = "chat"
+                self._sync_mode_tiles()
             return
         elif mode == "trend":
             if not self._db_path:
                 self._mode = "chat"
+                self._sync_mode_tiles()
                 self._append(
                     '<p style="color:#dc2626;margin:4px 0">'
                     '⚠️ Please select a DB file before analyzing trend data.</p>'
@@ -1357,7 +1234,7 @@ class ClaudeAssistantWidget(QWidget):
                 self._run_trend_diagnosis(symptom, data_text)
             else:
                 self._mode = "chat"
-                self._set_jarvis(0)
+                self._sync_mode_tiles()
             return
         elif mode == "web":
             # No DB check: this mode deliberately never touches the document
@@ -1382,47 +1259,35 @@ class ClaudeAssistantWidget(QWidget):
         self._inp_msg.setFocus()
 
     def _show_diag_panel(self, show: bool):
-        """Open/close the diagnosis column, taking its width from chat only.
-
-        The orb column keeps _ORB_COL_W in both states: it used to be squeezed
-        to 260 here, which quietly shrank the orb -- and with it the click target
-        on every neuron -- the moment diagnosis opened.
-        """
+        """Open/close the diagnosis column, taking its width from chat only."""
         if show:
             self._diag_panel.show()
             self._splitter.setSizes(
-                [_MODES_COL_W, _ORB_COL_W, _CHAT_COL_W_DIAG, _DIAG_COL_W]
+                [_MODES_COL_W, _CHAT_COL_W_DIAG, _DIAG_COL_W]
             )
         else:
             self._diag_panel.hide()
-            self._splitter.setSizes([_MODES_COL_W, _ORB_COL_W, _CHAT_COL_W, 0])
+            self._splitter.setSizes([_MODES_COL_W, _CHAT_COL_W, 0])
 
     def _apply_db_path(self, path: str, persist: bool = True):
         """Cập nhật state + UI + (tuỳ chọn) lưu xuống JSON. path='' = clear."""
         self._db_path = path
         self._diag_panel.set_db_path(path)
-        self._sources_panel.set_db_path(path)
 
         snap = _read_db_snapshot(path) if path else _EMPTY_DB_SNAPSHOT
         self._show_db_status(path, snap)
 
         if persist:
             _save_path("db_path", path)
-        if self._orb_view is not None:
-            self._orb_base_path = snap.base_path
-            self._doc_lookup = _build_doc_lookup(snap.files)
-            self._orb_view.set_documents(snap.total_docs, snap.files)
-            self._update_orb_legend()
-            self._clear_answer_sources()
+        self._base_path = snap.base_path
+        self._doc_lookup = _build_doc_lookup(snap.files)
 
     def _show_db_status(self, path: str, snap: _DbSnapshot) -> None:
         """Put the DB label in the state the data actually justifies.
 
         A DB that failed to open, and one that opened with nothing indexed in
-        it, must not look like a loaded DB. The orb falls back to its default
-        decorative layout in both cases -- which is denser than a real small DB
-        renders -- so a green "selected" label beside it would read as "loaded"
-        when in fact no document is reachable.
+        it, must not look like a loaded DB: a green "selected" label would read
+        as "loaded" when in fact no document is reachable.
         """
         if not path:
             text, tip, colors = "No DB selected", "", _DB_LABEL_NONE
@@ -1452,32 +1317,17 @@ class ClaudeAssistantWidget(QWidget):
         self._lbl_db_count.setText(count)
         self._lbl_db_count.setToolTip(tip)
 
-    def _update_orb_legend(self) -> None:
-        """Hand the folder breakdown to the control band under the orb."""
-        legend = self._orb_view.folder_legend if self._orb_view is not None else []
-        self._orb_controls.set_legend(legend)
-
     def _abs_source_path(self, relative_path: str) -> str:
         """Where a file the DB lists actually is on disk.
 
         `files.path` is stored relative to the BASE_PATH row, so a value taken
         straight from that column exists nowhere. Everything that opens a source
-        file resolves it here -- the orb's neurons, the cited-source cards and
-        the document codes inside an answer all read the same column, and each
-        place that joined it by hand was one more place to forget to.
+        file resolves it here.
         """
         if not relative_path or os.path.isabs(relative_path):
             return relative_path
-        return (os.path.join(self._orb_base_path, relative_path)
-                if self._orb_base_path else relative_path)
-
-    def _open_orb_file(self, name: str, relative_path: str) -> None:
-        abs_path = self._abs_source_path(relative_path)
-        if abs_path and os.path.exists(abs_path):
-            try:
-                os.startfile(abs_path)  # type: ignore[attr-defined]
-            except Exception:
-                pass
+        return (os.path.join(self._base_path, relative_path)
+                if self._base_path else relative_path)
 
     def _pick_db(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1538,105 +1388,24 @@ class ClaudeAssistantWidget(QWidget):
     def _clear_dcs(self):
         self._apply_dcs_folder("")
 
-    def _highlight_search_hits(self, keyword: str) -> None:
-        """Light up the orb neurons holding files that match the search."""
-        if self._orb_view is None:
-            return
-        keyword = _strip_mode_prefix(keyword.strip())
-        keyword = " ".join(_extract_keywords(keyword)) or keyword.strip()
-        self._hl_seq += 1
-        if not (self._db_path and keyword):
-            self._orb_view.clear_highlight()
-            self._orb_controls.set_hits(0)
-            return
-
-        seq = self._hl_seq
-        worker = _HighlightWorker(self._db_path, keyword, self)
-        worker.found.connect(lambda paths, s=seq: self._on_highlight_found(paths, s))
-        worker.finished.connect(worker.deleteLater)
-        worker.start()
-
-    def _on_highlight_found(self, paths: list, seq: int) -> None:
-        # Queries finish out of order; a superseded one must not repaint the orb.
-        if seq != self._hl_seq or self._orb_view is None:
-            return
-        self._orb_view.highlight_files(paths)
-        # Counted from the orb, not from len(paths): the query can return files
-        # this DB's orb was never built with, and the number under it has to
-        # mean the same set the gold above it does.
-        self._orb_controls.set_hits(len(self._orb_view.highlight_hits()))
-
-    def _highlight_folder(self, name: str) -> None:
-        """Light the region of the orb one legend folder occupies.
-
-        No DB query: the orb was handed every file when it was built, so a
-        folder is answered from memory and lands in the same frame as the click.
-        The sequence still moves, because a search fired a moment ago is still
-        in flight and would otherwise arrive and overwrite this.
-        """
-        if self._orb_view is None:
-            return
-        self._hl_seq += 1
-        if not name:
-            self._orb_view.clear_highlight()
-            self._orb_controls.set_hits(0)
-            return
-        self._orb_view.highlight_files(self._orb_view.folder_files(name))
-        self._orb_controls.set_hits(len(self._orb_view.highlight_hits()))
-
     # ── Answer sources (provenance) ─────────────────────────────────────
     def _show_answer_sources(self, text: str | None = None) -> None:
-        """Mark on the orb the documents the finished answer cited, so the
-        numbers in it can be traced back to a file and checked. ``text`` is the
+        """Resolve the document codes the finished answer cited, so each one
+        with a file behind it becomes a link that opens it. ``text`` is the
         answer when it is not the one just streamed -- a saved one reopened.
 
-        The search highlight is dropped at the same time: it answers a different
-        question (where the topic lives) and leaving both on would blur which
-        documents the answer actually rests on. Only when there is something to
-        drop it for, though -- an answer that cites nothing the DB holds would
-        otherwise take the gold away and put nothing in its place, leaving a
-        blank orb after a question that did find its topic."""
-        if self._orb_view is None:
-            return
+        A code that resolves to nothing stays silent on purpose: an answer may
+        legitimately cite an external standard, and flagging those would cry
+        wolf."""
         codes = _extract_doc_codes(self._resp_buffer if text is None else text)
         cited = _resolve_cited_sources(self._doc_lookup, codes) if codes else []
-
-        # Bump the sequence so a search query still in flight cannot land after
-        # this and repaint over the sources.
-        self._hl_seq += 1
-        resolved = self._orb_view.set_source_files([p for _, p in cited])
-        if resolved:
-            # Empty the control band that asked for the gold too: a box still
-            # holding a word the orb is no longer showing would be claiming a
-            # highlight it does not own.
-            self._orb_view.clear_highlight()
-            self._orb_controls.reset()
-
-        # Only files this DB actually holds are counted, so the markers on the
-        # orb and the number under it always mean the same set. A code that
-        # resolves to nothing stays silent on purpose: an answer may legitimately
-        # cite an external standard, and flagging those would cry wolf.
-        found = set(resolved)
-        shown = [(code, path) for code, path in cited if path in found]
-        # A count and a tooltip, not a card each. Every code here is already
-        # printed in the answer above and already opens its file when clicked;
-        # what the band adds is how many of them the orange markers stand for.
-        self._orb_controls.set_cited(sorted({code for code, _ in shown}))
-        # Handed to the renderer so a code in the answer text becomes a link
-        # only when there is a file behind it to open.
-        self._cited_codes = frozenset(code for code, _ in shown)
-
-    def _clear_answer_sources(self) -> None:
-        if self._orb_view is not None:
-            self._orb_view.clear_sources()
-        self._orb_controls.set_cited([])
-        self._sources_panel.clear()
+        self._cited_codes = frozenset(code for code, _ in cited)
 
     def _on_chat_anchor(self, url) -> None:
         """Click a link in an answer → open what it points at.
 
-        A document code resolves through the same lookup the orb markers and the
-        source cards use, so all three agree on which file a code names. A web
+        A document code resolves through the same lookup that made it a link,
+        so the two agree on which file a code names. A web
         source goes to the system browser: this pane renders a subset of HTML 4
         and is no place to try to show a page.
         """
@@ -1798,7 +1567,7 @@ class ClaudeAssistantWidget(QWidget):
         self._attach_bar.setVisible(bool(self._attachments))
 
     def _on_clear(self) -> None:
-        """🗑: a fresh conversation -- the transcript and the attached files go."""
+        """Clear: a fresh conversation -- the transcript and the attached files go."""
         self._clear_chat()
         self._attachments = []
         self._refresh_attach_bar()
@@ -1823,6 +1592,18 @@ class ClaudeAssistantWidget(QWidget):
         self._chat.insertHtml(html)
         self._chat.moveCursor(QTextCursor.End)
 
+    def _append_created(self, line: str, path: str, checks: list) -> None:
+        """Say which file a mode made, and what to check in it before use. In one
+        piece with a break first: insertHtml runs the first paragraph of what it is
+        given on from the last line of the chat."""
+        html = (f'<br><span style="color:#166534">✅ {_esc_html(line)}:<br>'
+                f'<b>{_esc_html(path)}</b></span>')
+        if checks:
+            items = "".join(f"<li>{_esc_html(c)}</li>" for c in checks)
+            html += ('<p style="color:#b45309;margin:8px 0 0 0"><b>Check before use:</b></p>'
+                     f'<ul style="color:#b45309;margin:0 0 8px 0">{items}</ul>')
+        self._append(html)
+
     def _clear_chat(self):
         """Empty the transcript, and forget where the open answer started.
 
@@ -1838,7 +1619,8 @@ class ClaudeAssistantWidget(QWidget):
         # Opening a saved answer replaces the chat, which would pull the
         # document out from under an answer still streaming into it.
         self._btn_history.setEnabled(not busy)
-        self._btn_send.setText("⏳" if busy else "📤  Send")
+        self._btn_send.setText("Working…" if busy else " Send")
+        self._btn_send.setIcon(QIcon() if busy else _icon("send", "#ffffff", px=15))
 
     # ── Slots ─────────────────────────────────────────────────────────
     def _on_login(self):
@@ -1905,13 +1687,13 @@ class ClaudeAssistantWidget(QWidget):
             tip = "Claude Code is signed in on this machine."
         elif state == "out":
             text = "⚠  not signed in"
-            tip = ("Click \U0001f511 Login and finish the OAuth flow in the console "
+            tip = ("Click Login and finish the OAuth flow in the console "
                    "window that opens.")
         elif state == "no_cli":
             text = "⛔  Claude CLI not found"
             tip = ("Claude Code CLI is not installed on this machine.\n"
                    f"{INSTALL_HINT}\n"
-                   "then click \U0001f511 Login.")
+                   "then click Login.")
         else:
             text = "⋯  sign-in unknown"
             tip = info.get("detail") or "Could not read `claude auth status`."
@@ -1920,6 +1702,8 @@ class ClaudeAssistantWidget(QWidget):
         self._lbl_status.setStyleSheet(
             _AUTH_STYLES.get(state, _AUTH_STYLES["unknown"]))
         self._lbl_status.setToolTip(tip)
+        # Signed in, the button has nothing to do.
+        self._btn_login.setVisible(state != "in")
 
     def _on_send(self):
         msg = self._inp_msg.text().strip()
@@ -1946,16 +1730,8 @@ class ClaudeAssistantWidget(QWidget):
                 '<p style="color:#94a3b8;font-size:11px;margin:2px 0">'
                 '📎 Attached files are not used in Web Ask — they stay attached '
                 'for the next question in another mode.</p>')
-        # The previous answer's sources belong to the previous answer, and so
-        # does anything the control band was still pointing at: the question
-        # about to be sent is what the orb answers from here.
-        self._clear_answer_sources()
-        self._orb_controls.reset()
-        # The orb highlight answers "where does this topic live in the DB", which
-        # a web question is not asking: lighting it up would claim the plant's
-        # documents had something to do with the answer.
-        if self._mode != "web":
-            self._highlight_search_hits(msg)
+        # Find Docs and Make Report only put words in front of an Ask.
+        self._sync_mode_tiles()
 
         system = self._inp_system.text().strip()
         domain_md = self._load_domain_md()
@@ -2090,6 +1866,7 @@ class ClaudeAssistantWidget(QWidget):
             outline = form_fill.outline(template)
         except Exception as exc:                        # noqa: BLE001 -- a bad file
             self._mode = "chat"
+            self._sync_mode_tiles()
             self._append(
                 '<p style="color:#dc2626;margin:4px 0"><b>Could not read the form '
                 f'{_esc_html(os.path.basename(template))}:</b> {_esc_html(exc)}</p>')
@@ -2105,9 +1882,6 @@ class ClaudeAssistantWidget(QWidget):
         self._echo_user(f"📄 {request}   ·   {os.path.basename(template)}", names)
         self._begin_turn(request, "form", template=os.path.basename(template),
                          **({"attachments": names} if names else {}))
-        self._clear_answer_sources()
-        self._orb_controls.reset()
-        self._highlight_search_hits(request)
 
         system = self._inp_system.text().strip()
         form_system = form_fill.build_system_prompt(self._db_path, self._load_domain_md())
@@ -2127,8 +1901,7 @@ class ClaudeAssistantWidget(QWidget):
     def _retry_form_json(self) -> None:
         """Ask once more for the JSON an answer left out, from that answer alone."""
         self._set_busy(True)
-        self._orb.set_active(True)
-        self._set_jarvis(2)
+        self._pulse.set_active(True)
         self._append(
             '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
             '↻ The answer had no file content the app could read — asking for it…</p>'
@@ -2156,23 +1929,97 @@ class ClaudeAssistantWidget(QWidget):
                 f'{_esc_html(exc)}</p>'
             )
             return ""
-        self._append(
-            '<p style="color:#166534;margin:6px 0">'
-            f'✅ File created from {_esc_html(os.path.basename(self._form_template))}:'
-            f'<br><b>{_esc_html(path)}</b></p>'
-        )
         notes = [str(n) for n in (spec.get("notes") or []) if str(n).strip()]
-        if warnings or notes:
-            items = "".join(f"<li>{_esc_html(w)}</li>" for w in warnings + notes)
-            self._append(
-                '<p style="color:#b45309;margin:4px 0 0 0"><b>Check before use:</b></p>'
-                f'<ul style="color:#b45309;margin:0 0 8px 0">{items}</ul>'
-            )
+        self._append_created(f"File created from {os.path.basename(self._form_template)}",
+                             path, warnings + notes)
         try:
             os.startfile(path)  # type: ignore[attr-defined]
         except Exception:
             pass
         return path
+
+    def _run_create_deck(self, request: str, template: deck.Template, slides: int) -> None:
+        """📽 Create PPT: research an equipment course, then build its slides.
+
+        The agent chooses each drawing, cuts it and looks at the cut before it
+        answers with the list of slides; _on_done has the file built.
+        """
+        self._mode = "deck"
+        self._deck_template = template
+        self._deck_retried = False
+        _save_path("deck_template", template.path)
+
+        attached = list(self._attachments)
+        self._deck_files = [*attachments.read_paths(attached), *(a.source for a in attached)]
+        names = [a.name for a in attached]
+        self._echo_user(f"📽 {request}   ·   {template.name}, about {slides} slides", names)
+        self._begin_turn(request, "deck", template=template.name, slides=slides,
+                         **({"attachments": names} if names else {}))
+
+        system = self._inp_system.text().strip()
+        deck_system = deck.build_system_prompt(self._db_path, self._load_domain_md(),
+                                               self._dcs_folder)
+        merged_system = (deck_system + "\n" + system).strip()
+        prompt = deck.build_prompt(request, slides)
+        prompt += attachments.prompt_block(attached, zoom=True)
+        options = make_options(system_prompt=self._with_tool_blocks(merged_system),
+                               db_path=self._db_path,
+                               dcs_folder=self._dcs_folder,
+                               read_paths=attachments.read_paths(attached),
+                               max_turns=deck.MAX_TURNS)
+        self._run_agent(prompt, options)
+
+    def _retry_deck_json(self) -> None:
+        """Ask once more for the slides an answer left out, from that answer alone."""
+        self._set_busy(True)
+        self._pulse.set_active(True)
+        self._append(
+            '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
+            '↻ The answer had no slides the app could read — asking for them…</p>'
+        )
+        prompt = deck.build_retry_prompt(self._resp_buffer)
+        self._resp_buffer = ""
+        options = make_options(system_prompt="You return exact JSON and nothing else.")
+        self._run_agent(prompt, options)
+
+    def _build_deck_from_buffer(self) -> None:
+        """Have the slides of the answer written; _on_deck_built ends the turn."""
+        spec = deck.extract_spec(self._resp_buffer)
+        if not spec:
+            self._append(
+                '<p style="color:#dc2626;margin:6px 0">'
+                '⚠️ Could not read the slides (JSON). Please try again.</p>'
+            )
+            self._mode = "chat"
+            self._end_turn()
+            return
+        self._set_busy(True)
+        self._pulse.set_active(True)
+        self._append('<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
+                     'Building the slides…</p>')
+        self._deck_notes = [str(n) for n in (spec.get("notes") or []) if str(n).strip()]
+        self._deck_job = _DeckBuild(spec, self._deck_template.path, self._db_path,
+                                    self._dcs_folder, self._deck_files, self)
+        self._deck_job.done.connect(self._on_deck_built)
+        self._deck_job.start()
+
+    def _on_deck_built(self, path: str, left_out: list, error: str) -> None:
+        self._set_busy(False)
+        self._pulse.set_active(False)
+        self._mode = "chat"
+        if error:
+            self._append(
+                '<p style="color:#dc2626;margin:6px 0"><b>File generation error:</b> '
+                f'{_esc_html(error)}</p>'
+            )
+        else:
+            self._append_created(f"Slides created ({self._deck_template.name})", path,
+                                 [*left_out, *self._deck_notes])
+            try:
+                os.startfile(path)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        self._end_turn(output_path=path)
 
     def _on_generate_report(self, diagnosis: dict):
         """Panel yêu cầu sinh báo cáo KV-OP từ cây nguyên nhân.
@@ -2185,7 +2032,6 @@ class ClaudeAssistantWidget(QWidget):
         symptom = str((diagnosis or {}).get("symptom") or "").strip()
         self._begin_turn(f"KV-OP report — {symptom}" if symptom else "KV-OP report",
                          "report")
-        self._set_jarvis(3)
 
         prompt = copilot.build_report_content_prompt(diagnosis)
         system = (
@@ -2203,8 +2049,7 @@ class ClaudeAssistantWidget(QWidget):
         start is recorded at the first thing that actually arrives.
         """
         self._set_busy(True)
-        self._orb.set_active(True)
-        self._set_jarvis(2)          # THINK — đang xử lý
+        self._pulse.set_active(True)
         self._response_started = False
         self._resp_buffer = ""
         self._tool_counts = {}
@@ -2215,8 +2060,6 @@ class ClaudeAssistantWidget(QWidget):
                      + chat_render.spacer_html(8))
 
     def _run_agent(self, prompt: str, options):
-        self._stream_chars = 0
-        self._stream_timer.start()        # bắt đầu nuôi orb intensity
         self._worker = AgentWorker(prompt, options)
         self._worker.text_chunk.connect(self._on_text_chunk)
         self._worker.tool_used.connect(self._on_tool_used)
@@ -2238,7 +2081,6 @@ class ClaudeAssistantWidget(QWidget):
 
     def _on_text_chunk(self, text: str):
         self._resp_buffer += text
-        self._stream_chars += len(text)   # nuôi orb intensity (throttle 200ms)
         # Streamed as plain text on purpose: markdown cannot be rendered from a
         # half-arrived table or heading. _finalize_answer replaces this whole
         # region with the rendered document once the answer is complete.
@@ -2331,23 +2173,18 @@ class ClaudeAssistantWidget(QWidget):
         self._chat.moveCursor(QTextCursor.End)
 
     def _on_done(self):
-        self._stream_timer.stop()
-        self._stream_chars = 0
         self._set_busy(False)
-        self._orb.set_active(False)
-        self._set_jarvis(1)          # FOCUS — hoàn thành
-        self._schedule_idle()        # vài giây sau tự về REST
+        self._pulse.set_active(False)
         self._inp_msg.setFocus()
         # Sources first: it resolves the cited codes against the DB, and only a
         # code that resolved is worth turning into a link in the text below.
         if self._mode == "web":
-            # A web answer rests on pages, not on this plant's drawings. Marking
-            # the orb and counting "cited documents" here would claim the
-            # documents had something to do with it, the same reason the search
-            # highlight is skipped when the question is sent.
+            # A web answer rests on pages, not on this plant's drawings: listing
+            # "cited documents" for it would claim they had something to do
+            # with it.
             self._cited_codes = frozenset()
         else:
-            self._show_answer_sources()  # orb marks the documents cited
+            self._show_answer_sources()
         self._finalize_answer()
 
         # Chẩn đoán: parse khối JSON cây nguyên nhân → đổ vào panel
@@ -2364,9 +2201,6 @@ class ClaudeAssistantWidget(QWidget):
                 data = copilot.verify_diagnosis(self._db_path, data)  # #1
                 copilot.append_history(data)                          # #5 lưu lịch sử
                 self._diag_panel.refresh_history()
-                # Diagnosis carries section, quote and a verified flag, none of
-                # which a scraped code has; replace the shallow cards with it.
-                self._sources_panel.set_sources(_diagnosis_sources(data))
             self._diag_panel.set_diagnosis(data or {})
             self._end_turn(extra={"diagnosis": data} if data else None)
         elif self._mode == "report":
@@ -2385,6 +2219,12 @@ class ClaudeAssistantWidget(QWidget):
                 return
             self._mode = "chat"
             self._end_turn(output_path=self._render_form_from_buffer())
+        elif self._mode == "deck":
+            if deck.extract_spec(self._resp_buffer) is None and not self._deck_retried:
+                self._deck_retried = True
+                self._retry_deck_json()
+                return
+            self._build_deck_from_buffer()
         elif self._mode == "web":
             # Stays in web mode: unlike a report or a card, a web question is
             # something people ask several of in a row. Ends the turn itself,
@@ -2421,20 +2261,17 @@ class ClaudeAssistantWidget(QWidget):
             f'{mark} {safe}</p>'
         )
 
-        # Cards carry the audit per source, where the single line above can only
-        # carry the count. A page nobody opened says so on its own card.
-        cards = [
-            CitedSource(code=self._source_label(s), url=s.url,
-                        verified=s.opened, quote=s.note)
-            for s in audited
-        ]
-        self._sources_panel.set_sources(cards)
-        self._end_turn(extra={"verdict": line, "level": level,
-                              "sources": [c._asdict() for c in cards]})
+        # The line above names the cited pages nobody opened, by their number in
+        # the answer's SOURCES block. The audit is kept with the saved answer in
+        # the form the source cards stored it in.
+        kept = [{"code": self._source_label(s), "path": "", "section": "",
+                 "quote": s.note, "verified": s.opened, "url": s.url}
+                for s in audited]
+        self._end_turn(extra={"verdict": line, "level": level, "sources": kept})
 
     @staticmethod
     def _source_label(src) -> str:
-        """"[n] Title" for a card head, falling back to the domain."""
+        """"[n] Title" for a cited page, falling back to the domain."""
         title = (src.title or src.domain or src.url)[:120]
         return f"[{src.n}] {title}" if src.n else title
 
@@ -2446,8 +2283,7 @@ class ClaudeAssistantWidget(QWidget):
         nothing of the one before it.
         """
         self._set_busy(True)
-        self._orb.set_active(True)
-        self._set_jarvis(1)
+        self._pulse.set_active(True)
         self._append(
             '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
             '↻ That answer cited nothing — asking again, with sources…</p>'
@@ -2551,8 +2387,7 @@ class ClaudeAssistantWidget(QWidget):
     def _retry_diagnosis_json(self):
         """#3 — yêu cầu Claude định dạng lại khối JSON từ câu trả lời trước."""
         self._set_busy(True)
-        self._orb.set_active(True)
-        self._set_jarvis(2)
+        self._pulse.set_active(True)
         self._append(
             '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
             '↻ Reformatting result…</p>'
@@ -2573,12 +2408,12 @@ class ClaudeAssistantWidget(QWidget):
         self._append(
             f'<p style="color:#dc2626;margin:4px 0"><b>Error:</b> {safe}</p>'
         )
-        self._stream_timer.stop()
-        self._stream_chars = 0
         self._set_busy(False)
-        self._orb.set_active(False)
-        self._set_jarvis(4)          # OVERLOAD — lỗi
-        self._schedule_idle(8000)    # lỗi giữ lâu hơn rồi mới về REST
+        self._pulse.set_active(False)
+        # These start from a dialog or a button, not from a typed question: left
+        # in one, the next question typed would be taken for its missing JSON.
+        if self._mode in ("form", "deck", "report"):
+            self._mode = "chat"
         # Kept only when part of an answer arrived before the error; a turn
         # that failed before saying anything holds nothing worth reopening.
         self._end_turn(status="error", error=msg)
@@ -2606,8 +2441,12 @@ class ClaudeAssistantWidget(QWidget):
         The cited documents are resolved here, with the revision each is at
         now, so that reopening the answer later can tell whether any of them
         has been superseded since.
+
+        Every question ends here, whatever its mode and however it ended, so the
+        lit tile is set here to the mode the next question goes to.
         """
         turn, self._turn = self._turn, None
+        self._sync_mode_tiles()
         if turn is None:
             return
         answer = "\n\n".join(turn["parts"]).strip()
@@ -2662,7 +2501,8 @@ class ClaudeAssistantWidget(QWidget):
         self._history_popup.show_above(self._btn_history, self._chat.width())
 
     def _busy(self) -> bool:
-        return self._worker is not None and self._worker.isRunning()
+        return any(job is not None and job.isRunning()
+                   for job in (self._worker, self._deck_job))
 
     def _show_saved_turn(self, turn_id: int) -> None:
         """Put a saved question and its answer back in the chat, at no cost.
@@ -2687,8 +2527,6 @@ class ClaudeAssistantWidget(QWidget):
         db = rec.get("db_path") or ""
 
         self._clear_chat()
-        self._clear_answer_sources()
-        self._orb_controls.reset()
 
         when = datetime.fromtimestamp(rec["asked_at"]).strftime("%d-%m-%Y %H:%M")
         where = (os.path.basename(db) if db
@@ -2701,8 +2539,8 @@ class ClaudeAssistantWidget(QWidget):
                                                 extra.get("attachments") or ())
                      + chat_render.spacer_html(8))
 
-        # Code links and orb markers resolve against the DB loaded now, the
-        # same as for a fresh answer.
+        # Code links resolve against the DB loaded now, the same as for a fresh
+        # answer.
         if mode == "web":
             self._cited_codes = frozenset()
         else:
@@ -2741,19 +2579,11 @@ class ClaudeAssistantWidget(QWidget):
             colour = {"ok": "#166534", "warn": "#b45309"}.get(extra.get("level"), "#dc2626")
             notes.append(f'<p style="color:{colour};font-size:11px;margin:2px 0">'
                          f'{_esc_html(extra["verdict"])}</p>')
-            cards = []
-            for s in extra.get("sources") or []:
-                try:
-                    cards.append(CitedSource(**s))
-                except TypeError:
-                    pass
-            self._sources_panel.set_sources(cards)
 
         diag = extra.get("diagnosis")
         if isinstance(diag, dict) and diag.get("causes"):
             self._show_diag_panel(True)
             self._diag_panel.set_diagnosis(diag)
-            self._sources_panel.set_sources(_diagnosis_sources(diag))
         elif self._mode != "diagnose":
             # A cause tree left open from another saved diagnosis is not this
             # answer's; in Diagnose mode the panel is the mode's own and stays.
@@ -2792,25 +2622,19 @@ class ClaudeAssistantWidget(QWidget):
                     f'✓ The {n} cited document{"s are" if n > 1 else " is"} still at '
                     'the latest revision.</p>')
 
-        links = []
+        # The calls the answer made are not listed: the chip above it counts
+        # them, and its document codes are the citations.
         if mode in _REASKABLE:
-            links.append(f'<a href="hist:ask:{turn_id}" style="color:#2563eb">'
-                         '↻ Ask again</a>')
-        n_tools = len(rec.get("tools") or [])
-        if n_tools:
-            links.append(f'<a href="hist:tools:{turn_id}" style="color:#2563eb">'
-                         f'🔎 Show the {n_tools} tool call{"s" if n_tools > 1 else ""}</a>')
-        if links:
             notes.append('<p style="font-size:12px;margin:6px 0">'
-                         + " &nbsp;·&nbsp; ".join(links) + '</p>')
+                         f'<a href="hist:ask:{turn_id}" style="color:#2563eb">'
+                         '↻ Ask again</a></p>')
 
         if notes:
             self._append("".join(notes) + chat_render.spacer_html(10))
         self._chat.moveCursor(QTextCursor.Start)
 
     def _on_history_link(self, href: str) -> None:
-        """hist:ask:<id> asks the saved question again; hist:tools:<id> lists
-        the calls the saved answer made."""
+        """hist:ask:<id> asks the saved question again."""
         try:
             _scheme, action, tid = href.split(":", 2)
             rec = history.load(int(tid))
@@ -2826,15 +2650,3 @@ class ClaudeAssistantWidget(QWidget):
             self._show_diag_panel(mode == "diagnose")
             self._inp_msg.setText(rec.get("question") or "")
             self._on_send()
-        elif action == "tools":
-            lines = [_tool_line(name, args if isinstance(args, dict) else {})
-                     for name, args in (rec.get("tools") or [])]
-            rows = "".join(
-                f'<p style="font-family:Consolas,monospace;font-size:11px;'
-                f'color:#334155;margin:1px 0">{i}. {_esc_html(line)}</p>'
-                for i, line in enumerate(lines, 1))
-            self._chat.moveCursor(QTextCursor.End)
-            self._append(
-                '<p style="color:#475569;font-size:11px;margin:6px 0 2px 0">'
-                f'<b>Tool calls ({len(lines)})</b></p>' + rows
-                + chat_render.spacer_html(10))

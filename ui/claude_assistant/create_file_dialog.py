@@ -3,19 +3,23 @@
 What the file should say, and which of the user's forms to say it in. The list
 of forms re-ranks as the request is typed (form_fill.rank), best match first,
 so the form is usually picked by the time the sentence is finished. A form the
-user clicks stays picked while they go on typing.
+user clicks stays picked while they go on typing. The only button over the list
+adds a form; a right-click on one edits its words, shows it in its folder or
+removes it, since those are seldom needed.
 """
 from __future__ import annotations
 
 import os
+import subprocess
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QFile, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
+from ui import icons
 from ui.claude_assistant import form_fill
 
 _KIND_ICON = {"docx": "📝", "xlsx": "📊", "pdf": "📕"}
@@ -32,6 +36,62 @@ _KIND_HINT = {
 
 _COMMON_HINT = ("The content is researched in the selected DB. Permit, work order "
                 "and lock numbers, names, dates and signatures are left blank.")
+
+_KEYWORDS_PROMPT = ("Words you would type to find {} (any language),\n"
+                    "e.g. cô lập, LOTO, isolation certificate:")
+
+
+def _recycles(path: str) -> bool:
+    """Whether a delete there goes to the Recycle Bin. Windows keeps one only on
+    fixed drives: on a network share or a USB stick a delete is for good, and a
+    release run from a shared drive keeps its forms beside it."""
+    if os.name != "nt":
+        return True
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    if not drive or drive.startswith("\\\\"):        # a UNC path is a share
+        return False
+    import ctypes
+    DRIVE_FIXED = 3
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == DRIVE_FIXED
+
+
+def show_in_folder(path: str, folder: str) -> None:
+    """Explorer with the file selected in it, or the library folder itself."""
+    if path and os.name == "nt" and os.path.isfile(path):
+        try:
+            # /select takes the path glued to its comma, as one argument.
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+            return
+        except OSError:
+            pass
+    QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+
+def remove_file(parent, path: str, title: str, library: str, program: str) -> bool:
+    """Ask, then take a file out of a library folder. True when it is gone."""
+    name = os.path.basename(path)
+    recycles = _recycles(path)
+    where = ("It is moved to the Recycle Bin." if recycles else
+             "It is deleted for good: the drive it is on has no Recycle Bin.")
+    if QMessageBox.question(
+            parent, title, f"Remove {name} from {library}?\n\n{where}",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        return False
+    try:
+        if recycles:
+            QFile.moveToTrash(path)
+        else:
+            os.remove(path)
+    except OSError:
+        pass
+    # Checked by the file, not by what the call returned: the shell can report
+    # success for a file Word holds open and leave it where it was.
+    if os.path.exists(path):
+        QMessageBox.warning(
+            parent, title, f"Could not remove {name}.\n"
+            f"If it is open in {program}, close it and try again.")
+        return False
+    return True
 
 
 class CreateFileDialog(QDialog):
@@ -61,21 +121,13 @@ class CreateFileDialog(QDialog):
         btn_add = QPushButton("➕ Add form…")
         btn_add.setToolTip("Copy a Word, Excel or PDF form into your library.")
         btn_add.clicked.connect(lambda: self._on_add())
-        btn_desc = QPushButton("✏ Describe…")
-        btn_desc.setToolTip(
-            "The words the selected form is found by. Write the words you would type\n"
-            "for it, in any language: 'cô lập, LOTO, isolation' finds an English\n"
-            "isolation certificate from a Vietnamese request.")
-        btn_desc.clicked.connect(lambda: self._on_describe())
-        btn_folder = QPushButton("📂 Folder")
-        btn_folder.setToolTip("Open the folder your forms are kept in.")
-        btn_folder.clicked.connect(lambda: self._on_folder())
-        for b in (btn_add, btn_desc, btn_folder):
-            head.addWidget(b)
+        head.addWidget(btn_add)
         lay.addLayout(head)
 
         self.list = QListWidget()
         self.list.setAlternatingRowColors(True)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._on_menu)
         self.list.itemClicked.connect(self._on_pick)
         self.list.itemDoubleClicked.connect(lambda _item: self._on_ok())
         self.list.currentItemChanged.connect(lambda *_: self._update_hint())
@@ -137,7 +189,7 @@ class CreateFileDialog(QDialog):
                 text += f"\n        {t.desc}"
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, t.path)
-            item.setToolTip(t.path)
+            item.setToolTip(f"{t.path}\nRight-click: edit keywords, show in folder, remove.")
             self.list.addItem(item)
             if t.name == self._picked or (select is None and not self._picked):
                 select = item
@@ -174,9 +226,7 @@ class CreateFileDialog(QDialog):
             return
         first = " ".join(form_fill.head_text(src, 90).split()[:12])
         desc, ok = QInputDialog.getText(
-            self, "Describe the form",
-            "Words you would type to find this form (any language),\n"
-            "e.g. cô lập, LOTO, isolation certificate:",
+            self, "Keywords for the form", _KEYWORDS_PROMPT.format("this form"),
             text=first)
         if not ok:
             return
@@ -188,27 +238,56 @@ class CreateFileDialog(QDialog):
         self._picked = os.path.basename(dest)
         self._reload()
 
-    def _on_describe(self) -> None:
-        path = self._selected()
-        if not path:
-            return
+    def _on_menu(self, pos) -> None:
+        item = self.list.itemAt(pos)
+        path = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        menu = QMenu(self)
+
+        def act(icon_name: str, label: str):
+            # No theme styles QMenu: it keeps the light native look and a dark ink.
+            return menu.addAction(icons.icon(icon_name, icons.INK_NATIVE, 16), label)
+
+        if path:
+            # The form the menu is for is the one picked, as a left click picks it.
+            self.list.setCurrentItem(item)
+            self._picked = os.path.basename(path)
+            actions = {act("square-pen", "Edit keywords…"): self._on_keywords,
+                       act("folder-open", "Show in folder"): self._show_in_folder}
+            menu.addSeparator()
+            actions[act("trash-2", "Remove from library…")] = self._on_remove
+        else:
+            # Below the forms, or with none yet: the folder, to copy forms into.
+            actions = {act("folder-open", "Open the forms folder"): self._show_in_folder}
+        chosen = menu.exec(self.list.viewport().mapToGlobal(pos))
+        if chosen in actions:
+            actions[chosen](path)
+
+    def _on_keywords(self, path: str) -> None:
         name = os.path.basename(path)
         current = next((t.desc for t in self._templates if t.name == name), "")
         desc, ok = QInputDialog.getText(
-            self, "Describe the form",
-            f"Words you would type to find {name}:", text=current)
+            self, "Keywords for the form", _KEYWORDS_PROMPT.format(name), text=current)
         if not ok:
             return
         try:
             form_fill.set_description(name, desc)
         except OSError as exc:
-            QMessageBox.warning(self, "Describe the form", f"Could not save:\n{exc}")
+            QMessageBox.warning(self, "Keywords for the form", f"Could not save:\n{exc}")
             return
         self._picked = name
         self._reload()
 
-    def _on_folder(self) -> None:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(form_fill.templates_dir()))
+    def _show_in_folder(self, path: str) -> None:
+        show_in_folder(path, form_fill.templates_dir())
+
+    def _on_remove(self, path: str) -> None:
+        if not remove_file(self, path, "Remove a form", "your forms", "Word or Excel"):
+            return
+        name = os.path.basename(path)
+        form_fill.forget(name)
+        if self._picked == name:
+            self._picked = ""
+        self._reload()
 
     # ── result ──
 
