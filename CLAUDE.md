@@ -19,7 +19,7 @@ python Finding9.py                    # run the app; no CLI arguments; Ctrl+C is
 
 **Building a release** (PyInstaller or Nuitka): load the `build-release` skill (`.claude/skills/build-release/SKILL.md`) first — it holds the commands, the release layout, what has to be copied beside the exe by hand, and the traps of the frozen paths. Check any packaged build with `<exe> --selftest`.
 
-OCR recognises text with PaddleOCR's English model, `models/ocr/en_PP-OCRv4_rec_mobile.onnx` (7.6 MB, gitignored — `paths.ocr_rec_model()` says where it comes from). A fresh clone has to fetch it; without it OCR falls back to RapidOCR's bundled Chinese recogniser, which runs English words together, and Create DB's OCR notice says the model is missing. The build ships it with `--add-data "models/ocr;models/ocr"`.
+OCR recognises text with PP-OCRv6 medium and the English PP-OCRv4 together (`core/CLAUDE.md`, OCR): three files in `models/ocr/` (84 MB, gitignored — `paths.OCR_MODEL_FILES` says where they come from). A fresh clone has to fetch them; without v6 the v4 one reads alone, without either OCR falls back to RapidOCR's bundled Chinese recogniser, which runs English words together, and Create DB's OCR notice names what is missing. The build ships them with `--add-data "models/ocr;models/ocr"`.
 
 **There is no test suite, no linter and no packaging config.** No `pytest`, `pyproject.toml`, `setup.cfg` or `tox.ini` exists anywhere in the tree. Do not invent a test command. The two checks actually used here are:
 

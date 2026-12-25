@@ -150,24 +150,39 @@ def migrate_user_data() -> None:
         except OSError:
             pass
 
-# ── OCR recognition model for English text ────────────────────────
-# RapidOCR ships only PaddleOCR's Chinese recogniser, which runs English words
-# together ("checklistwillbefilledout"). en_PP-OCRv4 read 96% of the words of a
-# test set against 81%. It is a 7.6 MB binary, so it is not in git: it lives in
-# models/ocr/ beside the app (from source: the repo root), or inside a packaged
-# build via --add-data. Source: modelscope.cn/models/RapidAI/RapidOCR,
+# ── OCR recognition models ────────────────────────────────────────
+# Three files in models/ocr/ beside the app (from source: the repo root), or
+# inside a packaged build via --add-data. They are binaries, so not in git.
+#
+# PP-OCRv6 medium (77 MB) reads the pages: on lines of real scans that it and
+# en_PP-OCRv4 read differently, judged blind, it was right on 38 of 50 and v4
+# on 16. Its two files are PaddlePaddle's own, renamed only: inference.onnx and
+# inference.yml (which holds its character list) of
+# huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx.
+#
+# en_PP-OCRv4 (7.6 MB) reads the lines holding Vietnamese again, because v6 has
+# no letters with two marks and drops them (core/ocr_engine.py), and reads
+# everything when v6 is not installed. RapidOCR itself ships only
+# PaddleOCR's Chinese recogniser, which runs English words together
+# ("checklistwillbefilledout"): 81% of the words of a test set to v4's 96%.
+# Source: modelscope.cn/models/RapidAI/RapidOCR,
 # onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx.
-OCR_REC_MODEL_NAME = "en_PP-OCRv4_rec_mobile.onnx"
+OCR_MODEL_FILES = {
+    "v6": "PP-OCRv6_medium_rec.onnx",
+    "v6_keys": "PP-OCRv6_medium_rec.yml",
+    "v4": "en_PP-OCRv4_rec_mobile.onnx",
+}
 
 
-def ocr_rec_model():
-    """Path of the English OCR recognition model, or None when it is not installed."""
+def ocr_model(which):
+    """Path of an OCR recognition model file (a key of OCR_MODEL_FILES), or None
+    when it is not installed."""
     places = [APP_DIR]
     bundled = bundle_dir()
     if bundled and bundled not in places:
         places.append(bundled)
     for base in places:
-        path = os.path.join(base, "models", "ocr", OCR_REC_MODEL_NAME)
+        path = os.path.join(base, "models", "ocr", OCR_MODEL_FILES[which])
         if os.path.isfile(path):
             return path
     return None

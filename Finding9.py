@@ -76,10 +76,11 @@ nvidia/*/bin dirs (under _MEIPASS) to PATH at startup, so once those DLLs are
 present the GPU is used with no further wiring. Shipping them is optional:
 leave them out for a smaller CPU-only build.
 
-models/ocr/en_PP-OCRv4_rec_mobile.onnx is PaddleOCR's English recogniser, used
-in place of RapidOCR's Chinese one (which runs English words together). It is
-gitignored, so a fresh clone must fetch it first -- see paths.ocr_rec_model.
-Without it OCR still works, on the Chinese recogniser, and Create DB says so.
+models/ocr/ holds PaddleOCR's text recognisers, PP-OCRv6 medium (77 MB) and the
+English PP-OCRv4, used in place of RapidOCR's Chinese one (which runs English
+words together). They are gitignored, so a fresh clone must fetch them first --
+see paths.OCR_MODEL_FILES. Without them OCR still works, on the Chinese
+recogniser, and Create DB says so.
 
 
 """
@@ -155,7 +156,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
     import paths
     if paths.is_frozen():
         _brain = os.path.join(paths.bundle_dir() or paths.APP_DIR, "DATABRAIN.md")
-        _ocr = paths.ocr_rec_model()
+        _ocr = [paths.ocr_model(_k) for _k in paths.OCR_MODEL_FILES]
         _web = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
         # The chrome.exe Playwright will launch, as Playwright itself names it:
         # a build once shipped the Chromium folder with no .exe or .dll in it.
@@ -167,7 +168,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
             _chrome = f"<{type(_e).__name__}: {_e}>"
         for _k, _p, _ok in (("program_exe", paths.program_exe(), os.path.isfile(paths.program_exe())),
                             ("DATABRAIN.md", _brain, os.path.isfile(_brain)),
-                            ("ocr_model", _ocr or "", bool(_ocr)),
+                            ("ocr_models", ", ".join(_p or "missing" for _p in _ocr), all(_ocr)),
                             ("ms-playwright", _web, os.path.isdir(_web)),
                             ("chromium", _chrome, os.path.isfile(_chrome))):
             _report[_k] = ("ok " + _p) if _ok else f"FAIL: not found ({_p or 'unset'})"

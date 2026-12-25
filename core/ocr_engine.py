@@ -6,24 +6,58 @@ importing this module costs nothing and a machine without RapidOCR just uses
 Tesseract. RapidOCR reuses the onnxruntime-gpu already installed for the semantic
 layer, so no PaddlePaddle framework is pulled in.
 
-Recognition uses PaddleOCR's English model (paths.ocr_rec_model) when it is
-installed. RapidOCR's bundled recogniser is the Chinese one, which drops the
-spaces between English words -- "checklistwillbefilledout" -- so those words
-cannot be searched; on a test set it read 81% of the words to the English
-model's 96%. Without the model file OCR still runs, on the Chinese recogniser,
-and the notice says so.
+Text is *found* by PP-OCRv4's detector, the one RapidOCR ships: v6's, tried
+beside it, lost tags on drawings. It is *read* by PP-OCRv6 medium with the
+English PP-OCRv4 beside it (_TwoReaders), or by the English one alone when v6 is
+not installed (paths.OCR_MODEL_FILES says where the files come from). RapidOCR's
+bundled recogniser is the Chinese one, which drops the spaces between English
+words -- "checklistwillbefilledout" -- so those words cannot be searched. Without
+any model file OCR still runs, on that one, and the notice says so.
+
+generation() numbers the reader in use, so a database can remember which one
+read a file and Create DB can offer to read old scans again with a better one.
 """
 
+import re
+import unicodedata
+
+READER_NONE, READER_V4, READER_V6 = 0, 1, 2   # what generation() returns
+
 _rapid = None
+_generation = READER_NONE      # of the engine in _rapid
 
 
-def english_model():
-    """Path of the English recognition model, or None when it is not installed."""
+def _model(which):
+    """Path of a recognition model file, or None when it is not installed."""
     try:
         import paths
     except ImportError:          # run as a script from inside core/
         return None
-    return paths.ocr_rec_model()
+    return paths.ocr_model(which)
+
+
+def _missing() -> list:
+    """The recognition model files that are not installed."""
+    try:
+        from paths import OCR_MODEL_FILES as files
+    except ImportError:
+        return []
+    return ["models/ocr/" + files[k] for k in files if not _model(k)]
+
+
+def generation(load=False) -> int:
+    """Which reader OCR uses here: READER_V6, READER_V4, or READER_NONE for
+    Tesseract and for the bundled Chinese model. Once the engine is loaded this
+    is what really loaded, not what the files promise; load=True loads it."""
+    if not use_paddle():
+        return READER_NONE
+    if load:
+        _get_rapid()
+    if _rapid is not None:
+        return _generation
+    if not _model("v4"):
+        return READER_NONE
+    return READER_V6 if _model("v6") and _model("v6_keys") else READER_V4
 
 
 def _cuda_setup():
@@ -60,14 +94,19 @@ def engine_label() -> str:
 def advice() -> tuple:
     """(engine, message) for a UI notice about which OCR will run."""
     if use_paddle():
-        if english_model():
+        reader = generation()
+        if reader == READER_V6:
             return ("PaddleOCR",
-                    "GPU detected - OCR uses PaddleOCR (English model), far better on "
+                    "GPU detected - OCR uses PaddleOCR (PP-OCRv6 medium), far better on "
                     "scanned, rotated and title-block text.")
+        if reader == READER_V4:
+            return ("PaddleOCR",
+                    "GPU detected - OCR uses PaddleOCR (PP-OCRv4 English). The better "
+                    "PP-OCRv6 reader is missing: " + ", ".join(_missing()) + ".")
         return ("PaddleOCR",
-                "GPU detected - OCR uses PaddleOCR, but the English model is missing "
-                "(models/ocr/en_PP-OCRv4_rec_mobile.onnx): English words may run "
-                "together and be hard to search.")
+                "GPU detected - OCR uses PaddleOCR, but its English models are missing ("
+                + ", ".join(_missing()) + "): English words may run together and be "
+                "hard to search.")
     if gpu_available() and not rapidocr_available():
         return ("Tesseract",
                 "GPU present but RapidOCR is not installed - OCR uses Tesseract "
@@ -106,8 +145,102 @@ def _float32_normalise():
     DetPreProcess._float32 = True
 
 
+# The letters by which a line gives itself away as Vietnamese: v6 writes the ones
+# with one mark and leaves out those with two (it has no letter for them).
+_ACCENTED = re.compile("[\u00c0-\u00d6\u00d9-\u00dd\u00e0-\u00f6\u00f9-\u00fd"
+                       "\u0100-\u017f\u01a0\u01a1\u01af\u01b0]")
+_CJK = re.compile("[\u3040-\u30ff\u3400-\u9fff]")
+# Full-width forms and typographic signs, as the keyboard types them: v6 writes
+# them where the page has them, v4 never could, and a search is typed.
+_PLAIN = {c: chr(c - 0xFEE0) for c in range(0xFF01, 0xFF5F)}
+_PLAIN.update({ord(k): v for k, v in {
+    "\u00d7": "x", "\u2212": "-", "\u2013": "-", "\u2014": "-", "\u2018": "'",
+    "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2032": "'", "\u2033": '"',
+    "\u2103": "\u00b0C", "\u2109": "\u00b0F", "\u3000": " "}.items()})
+
+
+def _unaccented(text) -> str:
+    text = unicodedata.normalize("NFD", text.replace("\u0110", "D").replace("\u0111", "d"))
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def _letters(text) -> int:
+    return sum(c.isalnum() for c in text)
+
+
+def _plain(text) -> str:
+    """v6's reading of a line as it goes into the index. A line that is one
+    Chinese character is a drawing's symbol or a table's rule, not text."""
+    text = text.translate(_PLAIN)
+    return "" if len(text.strip()) == 1 and _CJK.search(text) else text
+
+
+class _TwoReaders:
+    """PP-OCRv6 medium for every line, and PP-OCRv4 English for the lines v6
+    finds Vietnamese in. Stands in for RapidOCR's text_rec.
+
+    v6 has no letter with two marks (Ệ, Ố, Ự ...) and leaves it out: "HE THONG"
+    came out "H THONG", which no search finds. v4 writes the same line without
+    any marks, which is how the index holds Vietnamese anyway. Measured on 25
+    pages with a Vietnamese text layer, words found again: v4 89.7%, v6 alone
+    50.6%, the two together 88.8%, with English words and numbers read as well
+    as by v6. Of a line read twice, the reading with more letters is kept; v6's,
+    when kept, loses its marks too, so a stray one ("STÉP 5") does no harm.
+    On English pages next to nothing is read twice (15 of 12,935 scanned lines).
+    """
+
+    def __init__(self, main, english):
+        self.main, self.english = main, english
+
+    @property
+    def rec_batch_num(self):
+        return self.main.rec_batch_num
+
+    @rec_batch_num.setter
+    def rec_batch_num(self, n):
+        self.main.rec_batch_num = self.english.rec_batch_num = n
+
+    def __call__(self, img_list, return_word_box=False):
+        if not isinstance(img_list, list):
+            img_list = [img_list]
+        lines, seconds = self.main(img_list, return_word_box)
+        lines = [(_plain(line[0]), *line[1:]) for line in lines]
+        again = [i for i, line in enumerate(lines) if _ACCENTED.search(line[0])]
+        if again:
+            second, more = self.english([img_list[i] for i in again], return_word_box)
+            seconds += more
+            for i, other in zip(again, second):
+                bare = _unaccented(lines[i][0])
+                lines[i] = (tuple(other) if _letters(other[0]) > _letters(bare)
+                            else (bare, *lines[i][1:]))
+        return lines, seconds
+
+
+def _v6_reader(use_cuda):
+    """PP-OCRv6 medium's recogniser, ready to use."""
+    import numpy as np
+    import yaml
+    from rapidocr_onnxruntime.ch_ppocr_rec import TextRecognizer
+    from rapidocr_onnxruntime.ch_ppocr_rec.utils import CTCLabelDecode
+    from rapidocr_onnxruntime.utils import OrtInferSession
+
+    with open(_model("v6_keys"), encoding="utf-8") as f:
+        config = yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    reader = TextRecognizer.__new__(TextRecognizer)   # its __init__ wants the characters
+    reader.session = OrtInferSession({"model_path": _model("v6"), "use_cuda": use_cuda})
+    reader.postprocess_op = CTCLabelDecode(
+        character=[str(c) for c in config["PostProcess"]["character_dict"]])
+    reader.rec_batch_num, reader.rec_image_shape = 6, [3, 48, 320]
+    # On the GPU a session whose first batch is a large one fails for good, with
+    # a cuDNN error about a node that is not the culprit (onnxruntime 1.20.2,
+    # and 1.22 and 1.23 too). One small blank line first, and 755 batches of
+    # every size went through.
+    reader.session.session.run(None, {"x": np.zeros((1, 3, 48, 320), np.float32)})
+    return reader
+
+
 def _get_rapid():
-    global _rapid
+    global _rapid, _generation
     if _rapid is None:
         _cuda_setup().setup()   # CUDA wheel DLLs on PATH before the sessions build
         _float32_normalise()
@@ -117,21 +250,36 @@ def _get_rapid():
         # the global use_cuda= is ignored by this build. Verified: det/cls/rec
         # sessions get CUDAExecutionProvider only with these.
         kw = dict(det_use_cuda=use_cuda, cls_use_cuda=use_cuda, rec_use_cuda=use_cuda)
-        model = english_model()
-        if model:
-            kw["rec_model_path"] = model   # its character list is embedded in the file
+        english = _model("v4")
+        if english:
+            kw["rec_model_path"] = english   # its character list is embedded in the file
         try:
-            _rapid = RapidOCR(**kw)
+            engine = RapidOCR(**kw)
+            reader = READER_V4 if english else READER_NONE
         except Exception:
-            _rapid = RapidOCR()
+            engine, reader = RapidOCR(), READER_NONE
+        if reader == READER_V4 and use_cuda and _model("v6") and _model("v6_keys"):
+            try:
+                engine.text_rec = _TwoReaders(_v6_reader(use_cuda), engine.text_rec)
+                reader = READER_V6
+            except Exception as e:        # the English one reads on, and generation() says so
+                print(f"[OCR] PP-OCRv6 not loaded, reading with PP-OCRv4: {e}")
         # RapidOCR shrinks any image whose long side passes 2,000 px before it
         # looks for text. Measured on text-layer pages rendered at 200 dpi:
         # A4 (2,339 px) read 92.4% of the words shrunk and 98.2% whole; A3 read
         # 71.9% shrunk, 67.2% whole (and VRAM rose to 7.8 GB) but 96.2% in
         # tiles; an A1 drawing read next to nothing whole. So a page up to
         # SINGLE_MAX is read whole and unshrunk, anything larger in tiles.
-        _rapid.max_side_len = SINGLE_MAX
+        engine.max_side_len = SINGLE_MAX
+        # RapidOCR drops every line after the first 1,000 of an image. A dense A3
+        # list has more in one tile: 2,548 of its 3,483 numbers were read, 3,482
+        # with this.
+        engine.text_det.postprocess_op.max_candidates = MAX_LINES
+        _rapid, _generation = engine, reader
     return _rapid
+
+
+MAX_LINES = 3000                  # text lines read from one image or tile
 
 
 SINGLE_MAX = 2400                 # an A4 page at 200 dpi is 2,339 px

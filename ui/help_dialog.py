@@ -793,6 +793,14 @@ del install.cmd</pre>
         For a database built earlier, run Create DB once with <b>Incremental</b> and <b>OCR</b> ticked:
         only the damaged pages are read again, and the Done message says how many.</p>
 
+        <h3>Reading old scans again</h3>
+        <p>Scanned pages are now read by a better OCR model (PP-OCRv6). A database built earlier keeps
+        what the older one read until you tick <b>Read old scans again</b> in Create DB, with
+        <b>Incremental</b> and <b>OCR</b> ticked: its scanned pages are read again and put in place,
+        drawings and text pages are left as they are. It reads about 2,000 pages an hour on an RTX 4060,
+        so run it overnight and press <b>Stop</b> in the morning: the pages read are kept, and the next
+        build with it ticked carries on. The Done message says how many documents are left.</p>
+
         <h3>Library report</h3>
         <p><b>Tools → Create DB → Library report</b> writes an Excel workbook about the folder a database
         was built from: the files kept twice (which copy to keep, and the folders that are mostly copies),
