@@ -18,7 +18,7 @@ import paths
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QButtonGroup,
-    QPushButton, QToolButton, QLabel, QLineEdit, QTextEdit, QFileDialog,
+    QPushButton, QToolButton, QLabel, QLineEdit, QFileDialog,
     QDialog, QMessageBox, QSizePolicy, QTextBrowser, QApplication,
 )
 from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QThread, QUrl, Signal
@@ -34,8 +34,9 @@ from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
 from ui.claude_assistant import (attachments, chat_render, copilot, form_fill,
-                                 history, trend_import, web_research)
+                                 history, trend_chart, web_research)
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
+from ui.claude_assistant.trend_dialog import TrendDataDialog
 from ui.claude_assistant import logic_diagram
 
 
@@ -459,113 +460,6 @@ class AuthStatusWorker(QThread):
             return
         data["state"] = "in" if data.get("loggedIn") else "out"
         self.done.emit(data)
-
-
-class TrendDataDialog(QDialog):
-    """Dialog dán dữ liệu trend/log nhiều dòng + mô tả triệu chứng để chẩn đoán."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("📈 Trend / Log Data Analysis")
-        self.resize(580, 440)
-
-        lay = QVBoxLayout(self)
-        lay.setSpacing(6)
-
-        lbl_sym = QLabel("Fault symptom (short description):")
-        self.inp_symptom = QLineEdit()
-        self.inp_symptom.setPlaceholderText("e.g. IDF-A bearing vibration rising")
-        lay.addWidget(lbl_sym)
-        lay.addWidget(self.inp_symptom)
-
-        head = QHBoxLayout()
-        head.setSpacing(6)
-        head.addWidget(QLabel("Trend / log data (paste, or import CSV):"))
-        head.addStretch()
-        self.btn_import = QPushButton("📂 Import CSV…")
-        self.btn_import.setToolTip(
-            "Read one or more .csv / .tsv / .txt exports.\n"
-            "A long export is thinned to fit the prompt — rows are taken across "
-            "the whole time span and the highest/lowest values are always kept."
-        )
-        self.btn_import.clicked.connect(lambda: self._on_import())
-        head.addWidget(self.btn_import)
-        lay.addLayout(head)
-
-        self.inp_data = QTextEdit()
-        self.inp_data.setAcceptRichText(False)
-        self.inp_data.setPlaceholderText(
-            "Time\tTag\tValue\n"
-            "02:00\tIDF-A brg vib\t4.2 mm/s\n"
-            "02:30\tIDF-A brg vib\t6.8 mm/s\n"
-            "(paste a table, keeping its columns — or use Import CSV)"
-        )
-        self.inp_data.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
-        lay.addWidget(self.inp_data, 1)
-
-        self.lbl_status = QLabel("")
-        self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet("color:#6b7280;font-size:11px")
-        self.lbl_status.hide()
-        lay.addWidget(self.lbl_status)
-
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        btn_cancel = QPushButton("Cancel")
-        btn_cancel.clicked.connect(self.reject)
-        btn_ok = QPushButton("🔬 Analyze")
-        btn_ok.setDefault(True)
-        btn_ok.clicked.connect(self._on_ok)
-        btn_row.addWidget(btn_cancel)
-        btn_row.addWidget(btn_ok)
-        lay.addLayout(btn_row)
-
-    def _on_import(self):
-        """Append one or more trend exports, thinned to fit the prompt budget."""
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Import trend / log data", "",
-            "Trend data (*.csv *.tsv *.txt *.log);;All files (*)")
-        if not paths:
-            return
-
-        existing = self.inp_data.toPlainText().rstrip()
-        budget = copilot.TREND_MAX_CHARS - len(existing) - 2
-        if budget < 200:
-            QMessageBox.warning(
-                self, "Box already full",
-                "The data box already fills the prompt budget (%s chars).\n"
-                "Clear or shorten it before importing."
-                % f"{copilot.TREND_MAX_CHARS:,}")
-            return
-
-        try:
-            text, report = trend_import.read_files(paths, budget)
-        except Exception as exc:                        # noqa: BLE001 — UI edge
-            QMessageBox.critical(self, "Import failed", str(exc))
-            return
-
-        if text:
-            self.inp_data.setPlainText(existing + "\n\n" + text if existing else text)
-            self.lbl_status.setText("📂 " + report.summary())
-            self.lbl_status.show()
-        if report.failures:
-            QMessageBox.warning(
-                self, "Some files were skipped" if text else "Nothing imported",
-                report.failure_text())
-
-    def _on_ok(self):
-        if not self.inp_symptom.text().strip():
-            QMessageBox.warning(self, "Missing symptom",
-                                "Please enter a short fault symptom description.")
-            return
-        if not self.inp_data.toPlainText().strip():
-            QMessageBox.warning(self, "Missing data",
-                                "Please paste the trend / log data to analyze.")
-            return
-        self.accept()
-
-    def values(self) -> tuple[str, str]:
-        return self.inp_symptom.text().strip(), self.inp_data.toPlainText().strip()
 
 
 class ClaudeAssistantWidget(QWidget):
@@ -1149,13 +1043,13 @@ class ClaudeAssistantWidget(QWidget):
                     '⚠️ Please select a DB file before analyzing trend data.</p>'
                 )
                 return
-            dlg = TrendDataDialog(self)
+            dlg = TrendDataDialog(self, self._db_path, self._dcs_folder)
             if dlg.exec() == QDialog.Accepted:
-                symptom, data_text = dlg.values()
-                self._run_trend_diagnosis(symptom, data_text)
+                self._run_trend_diagnosis(*dlg.values(), dlg.chart_link())
             else:
                 self._mode = "chat"
                 self._sync_mode_tiles()
+            dlg.deleteLater()               # the data of a shift is not small
             return
         elif mode == "web":
             # No DB check: this mode deliberately never touches the document
@@ -1346,6 +1240,13 @@ class ClaudeAssistantWidget(QWidget):
                     self, "Diagram",
                     "This diagram is no longer held in memory. Reopen the "
                     "answer from History to draw it again.")
+            return
+        if text.startswith(trend_chart.LINK_SCHEME):     # the chart of a trend analysis
+            if not trend_chart.open_window(self, text):
+                QMessageBox.information(
+                    self, "Chart",
+                    "This chart is no longer held in memory. Open Trend Data and "
+                    "import the file again to draw it.")
             return
         if not text.startswith(chat_render.DOC_LINK_SCHEME):
             return
@@ -1794,8 +1695,13 @@ class ClaudeAssistantWidget(QWidget):
                               copilot.build_page_block(self._db_path)) if b]
         return "\n".join([system, *blocks]).strip() if blocks else system
 
-    def _run_trend_diagnosis(self, symptom: str, data_text: str):
-        """📈 Trend Data: chẩn đoán kèm dữ liệu trend/log — tái dùng pipeline diagnose."""
+    def _run_trend_diagnosis(self, symptom: str, data_text: str, computed: str = "",
+                             chart: str = ""):
+        """📈 Trend Data: chẩn đoán kèm dữ liệu trend/log — tái dùng pipeline diagnose.
+
+        computed is what the app read off every sample (trend_signals.summary);
+        chart the link that opens the chart again.
+        """
         self._mode = "diagnose"
         self._show_diag_panel(True)
 
@@ -1803,6 +1709,10 @@ class ClaudeAssistantWidget(QWidget):
         attached = list(self._attachments)
         names = [a.name for a in attached]
         self._echo_user(f"📈 {symptom}  (+ {n_lines} lines of trend/log data)", names)
+        if chart:
+            self._append(f'<a href="{chart}" style="color:#1d66b8;font-size:12px">'
+                         'Open the chart</a>'
+                         + chat_render.spacer_html(8))
         self._begin_turn(symptom, "trend", trend_lines=n_lines,
                          **({"attachments": names} if names else {}))
 
@@ -1820,7 +1730,7 @@ class ClaudeAssistantWidget(QWidget):
                                read_paths=attachments.read_paths(attached))
 
         precedent = copilot.build_precedent_block(symptom)
-        trend = copilot.build_trend_block(data_text)
+        trend = copilot.build_trend_block(data_text, computed)
         prompt = copilot.build_diagnosis_prompt(symptom, precedent, trend)
         prompt += attachments.prompt_block(
             attached, zoom=bool(self._db_path or self._dcs_folder))

@@ -13,6 +13,10 @@ drop the fault itself, so the rows are thinned across the whole span instead,
 the extremes of every numeric column are kept on purpose, and the header says
 which rows were dropped -- a model told nothing about the sampling would read
 consecutive rows as consecutive samples and get every rate of change wrong.
+
+A row is first put in order by trend_signals.filled: the history writes a value
+only when it changes, so a kept row was mostly blank cells, and its heading rows
+were read as data. A file with no time in it goes in as it stands.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Sequence
 
+from ui.claude_assistant import trend_signals
 from ui.claude_assistant.copilot import TREND_MAX_CHARS
 
 # Delimiters a plant export actually uses: comma, the semicolon Excel writes
@@ -37,8 +42,9 @@ _DELIMS = ",;\t|"
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_TOTAL_BYTES = 192 * 1024 * 1024
 
-# Columns scanned for extremes. Enough for time + a handful of tags, and a cap
-# so a 200-column historian dump does not turn this into a full table scan.
+# Columns scanned for extremes, after the time. A cap so that a 200-column
+# historian dump does not fill the budget with peaks; trend_signals.summary
+# gives every signal's lowest and highest value whatever this keeps.
 _MAX_PEAK_COLS = 6
 
 _NUM_RE = re.compile(r"[+-]?\d+(?:[.,]\d+)?")
@@ -155,7 +161,7 @@ def _num(cell: str) -> float | None:
         return None
 
 
-def _peaks(body: list[list[str]]) -> set[int]:
+def _peaks(body: list[list[str]], skip: int = 0) -> set[int]:
     """Rows holding the highest and lowest value of each numeric column.
 
     Thinning a trend uniformly is what keeps the whole span visible, but it is
@@ -164,9 +170,9 @@ def _peaks(body: list[list[str]]) -> set[int]:
     """
     if len(body) < 3:
         return set()
-    width = min(max(len(r) for r in body), _MAX_PEAK_COLS)
+    width = min(max(len(r) for r in body), skip + _MAX_PEAK_COLS)
     found: set[int] = set()
-    for c in range(width):
+    for c in range(skip, width):
         vals = [(i, _num(r[c])) for i, r in enumerate(body) if c < len(r)]
         vals = [(i, v) for i, v in vals if v is not None]
         if len(vals) < 3:
@@ -176,7 +182,7 @@ def _peaks(body: list[list[str]]) -> set[int]:
     return found
 
 
-def _thin(body: list[list[str]], budget: int) -> tuple[list[int], int]:
+def _thin(body: list[list[str]], budget: int, skip: int = 0) -> tuple[list[int], int]:
     """Indices of the rows that fit in budget, and the step they were taken at.
 
     Whole rows only: half a row of numbers reads as data and is not.
@@ -186,7 +192,7 @@ def _thin(body: list[list[str]], budget: int) -> tuple[list[int], int]:
     if cost(range(len(body))) <= budget:
         return list(range(len(body))), 1
 
-    peaks = _peaks(body)
+    peaks = _peaks(body, skip)
     step = max(2, math.ceil(cost(range(len(body))) / max(budget, 1)))
     while step < len(body):
         keep = set(range(0, len(body), step)) | {len(body) - 1} | peaks
@@ -211,7 +217,7 @@ def _note(name: str, rows: int, step: int) -> str:
     return "# %s — %s" % (os.path.basename(name), note)
 
 
-def _block(name: str, rows: list[list[str]], budget: int
+def _block(name: str, rows: list[list[str]], budget: int, skip: int = 0
            ) -> tuple[str, FileReport]:
     """One file's text block: a comment line, the column row, then the data."""
     header, body = rows[0], rows[1:]
@@ -220,7 +226,7 @@ def _block(name: str, rows: list[list[str]], budget: int
     # block cannot come out over budget. The note is measured at its longest
     # form because its real length is not known until the step is chosen.
     fixed = len(head_line) + 1 + len(_note(name, len(body), 10 ** 9)) + 1
-    picked, step = _thin(body, max(budget - fixed, 0)) if body else ([], 1)
+    picked, step = _thin(body, max(budget - fixed, 0), skip) if body else ([], 1)
 
     out = [_note(name, len(body), step), head_line]
     out.extend(_line(body[i]) for i in picked)
@@ -230,8 +236,25 @@ def _block(name: str, rows: list[list[str]], budget: int
     )
 
 
-def _parse(path: str) -> tuple[list[list[str]], str, str]:
-    """Rows, encoding and delimiter for one file. Raises ValueError if unusable."""
+def parse_text(text: str) -> tuple[list[list[str]], str]:
+    """Rows and delimiter of a table given as text (pasted). [] when empty."""
+    delim = _sniff(text[:4096])
+    return _read_rows(text, delim), delim
+
+
+@dataclass(frozen=True)
+class Parsed:
+    """One file read: its rows, and the table found in them (None: no time)."""
+
+    path: str
+    rows: list
+    encoding: str
+    delimiter: str
+    table: trend_signals.Table | None
+
+
+def _parse(path: str) -> Parsed:
+    """One file's rows. Raises ValueError if unusable."""
     size = os.path.getsize(path)
     if size > _MAX_BYTES:
         raise ValueError("file is %.0f MB — too large to be a trend export"
@@ -241,64 +264,69 @@ def _parse(path: str) -> tuple[list[list[str]], str, str]:
     if not raw.strip():
         raise ValueError("file is empty")
     text, enc = _decode(raw)
-    delim = _sniff(text[:4096])
-    rows = _read_rows(text, delim)
+    rows, delim = parse_text(text)
     if not rows:
         raise ValueError("no data rows found")
-    return rows, enc, delim
+    return Parsed(path, rows, enc, delim, trend_signals.table(rows))
 
 
-def read_files(file_paths: Sequence[str], budget: int = TREND_MAX_CHARS
-               ) -> tuple[str, ImportReport]:
-    """Read trend files into one text block that fits budget characters.
-
-    Files are parsed first, then filled smallest-first: a short file takes only
-    what it needs and everything it leaves goes to the long ones, so importing
-    a 3-row note alongside a full shift does not cost the shift a quarter of
-    its rows. Blocks come out in the order the files were given.
-
-    A file that cannot be read is reported rather than raising -- one bad
-    export among five should not lose the other four.
-    """
-    budget = max(0, int(budget))
+def parse_files(file_paths: Sequence[str]) -> tuple[list[Parsed], list[tuple[str, str]]]:
+    """The files that could be read, in the order given, and why the others
+    could not: one bad export among five should not lose the other four."""
+    parsed: list[Parsed] = []
     failures: list[tuple[str, str]] = []
-    parsed: list[tuple[int, str, list[list[str]], str, str]] = []
     bytes_read = 0
-
-    for idx, path in enumerate(file_paths):
+    for path in file_paths:
         name = os.path.basename(path) or path
         if bytes_read > _MAX_TOTAL_BYTES:
             failures.append((name, "too much data selected at once"))
             continue
         try:
-            rows, enc, delim = _parse(path)
+            one = _parse(path)
         except OSError as exc:
             failures.append((name, exc.strerror or str(exc)))
             continue
         except ValueError as exc:
             failures.append((name, str(exc)))
             continue
-        bytes_read += sum(len(c) for r in rows for c in r)
-        parsed.append((idx, path, rows, enc, delim))
+        bytes_read += sum(len(c) for r in one.rows for c in r)
+        parsed.append(one)
+    return parsed, failures
+
+
+def as_text(parsed: Sequence[Parsed], failures: Sequence[tuple[str, str]] = (),
+            budget: int = TREND_MAX_CHARS) -> tuple[str, ImportReport]:
+    """Files already read as one text block that fits budget characters.
+
+    They are filled smallest-first: a short file takes only what it needs and
+    everything it leaves goes to the long ones, so importing a 3-row note
+    alongside a full shift does not cost the shift a quarter of its rows. Blocks
+    come out in the order the files were given.
+    """
+    budget = max(0, int(budget))
+    failures = list(failures)
+    files = [(p, trend_signals.filled(p.table) if p.table else p.rows) for p in parsed]
 
     blocks: dict[int, str] = {}
     reports: dict[int, FileReport] = {}
     left = budget
     # Smallest first, so the share handed to each file is what is genuinely
     # left over rather than an equal slice taken before anyone has spent.
-    order = sorted(parsed, key=lambda p: sum(len(c) + 1 for r in p[2] for c in r))
+    order = sorted(range(len(files)),
+                   key=lambda i: sum(len(c) + 1 for r in files[i][1] for c in r))
 
-    for k, (idx, path, rows, enc, delim) in enumerate(order):
+    for k, idx in enumerate(order):
+        one, rows = files[idx]
         remaining = len(order) - k
         share = left if remaining == 1 else max(0, left // remaining)
         if share < 80:
-            failures.append((os.path.basename(path),
+            failures.append((os.path.basename(one.path),
                              "no room left in the prompt budget"))
             continue
-        block, rep = _block(path, rows, share)
+        block, rep = _block(one.path, rows, share, 1 if one.table else 0)
         blocks[idx] = block
         reports[idx] = FileReport(rep.name, rep.rows_read, rep.rows_kept,
-                                  rep.step, enc, delim)
+                                  rep.step, one.encoding, one.delimiter)
         left = max(0, left - len(block) - 2)
 
     out = "\n\n".join(blocks[i] for i in sorted(blocks))

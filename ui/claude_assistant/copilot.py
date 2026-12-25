@@ -225,10 +225,15 @@ def build_diagnosis_prompt(
 
 
 TREND_MAX_CHARS = 6000
+TREND_SUMMARY_CHARS = 5000      # beside them, for what the app computed from every sample
 
 
-def build_trend_block(data_text: str) -> str:
-    """Đóng gói dữ liệu trend/log người dùng dán vào thành khối cho prompt chẩn đoán."""
+def build_trend_block(data_text: str, computed: str = "") -> str:
+    """Đóng gói dữ liệu trend/log người dùng dán vào thành khối cho prompt chẩn đoán.
+
+    computed is trend_signals.summary: which signal passed which alarm or trip
+    level, when and in what order. The rows are thinned, so the model must take
+    the order from it and not from them."""
     data = (data_text or "").strip()
     if not data:
         return ""
@@ -237,7 +242,14 @@ def build_trend_block(data_text: str) -> str:
     return (
         "[Dữ liệu trend / log sheet kèm theo]\n"
         "```\n" + data + "\n```\n"
-        "PHÂN TÍCH SỐ LIỆU TRƯỚC KHI TRUY VẤN DB:\n"
+        + (f"[Alarm and trip levels passed]\n```\n{computed}\n```\n"
+           "- Take the order of events, the peaks and the durations from this block; the rows "
+           "above are thinned and cannot show them.\n"
+           "- The levels here were read from the set point lists and the DCS, source in brackets: "
+           "cite that source by its document (S1, S2 are numbers of this block only, never write "
+           "them in the answer), and query the DB only for signals that have none. When two sources "
+           "give different figures, say so and give both.\n" if computed else "")
+        + "PHÂN TÍCH SỐ LIỆU TRƯỚC KHI TRUY VẤN DB:\n"
         "- Nhận diện xu hướng: tăng/giảm, tốc độ thay đổi, thời điểm bắt đầu bất thường, giá trị đỉnh.\n"
         "- Sau khi lấy được alarm/trip setpoint từ DB (bước ②), ĐỐI CHIẾU từng giá trị đo "
         "với setpoint: vượt alarm chưa, cách trip bao nhiêu.\n"

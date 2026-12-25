@@ -403,17 +403,21 @@ class HelpDialog(QDialog):
               dùng ngay cho họp toolbox / chuẩn bị hiện trường.</li>
         </ol>
 
-        <h3>📈 Trend Data — Chẩn đoán kèm số liệu</h3>
+        <h3>📈 Trend Data — the chart with its alarm and trip levels, and a diagnosis</h3>
         <ol>
-          <li>Bấm <b>📈 Trend Data</b> → dialog hiện ra: nhập <b>triệu chứng ngắn gọn</b> +
-              <b>dán bảng số liệu</b> (copy từ trend DCS, log sheet Excel — giữ nguyên cột/tab).</li>
-          <li>Bấm <b>🔬 Analyze</b>: Claude phân tích chuỗi số liệu (xu hướng, tốc độ thay đổi,
-              thời điểm bất thường), <b>đối chiếu giá trị đo với alarm/trip setpoint trong DB</b>,
-              rồi chạy tiếp quy trình chẩn đoán như chế độ Diagnose.</li>
-          <li>Kết quả hiện trên <b>panel cây nguyên nhân</b> — nhận định số liệu được đưa vào
-              rationale của từng nguyên nhân; từ đây bấm <b>Generate KV-OP Report</b> như bình thường
-              (số liệu sẽ vào phần Abnormal Status của báo cáo).</li>
+          <li>Press <b>📈 Trend Data</b>, then <b>Import CSV…</b> (one or more exports of the Long Term Data
+              viewer, or any table with a time column) or paste a table.</li>
+          <li>The chart draws <b>every sample</b>, one lane a signal, with the <b>alarm</b> (amber) and
+              <b>trip</b> (red) levels of its KKS tag from the set point lists and the DCS. The table below
+              lists what was passed, <b>what came first being 1</b>. A level far from the data is named at the
+              lane's edge (▲ Trip HH 110). Point at a signal's name to see which list each level comes from.</li>
+          <li>Ctrl + wheel zooms, a drag moves, a double-click shows the whole span. A column whose name holds
+              no KKS tag has <b>Set KKS tag…</b>; a right-click changes the tag of any other.</li>
+          <li>To have the fault diagnosed, type a <b>short symptom</b> and press <b>🔬 Analyze</b>: Claude gets
+              the data and the order in which the levels were passed, and answers as in Diagnose, with the
+              cause tree and <b>Generate KV-OP Report</b>. <b>Open the chart</b> in the chat shows the chart again.</li>
         </ol>
+        <p>Passing a level is not proof that the alarm or trip acted: delays and permissives are not in the data.</p>
 
         <p>The document codes an answer cites are links that open the file. In Web Ask, the line under
         the answer names the cited pages that were never opened. The dot beside the title glows green while an

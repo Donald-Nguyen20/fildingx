@@ -112,7 +112,7 @@ def _rows(base: str, pages, section: str, machine: str) -> dict:
     return rows
 
 
-def _signal(key, tag: str) -> str:
+def signal_name(key, tag: str) -> str:
     """The signal a point's row describes: "T-BFP A BRG VIB X (DE SID)"."""
     return tag_data.description([key.row], tag).strip().upper()
 
@@ -139,7 +139,7 @@ def _points(rows, tag: str) -> tuple:
         return merged, (("", merged),)
     groups = collections.OrderedDict()
     for k in keys:
-        groups.setdefault(_signal(k, tag), []).append(k)
+        groups.setdefault(signal_name(k, tag), []).append(k)
     out = []
     for name, ks in groups.items():
         ks = _once(ks)
@@ -214,6 +214,37 @@ def find(db_path: str, tag: str, latest_only: bool = True, folder: str = "") -> 
                              f"{dcs[0].cpu}, sheet {dcs[0].sheet}" if dcs else ""))
     items.sort(key=lambda m: (_rank(m), m.tag))
     return Measures(section, twin, tuple(items))
+
+
+def list_rows(db_path: str, tags, latest_only: bool = True) -> dict:
+    """{tag: ([tag_data.Row], the tag they were read as)} of single measurements
+    in the set point lists: a Unit 2 tag no list gives is read as its Unit 1
+    twin. Tags without a row are left out. A page naming several is read once."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    out = {}
+    try:
+        base = conn.execute("SELECT path FROM files WHERE name = 'BASE_PATH'").fetchone()
+        base, latest = (base[0] if base else ""), tag_data.latest_sql(latest_only)
+
+        def read(wanted):
+            pages = collections.defaultdict(set)        # {page: system sections on it}
+            for t in wanted:
+                for page in _pages(conn, t, latest):
+                    pages[page].add(t[:7])
+            rows = collections.defaultdict(list)
+            for page, sections in pages.items():
+                for section in sorted(sections):
+                    for t, found in _rows(base, [page], section, "").items():
+                        rows[t] += found
+            return {t: rows[t] for t in wanted if rows.get(t)}
+
+        out = {t: (rows, t) for t, rows in read(sorted(set(tags))).items()}
+        twins = {t: "10" + t[2:] for t in tags if t.startswith("20") and t not in out}
+        found = read(sorted(set(twins.values()))) if twins else {}
+        out.update({t: (found[of], of) for t, of in twins.items() if of in found})
+    finally:
+        conn.close()
+    return out
 
 
 def points_text(keys) -> list:
