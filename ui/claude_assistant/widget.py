@@ -1759,13 +1759,10 @@ class ClaudeAssistantWidget(QWidget):
             options = self._web_options(system)
         else:
             read = attachments.read_paths(attached)
-            turns = {}
-            if mode == "form":
-                turns["max_turns"] = form_fill.MAX_TURNS
-                if form_fill.kind_of(self._form_template) == "pdf":
-                    read.append(self._form_template)
+            if mode == "form" and form_fill.kind_of(self._form_template) == "pdf":
+                read.append(self._form_template)
             options = make_options(system_prompt=system, db_path=self._db_path,
-                                   dcs_folder=self._dcs_folder, read_paths=read, **turns)
+                                   dcs_folder=self._dcs_folder, read_paths=read)
         self._cut_off = False
         talk = self._talks["web" if mode == "web" else "db"]
         self._turn["talk"] = talk

@@ -38,11 +38,6 @@ KINDS = {".docx": "docx", ".xlsx": "xlsx", ".xlsm": "xlsx", ".pdf": "pdf"}
 FILE_FILTER = "Forms (*.docx *.xlsx *.xlsm *.pdf)"
 _INDEX = "templates.json"
 
-# A form takes far more lookups than a question: every row of an isolation list
-# is a tag found, checked on its drawing and described. The ICC this was built
-# from took about forty calls by hand, past the 30 every other mode gets.
-MAX_TURNS = 60
-
 # How much of a template's outline goes into the prompt. A long form is mostly
 # rows of the same shape, and those are shortened before this is reached.
 OUTLINE_MAX = 60_000

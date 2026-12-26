@@ -33,6 +33,11 @@ _MAX_MESSAGE = 64 * 1024 * 1024
 # never read. A command that takes over two minutes is ended and the agent told.
 _ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
 
+# Steps one answer may take, in every mode. At 30 one question in five was cut
+# off, and a form took about forty lookups by hand. It costs a short answer
+# nothing: the agent ends when it has what it needs, and Stop ends a long one.
+MAX_TURNS = 60
+
 # The system prompt travels on the CLI's command line, and Windows starts no
 # program with more than 32,767 characters there. It says "file not found" then,
 # which the SDK reports as "Claude Code not found". DATABRAIN.md alone is 23,000,
@@ -61,7 +66,6 @@ def make_options(
     db_path: str = "",
     dcs_folder: str = "",
     read_paths: list[str] | tuple = (),
-    max_turns: int = 30,
 ) -> ClaudeAgentOptions:
     from paths import APP_DIR, DATABRAIN_SCRATCH
     if db_path or dcs_folder:
@@ -92,7 +96,7 @@ def make_options(
         hooks=hooks,
         permission_mode="bypassPermissions",
         cwd=cwd or APP_DIR,
-        max_turns=max_turns,
+        max_turns=MAX_TURNS,
         max_buffer_size=_MAX_MESSAGE,
         env=dict(_ENV),
         # The same CLI the Login button signs in with; None lets the SDK
