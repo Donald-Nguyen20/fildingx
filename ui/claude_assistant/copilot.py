@@ -20,7 +20,7 @@ from typing import Optional
 
 from core import fts_search
 from paths import DATA_DIR, db_query_cmd, logic_query_cmd, page_image_cmd, tag_card_cmd
-from ui.claude_assistant import citations
+from ui.claude_assistant import answer_check, citations
 
 _HISTORY_FILE = os.path.join(DATA_DIR, "diagnosis_history.json")
 _HISTORY_MAX = 50
@@ -307,6 +307,12 @@ link -- the user clicks it and the page opens with the quoted words framed:
   put it in backticks.
 - Never inside a ```json block: there give the plain document number the schema
   asks for.
+""" + (_CHECKED if answer_check.ON else "")
+
+
+_CHECKED = """- The app looks every figure up on the page cited on its own line or table row and
+  marks the ones that are not there. So cite on that line, and where a figure is
+  worked out or rounded say so beside it ("about", "converted").
 """
 
 

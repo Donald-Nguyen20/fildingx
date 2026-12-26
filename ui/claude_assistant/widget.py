@@ -36,8 +36,8 @@ from ui.claude_assistant.worker import OUT_OF_TURNS, AgentWorker
 from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
-from ui.claude_assistant import (attachments, chat_render, citations, copilot,
-                                 file_edit, form_fill, history, new_files, tool_steps,
+from ui.claude_assistant import (answer_check, attachments, chat_render, citations,
+                                 copilot, file_edit, form_fill, history, new_files, tool_steps,
                                  trend_chart, web_research)
 from ui.claude_assistant.conversation import Conversation
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
@@ -1334,13 +1334,15 @@ class ClaudeAssistantWidget(QWidget):
         self._apply_dcs_folder("")
 
     # ── Answer sources (provenance) ─────────────────────────────────────
-    def _as_html(self, text: str, mode: str, draw: bool = True) -> str:
+    def _as_html(self, text: str, mode: str, draw: bool = True,
+                 checked: dict | None = None) -> str:
         """An answer's markdown as the chat shows it. A web answer rests on pages,
         not on this plant's drawings: linking the codes in it would claim they had
-        something to do with it. draw=False leaves a logic tree as text."""
+        something to do with it. draw=False leaves a logic tree as text. checked is
+        what answer_check found of it."""
         index = citations.DocIndex() if mode == "web" else self._index
         return chat_render.markdown_to_html(
-            text, index, code_block=self._logic_block if draw else None)
+            text, index, code_block=self._logic_block if draw else None, checked=checked)
 
     def _on_chat_anchor(self, url) -> None:
         """Click a link in an answer → open what it points at.
@@ -2259,7 +2261,7 @@ class ClaudeAssistantWidget(QWidget):
         stripped = grab is not None and grab(text) is not None
         if stripped:
             text = copilot.strip_json_fences(text)
-        body = self._as_html(text, self._mode)
+        body = self._as_html(text, self._mode, checked=self._check_answer(text))
         if stripped and not body:
             # The reformat retry answers with the block and nothing else, so
             # there is no prose left once it goes. Say where the result went
@@ -2278,6 +2280,25 @@ class ClaudeAssistantWidget(QWidget):
                 + chat_render.spacer_html(14)
             )
         self._ans_start = -1
+
+    def _check_answer(self, text: str) -> dict | None:
+        """Look the figures of an answer of Ask up on the pages it cites, and keep
+        what was found with the turn. The other modes check their own (Web Ask its
+        sources, Diagnose its quotes) or make a file."""
+        turn = self._turn
+        if not answer_check.ON or self._mode != "chat" or turn is None or not turn["db_path"]:
+            return None
+        talk = turn["talk"] or Conversation()
+        asked = "\n".join([*(question for question, _answer in talk.turns), turn["question"]])
+        try:
+            checked = answer_check.check(
+                text, asked, self._index, turn["db_path"],
+                attached=bool(talk.files or turn["extra"].get("attachments")))
+        except Exception:               # noqa: BLE001 -- the answer is shown without it
+            return None
+        if checked:
+            turn["extra"]["check"] = checked
+        return checked
 
     def _on_done(self):
         self._set_busy(False)
@@ -2767,7 +2788,7 @@ class ClaudeAssistantWidget(QWidget):
             text = copilot.strip_json_fences(answer)
         # Code links resolve against the DB loaded now, the same as for a fresh
         # answer.
-        body = self._as_html(text, mode)
+        body = self._as_html(text, mode, checked=extra.get("check"))
         counts = dict(Counter(name for name, _args in (rec.get("tools") or [])))
         self._append(chat_render.tool_chip_html(counts, rec.get("seconds") or 0) + body
                      + chat_render.spacer_html(8))

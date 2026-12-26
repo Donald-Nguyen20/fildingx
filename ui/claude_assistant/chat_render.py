@@ -21,7 +21,7 @@ from __future__ import annotations
 import html
 import re
 
-from ui.claude_assistant import citations
+from ui.claude_assistant import answer_check, citations
 
 # Body text and the greys around it. Kept next to the palette the chat pane is
 # styled with (#f8fafc ground, #1e293b text) so the two cannot drift apart.
@@ -69,8 +69,12 @@ _SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
 DOC_LINK_SCHEME = citations.SCHEME
 # With no DB, and in a web answer, a document code is only text.
 _NO_DB = citations.DocIndex()
-# The header of a table's column of page numbers, for the codes in its rows.
-_PAGE_HEAD_RE = re.compile(r"^(?:pages?|pp?\.?|trang|tr\.?)$", re.I)
+# A figure not found on the page it cites, and one only to compare by eye: this is
+# the text's own colour with a line under it, for it is most often right.
+_DOUBT = "#b45309"
+_DOUBT_BG = "#fef3c7"
+_FAINT = "#475569"
+_QUIET = "#64748b"
 
 # Web research answers carry their sources as markdown links or as bare URLs.
 # Both become real anchors; the widget hands an http(s) target to the browser.
@@ -103,10 +107,10 @@ def _web_link_html(label: str, url: str) -> str:
             f'style="color:{_WEB_LINK};text-decoration:underline">{text}</a>')
 
 
-def _inline(text: str, index: citations.DocIndex = _NO_DB, context: str = "") -> str:
+def _inline(text: str, cites: citations.Reader, context: str = "") -> str:
     """One line with its citations as links. ``context`` is the whole of what the
     line belongs to, when the words a citation rests on may stand on another."""
-    return _marks(*citations.read(text, index, context))
+    return _marks(*cites.read(text, context))
 
 
 def _marks(text: str, cites: list) -> str:
@@ -169,6 +173,48 @@ def _doc_link_html(shown: str, cite: citations.Cite | None) -> str:
             f'style="color:{_DOC_LINK};text-decoration:none">{_esc(shown)}</a>')
 
 
+def _check_link(mark: dict, shown: str) -> str:
+    """A figure or a tag the check marked, as a link to the page it was sought on.
+    shown is HTML already."""
+    look = (f"color:{_FAINT}" if answer_check.faint(mark)
+            else f"color:{_DOUBT};background:{_DOUBT_BG};font-weight:600")
+    return (f'<a href="{html.escape(mark["href"], quote=True)}" '
+            f'title="{html.escape(answer_check.why(mark), quote=True)}" '
+            f'style="{look};text-decoration:underline">{shown}</a>')
+
+
+def check_html(checked: dict | None) -> str:
+    """The line under an answer that says what of it was found on the pages it
+    cites. It never says "correct": a figure on the page may still be misread."""
+    if not checked:
+        return ""
+    ok, nopage, marks = checked["ok"], checked["nopage"], checked["marks"]
+    lost = [m for m in marks if m["why"] == "missing"]
+    tags = [m for m in marks if m["why"] == "tag"]
+    faint = sum(answer_check.faint(m) for m in marks)
+
+    def listed(found: list) -> str:
+        first = list({m["text"]: m for m in found}.values())
+        return ", ".join(_check_link(m, _esc(m["text"])) for m in first[:6]) + (
+            f" and {len(first) - 6} more" if len(first) > 6 else "")
+
+    parts = []
+    if lost:
+        parts.append(f'<span style="color:{_DOUBT}">not found on the page cited: </span>'
+                     + listed(lost))
+    if tags:
+        parts.append(f'<span style="color:{_DOUBT}">tag not in the index: </span>' + listed(tags))
+    if ok:
+        parts.append(f"{ok} figure{'s' if ok > 1 else ''} found on the pages cited")
+    if faint:
+        parts.append(f"{faint} underlined to compare by eye")
+    if nopage:
+        parts.append(f"{nopage} with no page to check")
+    sign = "⚠" if lost or tags else "✓" if ok else "·"
+    return (f'<p style="color:{_QUIET};font-size:11px;margin:8px 0 0 0">{sign} '
+            + " · ".join(parts) + "</p>")
+
+
 def _link_doc_codes(text: str, index: citations.DocIndex) -> str:
     """The document codes in a code block as links -- the ones this DB holds."""
     return citations.CODE_RE.sub(
@@ -184,7 +230,7 @@ def _is_separator(cells: list[str]) -> bool:
     return bool(cells) and all(_SEP_CELL_RE.match(c) for c in cells)
 
 
-def _render_table(rows: list[str], index: citations.DocIndex) -> str:
+def _render_table(rows: list[str], reader: citations.Reader) -> str:
     """A pipe table as a real bordered table.
 
     The header row is whatever precedes the ``|---|`` separator; a table without
@@ -193,7 +239,7 @@ def _render_table(rows: list[str], index: citations.DocIndex) -> str:
     # A row's citations are read before it is split: the page and the revision of
     # a document often stand in cells of their own, and so do the words that say
     # what to look for there.
-    read = [citations.read(r, index) for r in rows]
+    read = [reader.read(r) for r in rows]
     parsed = [_split_row(text) for text, _cites in read]
     cites = [c for _text, c in read]
     head: list[str] = []
@@ -204,7 +250,7 @@ def _render_table(rows: list[str], index: citations.DocIndex) -> str:
         body, cites, head_cites = [parsed[i] for i in kept], [cites[i] for i in kept], []
     if not head and not body:
         return ""
-    page_col = next((i for i, c in enumerate(head) if _PAGE_HEAD_RE.match(c.strip("*_ "))), -1)
+    page_col = citations.page_column(head)
     if page_col >= 0:
         cites = [_on_page(c, row[page_col]) if page_col < len(row) else c
                  for c, row in zip(cites, body)]
@@ -248,14 +294,14 @@ def _on_page(cites: list, cell: str) -> list:
             for shown, c in cites]
 
 
-def _render_quote(lines: list[str], index: citations.DocIndex) -> str:
+def _render_quote(lines: list[str], cites: citations.Reader) -> str:
     """A block quote as a tinted panel with a coloured left rule.
 
     Answers use quotes to name the document they rest on, so this is the most
     load-bearing block on the page after the tables.
     """
     whole = "\n".join(lines)
-    body = "<br>".join(_inline(ln, index, whole) for ln in lines)
+    body = "<br>".join(_inline(ln, cites, whole) for ln in lines)
     return (
         f'<table width="100%" cellspacing="0" cellpadding="8" '
         f'bgcolor="{_QUOTE_BG}"><tr>'
@@ -299,7 +345,7 @@ def _render_code_block(lines: list[str],
 
 
 def _render_list(items: list[tuple[int, str]], ordered: bool,
-                 index: citations.DocIndex) -> str:
+                 cites: citations.Reader) -> str:
     """A list, nested by the indent each item was written with.
 
     Qt renders ``<ul>``/``<ol>`` but ignores CSS list nesting, so depth is built
@@ -319,14 +365,14 @@ def _render_list(items: list[tuple[int, str]], ordered: bool,
             depth -= 1
         out.append(
             f'<li style="margin-bottom:3px;color:{_TEXT}">'
-            f"{_inline(text, index)}</li>"
+            f"{_inline(text, cites)}</li>"
         )
     out += [f"</{tag}>"] * depth
     return "".join(out)
 
 
 def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
-                     code_block=None) -> str:
+                     code_block=None, checked: dict | None = None) -> str:
     """Markdown as Claude writes it → HTML as Qt renders it.
 
     Block-level, one pass, no lookahead beyond the block being read. Anything the
@@ -337,8 +383,12 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
     return HTML to show instead -- how a logic tree becomes a drawn circuit
     without this module having to know about Qt. Returning None keeps the
     block as text.
+
+    ``checked`` is what answer_check.check() found of this answer: its marks are
+    drawn where they stand and the line that sums it up comes last.
     """
-    lines = (md or "").replace("\r\n", "\n").split("\n")
+    lines = answer_check.mark(md or "", checked).replace("\r\n", "\n").split("\n")
+    cites = citations.Reader(index)
     parts: list[str] = []
     i = 0
 
@@ -361,7 +411,7 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
             while i < len(lines) and lines[i].lstrip().startswith("|"):
                 block.append(lines[i])
                 i += 1
-            parts.append(_render_table(block, index))
+            parts.append(_render_table(block, cites))
             continue
 
         if line.startswith(">"):
@@ -369,7 +419,7 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
             while i < len(lines) and lines[i].startswith(">"):
                 block.append(lines[i].lstrip(">").strip())
                 i += 1
-            parts.append(_render_quote(block, index))
+            parts.append(_render_quote(block, cites))
             continue
 
         if _RULE_RE.match(line):
@@ -382,7 +432,7 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
             size, color = _HEADINGS.get(len(heading.group(1)), _HEADINGS[4])
             parts.append(
                 f'<p style="font-size:{size};color:{color};font-weight:700;'
-                f'margin:15px 0 5px 0">{_inline(heading.group(2), index)}</p>'
+                f'margin:15px 0 5px 0">{_inline(heading.group(2), cites)}</p>'
             )
             i += 1
             continue
@@ -399,17 +449,22 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
                     break
                 items.append((len(m.group(1)), m.group(2)))
                 i += 1
-            parts.append(_render_list(items, is_ordered, index))
+            parts.append(_render_list(items, is_ordered, cites))
             continue
 
         if line.strip():
             parts.append(
                 f'<p style="color:{_TEXT};margin:6px 0;line-height:145%">'
-                f"{_inline(line, index)}</p>"
+                f"{_inline(line, cites)}</p>"
             )
         i += 1
 
-    return "".join(parts)
+    body = "".join(parts)
+    if checked:
+        marks = checked["marks"]
+        body = citations.MARK_RE.sub(
+            lambda m: _check_link(marks[int(m.group(1))], m.group(2)), body)
+    return body + check_html(checked)
 
 
 # A link whose target is still being written: "](", then anything but the closing

@@ -50,9 +50,12 @@ CODE_RE = re.compile(
 MAX_FILES = 25
 
 _QUOTED = r'\\?["\u201c](?P<words>.*?)\\?["\u201d]'
-_LINK_RE = re.compile(
+LINK_RE = re.compile(
     r"\[(?P<label>[^\[\]\n]{1,300})\]\(doc:"
     rf'(?P<at>[^"\u201c\u201d()\n\\]*)(?:{_QUOTED})?\s*\)')
+# Round a figure the check of an answer did not find (answer_check.mark): its number
+# among the marks, then what was written.
+MARK_RE = re.compile(r"\x03(\d+)\x03([^\x04]*)\x04")
 
 # After a code: "Rev.AB0", "Rev D", "_Rev.D", "rev. 0".
 _REV_RE = re.compile(r"(?<![A-Za-z])Rev(?:ision)?\b\.?\s*[:.]?\s*([A-Z]{0,2}\d{0,2})\b", re.I)
@@ -202,8 +205,8 @@ def _quotes(text: str) -> tuple:
     return tuple(q.strip() for q in found if len(q.split()) >= 2)[:_MAX_WORDS]
 
 
-def read(text: str, index: DocIndex,
-         context: str = "") -> tuple[str, list[tuple[str, Cite | None]]]:
+def read(text: str, index: DocIndex, context: str = "",
+         before: Cite = Cite("")) -> tuple[str, list[tuple[str, Cite | None]]]:
     """The line with each citation taken out, and what was taken out.
 
     Returns (text, items): a citation is replaced in text by \\x02<n>\\x02, n
@@ -212,12 +215,12 @@ def read(text: str, index: DocIndex,
     markup never reaches the screen. A code that leads to no file -- an external
     standard, a typo, a part number that looks like one -- stays as it is, and
     nothing is said of it. A link that gives only a page ("[p. 4](doc:4)") is of
-    the document linked before it on the line. context is the whole of what the
+    the document linked before it on the line, or else of before, the one the lines
+    above ended with (Reader). context is the whole of what the
     line belongs to, when that is more: a block quote, whose source is often on
     the line under the words."""
     items: list[tuple[str, Cite | None]] = []
     context = plain(context or text)
-    before = Cite("")
 
     def keep(shown: str, cite: Cite | None) -> str:
         items.append((shown, cite))
@@ -239,7 +242,7 @@ def read(text: str, index: DocIndex,
                       (words,) if words else _quotes(context), tags)
         return keep(label, before)
 
-    text = _LINK_RE.sub(written, text)
+    text = LINK_RE.sub(written, text)
     found = [m for m in CODE_RE.finditer(text) if index.find(m.group(1))]
     out, end = [], 0
     for i, m in enumerate(found):
@@ -255,6 +258,30 @@ def read(text: str, index: DocIndex,
     return "".join(out), items
 
 
+class Reader:
+    """read() over the lines of one answer, in order. In a table of one list the
+    agent names the list once and then writes "[p. 28](doc:28 ...)" row after row,
+    which was dead text on every row but the first."""
+
+    def __init__(self, index: DocIndex):
+        self.index = index
+        self.before = Cite("")
+
+    def read(self, text: str, context: str = "") -> tuple[str, list[tuple[str, Cite | None]]]:
+        text, items = read(text, self.index, context, self.before)
+        self.before = next((c for _shown, c in reversed(items) if c), self.before)
+        return text, items
+
+
+# The header of a table's column of page numbers, for the codes in its rows.
+_PAGE_HEAD_RE = re.compile(r"^(?:pages?|pp?\.?|trang|tr\.?)$", re.I)
+
+
+def page_column(head: Sequence[str]) -> int:
+    """Which column of a table gives the page of the document in its row, or -1."""
+    return next((i for i, c in enumerate(head) if _PAGE_HEAD_RE.match(c.strip("*_ "))), -1)
+
+
 def cited(text: str, index: DocIndex) -> list[str]:
     """The documents an answer cites, as find() takes them, each once."""
     return list(dict.fromkeys(c.code for _shown, c in read(text or "", index)[1] if c))
@@ -263,7 +290,7 @@ def cited(text: str, index: DocIndex) -> list[str]:
 def plain(text: str) -> str:
     """The text with the citation links reduced to what they show: for a file the
     answer is written into, a search snippet, the text as it streams in."""
-    return _LINK_RE.sub(lambda m: m.group("label"), text or "")
+    return MARK_RE.sub(r"\2", LINK_RE.sub(lambda m: m.group("label"), text or ""))
 
 
 # ── the link ─────────────────────────────────────────────────────────────────
