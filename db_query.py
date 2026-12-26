@@ -4,6 +4,7 @@ Usage:
     python db_query.py "<db_path>" "<sql>"
 """
 import json
+import re
 import sqlite3
 import sys
 
@@ -16,6 +17,22 @@ import sys
 MAX_ROWS  = 200          # rows per answer
 MAX_CHARS = 120_000      # total text per answer, roughly 30k tokens
 MAX_CELL  = 4_000        # per cell; a chunk is ~1.2k, a files.content cell is unbounded
+
+# The query's own closing "LIMIT 60" cuts as silently: of the 72 rows that name
+# CEP A in the as-built set point list, the last ones, its motor temperatures on
+# page 37, were left out, and the answer said the list does not have them. One row
+# more is asked for than the query wants, only to say that there are more.
+_LIMIT_RE = re.compile(r"\bLIMIT\s+(\d+)\s*;?\s*$", re.I)
+
+
+def _one_more(sql: str) -> tuple:
+    """(the query with one more row, the LIMIT it was written with), or
+    (sql, 0) when it does not end in a plain LIMIT."""
+    m = _LIMIT_RE.search(sql)
+    if not m:
+        return sql, 0
+    n = int(m.group(1))
+    return f"{sql[:m.start(1)]}{n + 1}", n
 
 
 def main():
@@ -45,12 +62,16 @@ def main():
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         cur  = conn.cursor()
+        sql, limit = _one_more(sql)
         cur.execute(sql)
         cols = [d[0] for d in (cur.description or [])]
 
         # One row past the cap, so the answer can report that more exist
         # without reading them -- the same trick ui/index_search_window.py uses.
         raw  = cur.fetchmany(MAX_ROWS + 1)
+        left_out = 0 < limit < len(raw)
+        if left_out:
+            raw = raw[:limit]
         more = len(raw) > MAX_ROWS
         raw  = raw[:MAX_ROWS]
 
@@ -69,6 +90,10 @@ def main():
             rows.append(out)
 
         payload = {"columns": cols, "rows": rows}
+        if left_out:
+            payload["limit"] = (f"LIMIT {limit} left rows out: what is not here may be in "
+                                "them. Raise it or narrow the query before calling "
+                                "something missing.")
         if more or cut_cells:
             why = []
             if more:

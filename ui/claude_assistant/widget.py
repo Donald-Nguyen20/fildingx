@@ -1984,7 +1984,8 @@ class ClaudeAssistantWidget(QWidget):
         right when both are on the table."""
         blocks = [copilot.build_card_block(self._db_path, self._dcs_folder),
                   copilot.build_logic_block(self._dcs_folder),
-                  copilot.build_page_block(self._db_path)]
+                  copilot.build_page_block(self._db_path),
+                  copilot.build_missing_block(self._db_path)]
         if mode in ("chat", "diagnose", "trend"):       # the others answer in JSON
             blocks.append(copilot.build_cite_block(self._db_path))
         if mode == "chat" and (self._db_path or self._dcs_folder):      # it has the shell

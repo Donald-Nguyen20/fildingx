@@ -24,6 +24,11 @@ which need not be in any DB. Without it, an attached drawing could only be read
 whole, at a size where its print is lost, and the agent took to writing its own
 render scripts -- one turn per attempt, until a question ran out of turns.
 
+A part of a page the DB has tag places for (tag_boxes) comes with "tags": each
+KKS tag that stands on the picture and where, as fractions of it. Small print was
+misread off a P&ID: a tank read as 10XAQ20BB001, the label next to it, which the
+DB places as 10XAV20BB001.
+
 Prints one JSON object: {"image": "<png path>", "page": .., "pages": .., ...}.
 Failures are {"error": ...} with a non-zero exit, as db_query and logic_query do.
 
@@ -51,12 +56,13 @@ LONG_SIDE = 1600
 # A tile of a small page would otherwise be blown up past anything the scan or
 # the vector drawing holds; 600 dpi is where Create DB's own OCR stops.
 MAX_DPI = 600
-MAX_GRID = 4
+MAX_GRID = 6                # the agent asks for 6x6 on a crowded P&ID; at 4 each such call was lost
 PDF = (".pdf",)
 IMAGES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp")
 _TILE_RE = re.compile(r"^(\d)x(\d):(\d{1,2})$")
 _TURN_RE = re.compile(r"^(.*,.*)@(90|180|270)$")
 MIN_PART = 0.02             # of the page's width or height, the least a part may be
+TAGS_MAX = 80               # listed with a picture: more say little of where each one is
 
 
 class Failure(Exception):
@@ -110,6 +116,51 @@ def _piece(width: float, height: float, tile):
     r, c = divmod(n - 1, cols)
     w, h = width / cols, height / rows
     return c * w, r * h, (c + 1) * w, (r + 1) * h
+
+
+def _fractions(tile) -> tuple:
+    """(x0, y0, x1, y1) of the tile as fractions of the page."""
+    return _piece(1.0, 1.0, tile)
+
+
+def _tags_on(db: str, fid: int, page: int, tile, turn: int) -> list:
+    """[(tag, x, y)] of the tags the DB places on the part shown, top to bottom,
+    x and y of each one's middle as fractions of the picture."""
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        rows = conn.execute("SELECT DISTINCT tag_norm, (x0 + x1) / 2, (y0 + y1) / 2 FROM tag_boxes "
+                            "WHERE file_id = ? AND page = ? AND length(tag_norm) >= 12",
+                            (fid, page)).fetchall()
+    except sqlite3.OperationalError:            # a DB from before tag_boxes
+        return []
+    finally:
+        conn.close()
+    x0, y0, x1, y1 = _fractions(tile)
+    out = []
+    for tag, x, y in rows:
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            x, y = (x - x0) / (x1 - x0), (y - y0) / (y1 - y0)
+            x, y = {90: (1 - y, x), 180: (1 - x, 1 - y), 270: (y, 1 - x)}.get(turn, (x, y))
+            out.append((tag, round(x, 2), round(y, 2)))
+    return sorted(out, key=lambda t: (t[2], t[1]))
+
+
+def _with_tags(result: dict, db: str, fid: int, page: int, tile_spec: str | None) -> dict:
+    """The picture's JSON with the tags that stand on it. A whole sheet is only
+    told how many: its print is too small to match them to."""
+    turn = _TURN_RE.match(tile_spec or "")
+    tags = _tags_on(db, fid, page, _tile(tile_spec), int(turn.group(2)) if turn else 0)
+    if not tags:
+        return result
+    if tile_spec is None or len(tags) > TAGS_MAX:
+        result["tags_placed"] = len(tags)
+        result["next"] += " A smaller part comes with the tags the DB places on it."
+    else:
+        result["tags"] = " | ".join(f"{t} {x:.2f},{y:.2f}" for t, x, y in tags)
+        result["tags_note"] = ("Each tag the DB places on this picture, with x,y from its top "
+                               "left corner. Take a tag's spelling from here, not from the print. "
+                               "A label that is not listed was not read: it may still be there.")
+    return result
 
 
 def _resolve(db: str, doc: str) -> tuple[int, str, str]:
@@ -264,8 +315,9 @@ def page_image(db: str, doc: str, page: str, tile_spec: str | None = None,
     page_no = _page_no(page)
     _tile(tile_spec)                        # a bad tile fails before the DB is opened
     fid, name, path = _resolve(db, doc)
-    return _picture(path, name, page_no, tile_spec, "f%d" % fid, {"file_id": fid},
-                    "Read its text from chunks instead.", marks)
+    result = _picture(path, name, page_no, tile_spec, "f%d" % fid, {"file_id": fid},
+                      "Read its text from chunks instead.", marks)
+    return _with_tags(result, db, fid, page_no, tile_spec)
 
 
 def page_image_file(path: str, page: str, tile_spec: str | None = None,

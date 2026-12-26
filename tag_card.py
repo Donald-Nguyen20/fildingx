@@ -4,8 +4,8 @@ Companion to db_query.py. That one searches the documents' text; this one hands
 over what the app itself reads out of the plant's lists and control logic for a
 tag: its rated values and what feeds it (core/tag_data.py), the trip, interlock
 and alarm points of the instruments on it (core/tag_measures.py), what stops it
-or keeps it from starting in the DCS (core/tag_dcs.py) and its data sheets
-(core/tag_sheets.py). An agent left to search for these with SQL took the limits
+or keeps it from starting in the DCS (core/tag_dcs.py), its data sheets
+(core/tag_sheets.py) and the like machines beside it (core/tag_twin.py). An agent left to search for these with SQL took the limits
 from a commissioning procedure's acceptance table and missed one of a pump's
 three trips; read here they take a few seconds and are the lists' own.
 
@@ -48,6 +48,14 @@ def _name(doc: str) -> str:
     return f"{found.doc_id} Rev {found.revision}" if found.revision else found.doc_id
 
 
+def _places(pages) -> list:
+    """List pages as an answer cites them, those of one list together."""
+    by_doc = {}
+    for doc, _path, page in pages:
+        by_doc.setdefault(_name(doc), []).append(str(page))
+    return [f"{doc} p. {', '.join(nos)}" for doc, nos in by_doc.items()]
+
+
 def _unit(text: str) -> str:
     return re.sub(r"\bdeg\.?\s?C\b", "\u00b0C", text)
 
@@ -55,6 +63,40 @@ def _unit(text: str) -> str:
 def _point(key) -> str:
     text = f"{key.label} {key.value}"
     return _unit(f"{text} ({key.note})" if key.note else text)
+
+
+def _names(conn, tag: str, ids: dict) -> list:
+    """What the documents' text calls a tag that no list names."""
+    from core import tag_twin
+    return [{"text": line.text, "source": f"{_name(line.doc)} p. {line.page}",
+             "file_id": ids.get(line.path)} for line in tag_twin.lines(conn, tag)]
+
+
+def _twins(db: str, tag: str, named: bool, ids: dict) -> dict:
+    """The card's "named_in_text" and "twins": the like machines of the plant,
+    with what the documents call the twin's when nothing names the tag itself."""
+    from core import tag_twin
+    out = {}
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        own = [] if named else _names(conn, tag, ids)
+        if own:
+            out["named_in_text"] = own
+        rows = []
+        for twin in tag_twin.twins(conn, tag):
+            row = {"tag": twin.tag, "alike": f"{twin.alike:.0%}"}
+            if not named and not own:
+                words = _names(conn, twin.tag, ids)
+                if words:
+                    row["named_in_text"] = words
+            rows.append(row)
+        if rows:
+            out["twins"] = {
+                "note": "The same equipment of a like machine. What only its documents give "
+                        "is the twin's: say so when you use it.", "items": rows}
+    finally:
+        conn.close()
+    return out
 
 
 def tag_card(db: str, typed: str, folder: str = "") -> dict:
@@ -88,6 +130,8 @@ def tag_card(db: str, typed: str, folder: str = "") -> dict:
                              for signal, keys in m.signals for k in keys]
             if m.keys:
                 row.update(at(m.keys[0].row))
+            if m.also:
+                row["also_in"] = _places(m.also)
             if m.dcs:
                 row["dcs_alarm"] = f"{_unit(m.dcs)} ({m.dcs_where})"
             rows.append(row)
@@ -115,6 +159,7 @@ def tag_card(db: str, typed: str, folder: str = "") -> dict:
         {"tag": s.tag, "document": _name(s.doc), "file_id": ids.get(s.path),
          "pages": [p.page for p in s.spots][:12]}
         for s in tag_sheets.find(db, tag, card.cited)]
+    out.update(_twins(db, tag, bool(card.description), ids))
     return out
 
 

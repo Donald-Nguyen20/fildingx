@@ -37,7 +37,7 @@ import re
 import sqlite3
 from typing import NamedTuple
 
-from core import tag_data
+from core import doc_naming, tag_data
 from core.doc_category import title_of
 from core.hit_preview import FITZ_LOCK
 
@@ -57,6 +57,7 @@ class Measure(NamedTuple):
     signals: tuple      # ((signal, keys), ...): one, named "", unless a level has two values
     dcs: str            # its DCS alarm settings, when no list gives them or a list differs
     dcs_where: str      # "TSQ A, sheet 155-19"
+    also: tuple = ()    # ((doc, path, page), ...): the other list pages that carry it
 
 
 class Measures(NamedTuple):
@@ -74,7 +75,9 @@ def wanted(tag: str) -> bool:
 
 def _pages(conn, section: str, latest: str) -> list:
     """[(name, path, page)] of the set point lists' pages that name a tag of
-    the section, one of identical copies."""
+    the section, one of identical copies. The lists with a VP1 number come
+    first: a point two lists give alike is shown from the first, and that has to
+    be the as-built list, not the vendor's Rev.3 beside it."""
     found = conn.execute(
         f"""SELECT DISTINCT f.name, f.path, k.page, f.file_size_kb, f.page_count
             FROM kks_tags k JOIN files f ON f.id = k.file_id
@@ -89,6 +92,7 @@ def _pages(conn, section: str, latest: str) -> list:
         if key not in seen:
             seen.add(key)
             out.append((name, path, page))
+    out.sort(key=lambda p: doc_naming.parse(p[0]) is None)       # stable: by name and page within
     return out[:PAGES_MAX]
 
 
@@ -161,6 +165,13 @@ def _listed(keys) -> set:
     return out
 
 
+def _also(rows, keys) -> tuple:
+    """The list pages that carry a measurement beside the one it is cited from:
+    without them the as-built list was said not to have what the vendor's gives."""
+    first = (keys[0].row.doc, keys[0].row.path, keys[0].row.page) if keys else None
+    return tuple(p for p in dict.fromkeys((r.doc, r.path, r.page) for r in rows) if p != first)
+
+
 def _dcs_text(alarms) -> str:
     """"HH 95 · H 85 degC"; each block named when the tag has several (the
     feed pump's barrel temperature: its average and its difference)."""
@@ -211,7 +222,8 @@ def find(db_path: str, tag: str, latest_only: bool = True, folder: str = "") -> 
         name = "" if len(signals) > 1 else \
             tag_data.description(rows.get(t, ()), t) or (dcs[0].name if dcs else "")
         items.append(Measure(t, name, keys, signals, _dcs_text(dcs),
-                             f"{dcs[0].cpu}, sheet {dcs[0].sheet}" if dcs else ""))
+                             f"{dcs[0].cpu}, sheet {dcs[0].sheet}" if dcs else "",
+                             _also(rows.get(t, ()), keys)))
     items.sort(key=lambda m: (_rank(m), m.tag))
     return Measures(section, twin, tuple(items))
 

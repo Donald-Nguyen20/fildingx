@@ -144,7 +144,7 @@ DB query (read-only):
 - A drawing sheet is large and the picture about 1,600 px across, so its small
   print will not be legible whole. Look at the whole page first, then zoom with
   a tile: "2x2:1" to "2x2:4", or "3x3:1" to "3x3:9", left to right, top to
-  bottom.
+  bottom; up to 6x6 where the print is smallest.
 - A FIGURE FROM A DATA SHEET, A FORM OR A TABLE is read on the page, not in the
   text, unless the equipment card gave it. The text runs columns together and sets a
   value beside the wrong label, and nothing in it shows that: a pump whose page says
@@ -154,6 +154,21 @@ DB query (read-only):
 - Say which document and page you looked at. A value read off a picture is your
   reading of it: say so when it is hard to make out, and never present it as
   text quoted from the DB.
+
+READING A P&ID
+- A tile comes with "tags": the tags the DB places on it and where. Match each
+  symbol to the nearest one and copy the tag from there. Labels stand close
+  together, and small print is easily taken for its neighbour's.
+- A filled (black) valve is normally closed, an outlined one normally open; L.C and
+  L.O are locked closed and locked open, NC and NO normally closed and open. The
+  letters win over the drawing of the symbol.
+- To say what is before and after a valve, follow the line on a tile zoomed far
+  enough to see every branch, to the tank, pump or header at each end. The normal
+  path is the one through the open valves. Name each branch, and call the one
+  through a closed valve what it is (drain, bypass, filling), never the way the
+  medium normally goes.
+- An arrow or a flag at the end of a line says where it goes and on which drawing
+  it goes on. Open that drawing only when the question is about what is beyond it.
 """
 
 
@@ -199,8 +214,65 @@ query (read-only):
   machine's.
 - Two values for one thing come from two lists that disagree: give both, each
   with its source. Never pick one -- someone may isolate by it.
+- "also_in" are the other list pages that carry the same instrument. A level the
+  as-built list (AB0) has is cited from it, not from a vendor's list.
+- "named_in_text" is what a document's text calls a tag no list names. "twins" are
+  the like machines (fan B beside fan A, one mill beside another), with their names
+  when nothing names this one. Documents often write out one of them only: when
+  this machine's give nothing, look the twin's tag up too, and say in the answer
+  that it was read for the twin and which one.
 - What the card does not give (procedures, causes, how it works) and equipment it
   does not know: search the documents as usual.
+
+THE ALARMS AND TRIPS OF A MACHINE take two lookups after the card. The lists and
+the logic do not say what is left to the operator.
+- Its O&M manual: trips the maker asked for and the plant's logic left out, and
+  what the operator has to do at HIGH HIGH instead. With the machine's short and
+  full name in the place of the mill's:
+    SELECT f.id, f.name, c.page_start, c.content FROM chunks_fts
+    JOIN chunks c ON c.id=chunks_fts.rowid JOIN files f ON f.id=c.file_id
+    WHERE chunks_fts MATCH '(alarm OR trip) AND (withdrawn OR recommend* OR operator)'
+    AND (f.name LIKE '%manual%' OR f.name LIKE '%O&M%')
+    AND (f.name LIKE '%mill%' OR f.name LIKE '%pulverizer%')
+    AND f.id NOT IN (SELECT file_id FROM doc_revisions WHERE is_latest=0)
+    ORDER BY rank LIMIT 8
+- The as-built set point list to its last page, by the machine's name as the list
+  writes it (content LIKE '%PULVERIZER A%' with that file_id): what trips a machine
+  can be measured in another system, such as the tank a pump draws from.
+"""
+
+
+# ── System prompt: before something is called missing ─────────────────────
+
+def build_missing_block(db_path: str) -> str:
+    """What to have looked at before an answer says that something is not there.
+
+    Appended in every mode that has a DB. "Not in the as-built list" was said of
+    figures on its page 37, left out by the query's own LIMIT; "this tag is not in
+    the KKS table" of one that stands on a superseded drawing. Someone who reads
+    that stops looking.
+
+    Returns '' when no DB is set, so callers can concatenate unconditionally.
+    """
+    if not db_path:
+        return ""
+    return """
+BEFORE SAYING THAT SOMETHING IS NOT THERE
+"Not found" is a statement about the plant's documents, and the reader stops
+looking because of it. Make it only after these:
+- A result with "limit" or "truncated" was cut: what is missing may be in the part
+  you did not get. Raise the LIMIT or narrow the query and read the rest.
+- A figure missing from one document: that document searched to its last page by
+  file_id, with the words as the document writes them, and any other spelling of
+  the name (VIB / VIBRATION).
+- A tag: kks_tags once more without the latest-revision condition. If only a
+  superseded revision has it, say that, not that it does not exist. A tag read by
+  OCR from one old drawing and no other document may be two labels run together:
+  look at the page before you rely on it.
+- A machine's document that says nothing: its twin's (EQUIPMENT CARD).
+Then say what was searched, not that it does not exist: "not in the as-built set
+point list (all its pages searched)". Something you did not look up is "not
+checked", never "not found".
 """
 
 
