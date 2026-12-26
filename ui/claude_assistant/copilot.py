@@ -49,8 +49,10 @@ Query it ONLY through this command (read-only):
 
   find  "<text>"            search signal names across every controller
   why   "<signal>"          one-line cause, e.g. AND( a, /b )
-  tree  "<signal>" [depth]  the full condition tree behind that signal
-  trace "<signal>" [depth]  where the signal travels, across sheets and CPUs
+  tree  "<signal>" [depth] [inputs]   what makes that signal, read on across sheets
+  uses  "<signal>" [depth]  what that signal does: everything it reaches, and what
+                            holding it at 1 or at 0 does to each
+  trace "<signal>" [depth]  the wires it travels by, across sheets and CPUs
   cpus                      list the controllers
 
 RULES
@@ -61,9 +63,35 @@ RULES
   for tags, this for signal names.
 - A name existing in several places returns `also_at` with a `ref`
   ("<file>|<sheet>|<net>"). Pass a ref in place of the name to pin the lookup.
-- `/x` in a formula means x inverted. Leaf kinds: cross-reference (defined on
-  another sheet — follow it with `tree` if it matters), source (a plant input),
-  unresolved (block semantics unknown).
+- `/x` in a formula means x inverted. Leaf kinds: cross-reference (made on another
+  sheet), source (a plant input), operator button, unresolved (block semantics
+  unknown). `2OF3` is two out of its three inputs.
+- `tree` reads on, nearest the signal first, until it holds 24 inputs. The third
+  argument says how many: `tree "<signal>" 40 60` reads further, `tree "<signal>" 40 0`
+  stays on the signal's own sheet. `@113-35` after a name is the sheet that makes it,
+  with the controller's name when it is another one: that is the sheet to cite.
+- A cross-reference still in the tree is a signal whose own logic you have NOT read.
+  Run `tree` on its `ref` from `inputs` before you say what decides it, or that
+  something plays no part in it.
+- `operator button  10CJA10EE071 UNT LD DMD HOLD  [ON]` is a button on the operator's
+  screen, with the side that is pressed. Give its tag and name. How it stands today is
+  not in the files: write "when it is ON".
+- `uses` lines are all about the signal you asked for: "at 1 it is forced to 0" is
+  what happens to that line's signal while yours is 1, whatever the other conditions
+  are; "follows it" and "is its opposite" hold both ways; "depends on other conditions
+  too" is not decided by yours alone, and is not read on; "through a switch" says what
+  value or curve yours selects at 1 and at 0. Use it before you say what
+  switching something off, forcing it or holding it does. Another path may still make
+  the same output: run `tree` on the output to see which.
+- `curves` are the function generators behind a COMPARE on a worked-out value, with
+  their points ("465 -> 3, 466 -> 4" steps at 465) and, in `when`, the switch that puts
+  each one in. The threshold an operator knows is there, not in the COMPARE's bracket,
+  and a button can move it: give both values and which state has which.
+- NOTHING FOUND IS NOT "NO SUCH LOGIC". `find` matches the designers' own English and
+  abbreviations (STRT, STP, SD, PRMT, INHBT, BLK, CONDT, CYC, OPRT, E/STP, LO LO).
+  Try several wordings, and `uses` / `tree` on the signals it would have to come from
+  or act on. If it still does not show, say where you looked, not that the DCS has
+  none.
 - A signal that comes straight out of a DCS block (a sequence master SEQ-S, an
   alarm block ALM1F) prints as `via SEQ-S  <signal>` with that block's wired
   inputs under it, each led by the pin it enters: `Start: cross-reference  X`.
@@ -72,8 +100,13 @@ RULES
 - Settings are printed where the drawing sets them. `[550 degC, reset 545]` on a
   COMPARE line is the setpoint and its reset — between the two the output holds
   its last state, so that pair IS the deadband. `[35.8 MW]` alone means set and
-  reset are the same value. `(through DI (timer/pulse) 3s)` means the condition
-  must persist 3 seconds before it counts.
+  reset are the same value.
+- Timers (Toshiba manual VP1-C-L2-I-CB-00019): `(through DI (timer/pulse) 3s)`
+  means the condition must persist 3 seconds before it counts. DIL is the same
+  with its time in minutes (`30min`). DT keeps the signal at 1 for its time after
+  the condition has gone. PO gives one pulse of its time; TDWO the same, ended
+  at once when the condition goes. So AND(X, NOT X through DIL 30min) is X for at
+  most 30 minutes.
 - A COMPARE with no bracket, or a timer with no time, takes its value from a
   wire rather than a parameter — the number is set elsewhere. Say the setting is
   not fixed on this sheet; do NOT go looking for a figure to fill the gap.
@@ -99,8 +132,9 @@ ANSWERING WITH A TREE
 - Carry every setpoint and delay into that paragraph, with its unit. "Trips when
   bearing temperature reaches 90 degC, after a 3 s delay" is the answer; "trips
   on bearing temperature high" is the question restated.
-- Then paste the `tree` field VERBATIM inside a ``` fence. The fence is not
-  optional: without it the chat window strips the indentation, and indentation
+- Then paste the `tree` field VERBATIM inside a ``` fence, in the chat, where the
+  app draws it (a file takes a picture instead: LOGIC IN A FILE). When a tree is long,
+  run it again with fewer inputs and paste that one. The fence is not optional: without it the chat window strips the indentation, and indentation
   is the only thing carrying the structure — the tree collapses into a flat
   list, which is worse than showing no tree at all.
 - Do not redraw it, reorder it, or tidy up the names. The paragraph is your
@@ -109,6 +143,46 @@ ANSWERING WITH A TREE
 - If any branch is `unresolved` or was cut, say so and give its ref from
   `inputs`. An interlock read off a tree with an unread branch is not a complete
   answer — state what you could not see rather than filling it in.
+"""
+
+
+# ── System prompt: a request compared with the logic ──────────────────────
+
+def build_request_block(dcs_folder: str) -> str:
+    """How to hold a flow chart, a procedure or a proposal against the DCS logic, for
+    the mode that answers freely and can make a file of it.
+
+    Written after a report on an operating flow chart that the first reading got wrong
+    three times: a hold it called 30 s was 30 min, a function it could not find was
+    there under another word, and the effect of switching one off was guessed at."""
+    if not dcs_folder:
+        return ""
+    return f"""
+A REQUEST AGAINST THE LOGIC
+When the user gives a flow chart, a procedure, a proposal or a "what if", and wants to
+know whether the DCS agrees with it or what it does to the unit:
+1. Take it apart into its separate requests, each one condition and one action, with
+   its own step number or box and in its own words. Of a flow chart look at the page
+   itself: the arrows and the yes / no of each branch are not in its text.
+2. For each request read the logic both ways: `tree` for what makes the signals it
+   touches, `uses` with depth 3 for what they do. A button, a permit, a delay, a
+   setting it names has to be found, not assumed.
+3. Say which it is: the same; different; prevented (the DCS will not do it, or undoes
+   it); not in the logic (left to the operator). "Different" names the difference
+   exactly -- a condition more or less, a delay, a setting, an order -- and the case it
+   shows in: "valve shut, pump stopped: the DCS gives no stop, the request does".
+4. Say what it does to the unit, from what `uses` showed: what trips, runs back, stops,
+   holds the load or cannot be started, after how long, and what has to be reset by
+   hand. When a function is switched off, say what else still acts on the same output.
+5. Give it as a table, the most serious first, before any detail:
+   | Request | What the DCS does (signal, sheet) | Same / different / prevented | Effect on the unit |
+   then the points to confirm and who can: I&C for a setting or a switch in service, the
+   maker for what a machine stands, operation for what a button is used for.
+- That the logic allows something does not make it safe: say so where the DCS checks
+  nothing. What you conclude beyond the logic and the documents is marked as yours.
+- Say once that the files are the design of one unit as they were copied, with the date
+  if the folder's name has one ("{os.path.basename(os.path.normpath(dcs_folder))}"): a
+  change made since is not in them.
 """
 
 

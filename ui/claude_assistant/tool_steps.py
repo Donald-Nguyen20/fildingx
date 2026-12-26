@@ -111,9 +111,18 @@ def _bash(command: str, index, said: str = "") -> str:
             signal = rest[2].split("|")
             if rest[0] == "find":
                 return f"Finding the DCS signal “{_short(rest[2], 60)}”"
+            if rest[0] == "uses":
+                return ("Reading what “%s” does in the DCS" % _short(rest[2], 60)
+                        if len(signal) < 2
+                        else f"Reading what a signal of sheet {signal[1]} does in the DCS")
             return ("Reading the DCS logic of “%s”" % _short(rest[2], 60) if len(signal) < 2
                     else f"Reading the DCS logic, sheet {signal[1]}")
         return "Reading the DCS logic"
+    if "logic_image" in command or "--logic-image" in command:
+        rest = _after(_args(command), "logic_image.py", "--logic-image")
+        return ("Drawing the DCS logic of “%s”" % _short(rest[1], 60)
+                if len(rest) >= 2 and rest[0] != "--outline" and "|" not in rest[1]
+                else "Drawing the logic")
     if "page_image" in command or "--page-image" in command:
         rest = _after(_args(command), "page_image.py", "--page-image")
         if len(rest) >= 3:
@@ -167,6 +176,8 @@ def describe(name: str, args: dict, index: citations.DocIndex | None = None) -> 
             return f"Looking at {doc or 'the document'}, page {m.group(2)}"
         if os.path.basename(path).startswith("made_"):      # file_pages.py's
             return "Looking at the pages of the file"
+        if os.path.basename(path).startswith("logic_"):     # logic_image.py's
+            return "Looking at the logic drawing"
         return "Reading " + _short(os.path.basename(path), 60)
     if name in ("Write", "Edit"):
         return "Preparing the file"

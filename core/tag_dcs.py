@@ -282,9 +282,11 @@ def _fold(node):
     kind = node.get("type")
     if kind == "const":
         return dict(node, val=int(bool(node.get("val")) != bool(node.get("neg"))), neg=False)
-    if kind != "gate" or node.get("op") not in ("AND", "OR", "NOT"):
+    if kind != "gate":
         return node
     children = [_fold(c) for c in node.get("children") or []]
+    if node.get("op") not in ("AND", "OR", "NOT"):
+        return dict(node, children=children)
     if node.get("op") == "NOT":
         if len(children) != 1 or _named(node) or node.get("_delays"):
             return dict(node, children=children)
@@ -316,6 +318,19 @@ def _block_title(node) -> str:
     return f"[{name.split(' - ', 1)[-1]}]" if name else block or "…"
 
 
+def _timed(node) -> str:
+    """What the timers folded away above a node do to it. A DI or a DIL waits
+    before it lets the condition through, a DT keeps it after it has gone, a
+    PO or a TDWO passes a pulse of it."""
+    said = ""
+    for name, time in zip(node.get("via") or [], node.get("_delays") or []):
+        if time:
+            said += (f" (kept {time} after)" if name.startswith("DT") else
+                     f" ({time} pulse)" if name.startswith(("PO", "TDWO")) else
+                     f" for {time}")
+    return said
+
+
 def _text(node, top=True, depth=4, leaves=None) -> str:
     """A condition tree on one line: OR(CEP A TEMP HI HI, CONDR HTWL LVL LO LO).
     Below the top, a named signal stands for the logic behind it; the
@@ -324,8 +339,7 @@ def _text(node, top=True, depth=4, leaves=None) -> str:
     neg = "NOT " if node.get("neg") else ""
     kind = node.get("type")
     name = _named(node)
-    delays = [d for d in node.get("_delays") or [] if d]
-    after = f" for {delays[0]} s" if delays else ""
+    after = _timed(node)
     if kind == "const":
         return f"{neg}{node.get('val', 0)}"
     if kind == "cmp":

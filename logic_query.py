@@ -9,8 +9,14 @@ Usage:
     python logic_query.py cpus   <dcs_folder>
     python logic_query.py find   <dcs_folder> <text> [limit]
     python logic_query.py why    <dcs_folder> <signal|ref>
-    python logic_query.py tree   <dcs_folder> <signal|ref> [depth]
+    python logic_query.py tree   <dcs_folder> <signal|ref> [depth] [inputs]
+    python logic_query.py uses   <dcs_folder> <signal|ref> [depth]
     python logic_query.py trace  <dcs_folder> <signal|ref> [depth]
+
+`tree` reads what makes a signal, on across sheets and controllers until it holds
+`inputs` inputs (24; 0 stays on the signal's own sheet). `uses` reads the other way:
+what the signal does, and what holding it at 1 or at 0 does to each thing it reaches
+(both in core/dcs_follow.py).
 
 A signal is addressed by name. When one name exists in several places the
 answer carries a `ref` per location -- "<db file>|<sheet>|<net>" -- which any
@@ -59,7 +65,7 @@ _OP_WORDS = {"VÀ": "AND", "HOẶC": "OR", "KHÔNG-VÀ": "NAND", "KHÔNG-HOẶC"
 _NOTE_WORDS = {"gioi han do sau": "depth limit reached", "vong lap": "loop"}
 _LEAF_KINDS = {
     "cross": "cross-reference", "source": "source", "opaque": "unresolved",
-    "const-empty": "unconnected",
+    "const-empty": "unconnected", "button": "operator button",
 }
 
 
@@ -136,7 +142,11 @@ def _resolve(folder: str, target: str) -> dict:
         raise LookupError(json.dumps(
             {"error": "No signal is named exactly %r." % target,
              "did_you_mean": _suggest(target, idx)}, ensure_ascii=False))
-    hits = [_hit(r) for r in rows]
+    # The places that make the signal before those that only read it: MFT is named on
+    # thirty sheets of nine controllers, and the first of them held one input point.
+    from core import dcs_follow
+    hits = sorted((_hit(r) for r in rows),
+                  key=lambda h: dcs_follow.hand_on(h["_db"], h["_sheet"], h["_net"]))
     first = dict(hits[0])
     first["_dbs"] = dbs
     rest = [_public(h) for h in hits[1:]]
@@ -184,6 +194,7 @@ def _search_terms(target: str) -> list:
 # each parameter slot holds:
 #
 #   DI - Delay Initiation (T:para / R:disp)   2 = delay time T1, in seconds
+#   DIL - Delay Initiation (L) (...)          2 = the same, but in minutes
 #   H/ - Signal Monitor (High) (S & R:para)   2 = set S1, 3 = reset R1, 4 = unit
 #
 # Every one of those blocks also exists in a "T:input" / "S & R:input" variant
@@ -198,10 +209,14 @@ _CODE_SETS = None
 
 
 def _code_sets() -> tuple:
-    """(timers, comparators, all pass-through blocks), by macro code."""
+    """(timers, comparators, all pass-through blocks), by macro code.
+
+    `timers` is {code: unit}: every timer counts in seconds but the long delay,
+    DIL, whose setting is in minutes (manual p.34) -- read as seconds until
+    2026-12-26, so a 30-minute hold of the unit load was reported as 30 s."""
     global _CODE_SETS
     if _CODE_SETS is None:
-        timers, comparators = set(), set()
+        timers, comparators = {}, set()
         try:
             catalogue = sheet_render._macro_pins()
         except Exception:
@@ -214,7 +229,7 @@ def _code_sets() -> tuple:
             if not code:
                 continue
             if "T:para" in name:
-                timers.add(code)
+                timers[code] = "min" if "Initiation (L)" in name else "s"
             if "S & R:para" in name:
                 comparators.add(code)
         passes = {c.upper() for c, s in cond_tree._sem().items()
@@ -258,7 +273,7 @@ def _threshold(producer: dict, params: dict) -> str:
 
 
 def _delays(producers: dict, params: dict, net: str, count: int) -> list:
-    """The setting of each timer folded away above a node, in `via` order.
+    """The setting of each timer folded away above a node ("30 min"), in `via` order.
 
     cond_tree walks straight through a pass-through block and keeps only its
     name, so the block -- and its setting -- is no longer on the node. It is
@@ -277,7 +292,8 @@ def _delays(producers: dict, params: dict, net: str, count: int) -> list:
         if not producer or code not in passes:
             break
         slots = params.get(producer.get("bid")) or {}
-        out.append(slots.get("2", "") if code in timers else "")
+        setting = slots.get("2", "") if code in timers else ""
+        out.append(f"{setting} {timers[code]}" if setting else "")
         feeds = [n for (n, _neg) in producer.get("ins") or [] if n]
         if not feeds:
             break
@@ -405,6 +421,8 @@ def _render(node: dict, out: list, depth: int = 0) -> None:
     if node.get("_pin"):                    # an input of an opened block
         head = "%s: %s" % (node["_pin"], head)
     line = "%s%s  %s" % ("  " * depth, head, node.get("label") or node.get("net") or "")
+    if node.get("_at") or node.get("_made"):    # the sheet another sheet's signal is made on
+        line += "  @%s" % (node.get("_at") or node["_made"][0])
     setting = node.get("_setpoint")
     if setting:
         line += "  [%s]" % setting
@@ -415,7 +433,7 @@ def _render(node: dict, out: list, depth: int = 0) -> None:
     if via:
         delays = node.get("_delays") or []
         line += "  (through %s)" % ", ".join(
-            "%s %ss" % (v, delays[i]) if i < len(delays) and delays[i] else str(v)
+            "%s %s" % (v, delays[i].replace(" ", "")) if i < len(delays) and delays[i] else str(v)
             for i, v in enumerate(via))
     out.append(line.rstrip())
     for child in node.get("children", []):
@@ -443,6 +461,12 @@ def _leaf_rows(tree: dict) -> list:
                "sheet": leaf.get("sheetlbl"), "cpu_no": leaf.get("cpu"),
                "ref": _ref(leaf["db"], leaf["sheet"], leaf["net"])
                       if leaf.get("db") else ""}
+        if leaf.get("_made"):           # not where it is read but where it is made
+            row["sheet"], db, sheet, net = leaf["_made"]
+            row["ref"] = _ref(db, sheet, net)
+            row.pop("cpu_no")
+        if leaf.get("_also"):
+            row["also_made_on"] = leaf["_also"]
         if leaf.get("_setpoint"):
             row["setpoint"] = leaf["_setpoint"]
         rows.append(row)
@@ -482,16 +506,38 @@ def cmd_why(folder: str, target: str) -> dict:
                      "input, a cross-reference, or a block whose semantics are unknown.")
 
 
-def cmd_tree(folder: str, target: str, depth: int = 12) -> dict:
+def cmd_tree(folder: str, target: str, depth: int = 12, inputs: int = None) -> dict:
+    from core import dcs_follow
     at = _resolve(folder, target)
     depth = max(1, min(int(depth), MAX_DEPTH))
-    tree = cond_tree.build(at["_db"], at["_sheet"], at["_net"], depth=depth)
-    _annotate(tree, at["_net"])
+    rows = dcs_follow.ROWS if inputs is None else max(0, int(inputs))
+    tree = dcs_follow.read(at["_db"], at["_sheet"], at["_net"], _cpu_paths(at["_dbs"]),
+                           depth=depth, rows=rows)
     tree = _open_block(tree, depth)
     lines: list = []
     _render(tree, lines)
-    return dict(_where(at), depth=depth, tree="\n".join(lines),
-                inputs=_leaf_rows(tree))
+    behind = dcs_follow.curves(tree, _cpu_paths(at["_dbs"]))
+    return dict(_where(at), depth=depth, **_made_on(tree), tree="\n".join(lines),
+                **({"curves": behind} if behind else {}), inputs=_leaf_rows(tree))
+
+
+def _made_on(tree: dict) -> dict:
+    """The sheet that makes the signal, which is the one its tree is read from."""
+    from core import dcs_follow
+    if not tree.get("db"):
+        return {}
+    return {"made_on": dcs_follow.sheet_label(tree["db"], tree["sheet"]),
+            "sheet_title": dcs_follow.sheet_title(tree["db"], tree["sheet"])}
+
+
+def cmd_uses(folder: str, target: str, depth: int = 2) -> dict:
+    from core import dcs_follow
+    at = _resolve(folder, target)
+    depth = max(1, min(int(depth), 5))
+    found = dcs_follow.uses(at["_db"], at["_sheet"], at["_net"], _cpu_paths(at["_dbs"]),
+                            depth=depth)
+    return dict(_where(at), depth=depth, **_made_on(found),
+                uses="\n".join(found["lines"]), left_out=found["left_out"])
 
 
 def cmd_trace(folder: str, target: str, depth: int = 3,
@@ -518,7 +564,7 @@ def cmd_trace(folder: str, target: str, depth: int = 3,
 
 
 _COMMANDS = {"cpus": (1, cmd_cpus), "find": (2, cmd_find), "why": (2, cmd_why),
-             "tree": (2, cmd_tree), "trace": (2, cmd_trace)}
+             "tree": (2, cmd_tree), "uses": (2, cmd_uses), "trace": (2, cmd_trace)}
 
 
 def main() -> None:

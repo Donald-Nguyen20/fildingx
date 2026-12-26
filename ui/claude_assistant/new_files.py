@@ -20,7 +20,7 @@ _KINDS = {".docx", ".xlsx", ".pptx", ".pdf", ".svg", ".dxf", ".png", ".jpg", ".j
           ".csv", ".txt", ".md", ".html"}
 
 
-def prompt_block() -> str:
+def prompt_block(dcs_folder: str = "") -> str:
     """How to make a file, for a mode whose agent has the shell."""
     return f"""
 MAKING A FILE
@@ -61,6 +61,40 @@ and run it with this command, allowed beside the query commands:
   another layout, most of the text), and for a PowerPoint, a script opens the attached
   file and saves the changed one in "out" -- the file itself, not the script that once
   made it: the user may have worked on it since. A file that is not attached, ask for.
+""" + (_logic_block(dcs_folder) if dcs_folder else "")
+
+
+def _logic_block(dcs_folder: str) -> str:
+    """How DCS logic goes into a file: as a drawing the app makes from the DCS databases.
+    Told to paste the outline, the agent had put nine grey boxes of nested AND / OR lines
+    into a report, and nobody could read it."""
+    return f"""
+LOGIC IN A FILE
+Every piece of DCS logic in a document or a slide is a picture made by this command,
+which draws it from the DCS files:
+  {paths.logic_image_cmd()} "{dcs_folder}" "<signal|ref>" [inputs] [--mark "words; words"] [--landscape]
+Never the outline as text, and never gates drawn by your own script.
+- One figure shows one point: the signal its paragraph is about, with 8 to 15 inputs.
+  Read the outline it returns; if the condition you write about is not opened in it, ask
+  for more inputs, or make a second figure of that condition's own `ref`.
+- --mark draws in red the inputs whose name holds one of the words, and their way to
+  the output: use it for what the request touches.
+- Where a request asks for other logic than the plant has, draw that too: write it as
+  an outline in the same format into a text file in the folder above, and run the
+  command with --outline "<that file>" in place of the folder and the signal. Put the
+  two under each other, and say in the captions which is the DCS and which the request.
+- It returns `pictures`. Open each with Read before you use it, and put it in at its
+  `width_cm`, all of one signal's pictures in their order: A, B in a drawing are the
+  parts drawn next. `not_drawn` names branches a switch or a constant 0 takes out of
+  service: the text says so. After `small_print` do as it says.
+- Under a figure its caption: number, what it decides, signal name and sheet. Then a
+  paragraph that reads the logic to someone who has not seen a logic sheet, with every
+  setting and delay. Once, before the first figure, what the marks mean (`marks`), in
+  the document's own language and only the marks the figures use.
+- A report on a request against the logic goes: the conclusion in a few lines; the
+  table of A REQUEST AGAINST THE LOGIC; then a section for each point that differs or
+  is prevented -- what is asked, what the DCS does with its figure, what it means for
+  the unit; what to confirm and with whom; the sources, sheet by sheet.
 """
 
 

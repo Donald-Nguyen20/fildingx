@@ -39,7 +39,8 @@ python db_query.py "<db path>" "SELECT ..."       # SELECT only; opens file:...?
 python logic_query.py cpus  <dcs_folder>
 python logic_query.py find  <dcs_folder> <signal>
 python logic_query.py why   <dcs_folder> <signal>   # what makes this signal go true
-python logic_query.py tree  <dcs_folder> <signal>
+python logic_query.py tree  <dcs_folder> <signal> [depth] [inputs]   # the logic behind it, read on across sheets
+python logic_query.py uses  <dcs_folder> <signal> [depth]   # what it does, and what holding it at 1 or 0 forces
 python logic_query.py trace <dcs_folder> <signal>
 python page_image.py "<db path>" <file id|doc_number> <page> [RxC:n]   # a page as a PNG for the agent's Read
 python page_image.py --file "<pdf or picture>" <page> [RxC:n]          # the same for a file in no DB (an attachment)
@@ -47,11 +48,11 @@ python page_image.py "<db path>" <file id> <page> "x0,y0,x1,y1[@90]" "x,y;x,y"  
 python tag_card.py "<db path>" <KKS tag> ["<dcs folder>"]              # what the Properties panel reads for a tag
 ```
 
-Two more serve the files the agent makes (`ui/claude_assistant/CLAUDE.md`): `work_script.py "<script>"` runs a script it wrote, with `paths.DATABRAIN_WORK` as the only folder it can write to, and `file_pages.py "<file>"` shows it the pages of a file there. Data Brain's shell runs these six and nothing else, so a new helper goes into `paths.HELPERS`.
+Three more serve the files the agent makes (`ui/claude_assistant/CLAUDE.md`): `work_script.py "<script>"` runs a script it wrote, with `paths.DATABRAIN_WORK` as the only folder it can write to, `file_pages.py "<file>"` shows it the pages of a file there, and `logic_image.py "<dcs folder>" "<signal|ref>" [inputs] [--mark "a; b"] [--landscape]` draws a signal's logic for a page. Data Brain's shell runs these seven and nothing else, so a new helper goes into `paths.HELPERS`.
 
 Each prints exactly one JSON object on stdout; failures print `{"error": ...}` and exit non-zero. Signals are addressed by name or by `ref` = `"<db file>|<sheet>|<net>"`.
 
-A packaged build ships no `python.exe`, so `python db_query.py …` cannot run there. The exe dispatches the scripts itself: `Finding9.py` checks for `--db-query` / `--logic-query` / `--page-image` / `--tag-card` / `--work-script` / `--file-pages` (`paths.HELPERS`) before Qt is imported and hands the remaining arguments to the same `main()`, and the literal imports in that block are also what makes PyInstaller bundle them. **Prompts must build the command from `paths.db_query_cmd()` / `paths.logic_query_cmd()` / `paths.page_image_cmd()` / `paths.tag_card_cmd()` / `paths.work_script_cmd()` / `paths.file_pages_cmd()`**, never spell out `python db_query.py`, or they break in the frozen app. From source the first two return the `python …` form, so the scripts stay usable on their own; the others name the running interpreter instead, because they need PyMuPDF, Pillow and more. `page_image.py` writes its PNG to `paths.DATABRAIN_SCRATCH` (system temp), the folder the agent's `Read` gate opens.
+A packaged build ships no `python.exe`, so `python db_query.py …` cannot run there. The exe dispatches the scripts itself: `Finding9.py` checks for `--db-query` / `--logic-query` / `--page-image` / `--tag-card` / `--work-script` / `--file-pages` / `--logic-image` (`paths.HELPERS`) before Qt is imported and hands the remaining arguments to the same `main()`, and the literal imports in that block are also what makes PyInstaller bundle them. **Prompts must build the command from `paths.db_query_cmd()` / `paths.logic_query_cmd()` / `paths.page_image_cmd()` / `paths.tag_card_cmd()` / `paths.work_script_cmd()` / `paths.file_pages_cmd()` / `paths.logic_image_cmd()`**, never spell out `python db_query.py`, or they break in the frozen app. From source the first two return the `python …` form, so the scripts stay usable on their own; the others name the running interpreter instead, because they need PyMuPDF, Pillow and more. `page_image.py` writes its PNG to `paths.DATABRAIN_SCRATCH` (system temp), the folder the agent's `Read` gate opens.
 
 ## Architecture
 
@@ -116,6 +117,10 @@ It is a verbatim copy of `T_Designer_Lite/core`, kept unmodified so upstream fix
 - `project_index` writes its index to a caller-supplied `out_path=` under `DATA_DIR`, hashed per DCS folder, instead of the shared `~/.tdesigner_index.db`.
 
 **`logic_sem.json` gives a digital switch (4018H, `D_CONS_I`, "DSW-1") the value 0 whatever it is set to.** Its setting is parameter 2 of the block (Control Logic Programming Manual, VP1-C-L2-I-CB-00019, p. 118 and 192), and 221 of Unit 1's 479 are at 1. `logic_query._annotate` puts it right on a built tree, so every tree from `cond_tree.build` has to go through it before its constants are folded; until 2026-12-26 a trip in service, ANDed with its switch, was left out of the Properties panel as switched off (the M-BFP's winding temperature among them).
+
+**A long delay (DIL: 4014H, 4080H, 4144H) is set in minutes, every other timer in seconds** (the same manual, p. 34). `logic_query._delays` gives each setting with its unit; until 2026-12-26 all were written as seconds, so the 30-minute hold of the unit load on a pulveriser cycle (UCS 084-25) was reported as 30 s and "mill stopped for 10 min" as 10 s.
+
+**`core/dcs_follow.py` reads on where `cond_tree` stops** (Qt-free; `read` is behind `tree`, `uses` behind `uses`). A net made elsewhere is written with its sheet's code ("HA104C-08"), and so is one of the twin controller ("BNB700-03", BMS_B's, read by BMS_A): all but two of Unit 1's 2,295 such nets lead to one sheet each. A register ("DR3501") or a hard-wired contact ("DI1511") is matched by name with the controller that sends it, never by tag. What it knows of blocks `logic_sem.json` leaves out: alarm points that pass pin 1 on, operator buttons (LBP*: the side is parameter n+2), 2-out-of-3, and the transfers T / Tb, whose output is pin 2 while pin 1 is at 1 and pin 3 while it is at 0 (6F6S0280, p. 120). `uses` works out with every other input unknown what a signal held at 1 or 0 forces, and does not read on from what it does not decide. `curves` gives the function generators behind a comparator and the switch that selects each: the load at which the pulveriser executive stops the fourth mill is 465 MW with the load hold on and 537 MW with it off, and neither figure stands in a comparator. Two sheets can hand a net to each other; the walk keeps the way it came (`inside`), or it never ends. Check a change on random signals of every controller (some thousands take a minute), as well as on the ones you know.
 
 The importer, the Qt UI, the symbol geometry and the simulators were deliberately left behind. Entry points `logic_query.py` uses: `project_index.find`, `cond_tree.formula` / `build` / `blockers`, `signal_graph.trace_project`.
 

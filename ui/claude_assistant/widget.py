@@ -1991,7 +1991,8 @@ class ClaudeAssistantWidget(QWidget):
         if mode in ("chat", "diagnose", "trend"):       # the others answer in JSON
             blocks.append(copilot.build_cite_block(self._db_path))
         if mode == "chat" and (self._db_path or self._dcs_folder):      # it has the shell
-            blocks.append(new_files.prompt_block())
+            blocks.append(copilot.build_request_block(self._dcs_folder))
+            blocks.append(new_files.prompt_block(self._dcs_folder))
         return "\n".join([system, *filter(None, blocks)]).strip()
 
     def _run_trend_diagnosis(self, symptom: str, data_text: str, computed: str = "",

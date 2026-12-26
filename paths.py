@@ -203,7 +203,8 @@ def ocr_model(which):
 # source. Data Brain's shell runs these and nothing else (shell_gate.py).
 HELPERS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py",
            "--page-image": "page_image.py", "--tag-card": "tag_card.py",
-           "--work-script": "work_script.py", "--file-pages": "file_pages.py"}
+           "--work-script": "work_script.py", "--file-pages": "file_pages.py",
+           "--logic-image": "logic_image.py"}
 
 
 def program_exe() -> str:
@@ -261,3 +262,11 @@ def file_pages_cmd() -> str:
     if is_frozen():
         return f'"{program_exe()}" --file-pages'
     return f'"{sys.executable}" file_pages.py'
+
+
+def logic_image_cmd() -> str:
+    """Command prefix that draws the logic of a DCS signal for a file
+    (logic_image.py). It draws with PySide6."""
+    if is_frozen():
+        return f'"{program_exe()}" --logic-image'
+    return f'"{sys.executable}" logic_image.py'
