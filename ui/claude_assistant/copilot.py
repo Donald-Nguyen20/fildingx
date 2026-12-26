@@ -15,9 +15,12 @@ import re
 import sqlite3
 import time
 from contextlib import closing
+from difflib import SequenceMatcher
 from typing import Optional
 
-from paths import DATA_DIR, db_query_cmd, logic_query_cmd, page_image_cmd
+from core import fts_search
+from paths import DATA_DIR, db_query_cmd, logic_query_cmd, page_image_cmd, tag_card_cmd
+from ui.claude_assistant import citations
 
 _HISTORY_FILE = os.path.join(DATA_DIR, "diagnosis_history.json")
 _HISTORY_MAX = 50
@@ -143,6 +146,87 @@ DB query (read-only):
 """
 
 
+# ── System prompt: the equipment card ─────────────────────────────────────
+
+def build_card_block(db_path: str, dcs_folder: str = "") -> str:
+    """Instructions for tag_card.py, appended in every mode that has a DB.
+
+    Left to search for a machine's limits with SQL the agent took them from a
+    commissioning procedure's acceptance table, and missed one of a pump's three
+    trips; the card reads the set point lists themselves (core/tag_data.py).
+
+    Returns '' when no DB is set, so callers can concatenate unconditionally.
+    """
+    if not db_path:
+        return ""
+    folder = f' "{dcs_folder}"' if dcs_folder else ""
+    return f"""
+EQUIPMENT CARD
+For ONE piece of equipment or one instrument -- its ratings, what feeds it, its
+alarm and trip points, what stops it, its data sheet -- run this FIRST, before
+searching with SQL. It reads the plant's own lists (motor, valve, load, cable,
+set point, IO) and takes a few seconds. This command is allowed beside the DB
+query (read-only):
+
+  {tag_card_cmd()} "{db_path}" <KKS tag>{folder}
+
+- <KKS tag> is one whole tag with its unit and equipment part: 10LCB10AP010,
+  10HFC10CT022. Not a system (10LCB10), a pattern or a signal suffix.
+- Only a name is known: the Motor List gives the tag at once. Search one keyword
+  of the name as the lists write it, in English --
+    SELECT f.name, c.page_start, c.content FROM chunks_fts
+    JOIN chunks c ON c.id=chunks_fts.rowid JOIN files f ON f.id=c.file_id
+    JOIN doc_revisions r ON r.file_id=f.id AND r.is_latest=1
+    WHERE chunks_fts MATCH '"pulverizer"' AND f.name LIKE '%motor list%' LIMIT 3
+  -- and take the tag without its "=" and "-M01": =10HFC10AJ001-M01 is
+  10HFC10AJ001. Tags of Unit 2 begin with 20, of the common plant with 00.
+- Each value carries "source" (document, revision and page): cite exactly that.
+  "file_id" is files.id, for page_image and SQL. The words to quote from the page
+  are an item's "name", which is the list's own; "points" are worded by the app.
+- "measurements" are the instruments of the whole system section, which may hold
+  a second machine: read each one's name before giving its limits as this
+  machine's.
+- Two values for one thing come from two lists that disagree: give both, each
+  with its source. Never pick one -- someone may isolate by it.
+- What the card does not give (procedures, causes, how it works) and equipment it
+  does not know: search the documents as usual.
+"""
+
+
+# ── System prompt: citations the reader can click ─────────────────────────
+
+def build_cite_block(db_path: str) -> str:
+    """How to write a citation, so that a click opens the page with its words
+    framed (citations.read, core/cited_place.py).
+
+    Returns '' when no DB is set, so callers can concatenate unconditionally.
+    """
+    if not db_path:
+        return ""
+    return """
+CITING A DOCUMENT
+Everywhere in the prose, lists and tables of the answer, write a citation as this
+link -- the user clicks it and the page opens with the quoted words framed:
+
+  [VP1-C-L1-I-GEN-30055 Rev AB0, p. 26](doc:26 "PULVERIZER A MOTOR DE BEARING")
+
+- In the brackets: the whole document number, its revision when known, the page.
+- A document with no VP1 number goes by its file's name, whole, without .pdf:
+  [PR 81251D_Operation and Maintenance Manual for CEP Rev. 02, p. 88](doc:88 "...")
+- After doc: the page alone, from chunks.page_start, kks_tags.page, the page you
+  looked at, or the "source" of the equipment card. The page is not known (Word,
+  Excel): [VP1-... Rev B](doc: "words").
+- In the quotes: 4 to 12 words in a row, copied exactly as the page has them, in
+  its language -- the row of the list, the start of the sentence -- never a
+  translation, never your own words. No " and no | inside. Nothing exact to copy
+  (a drawing you looked at): leave the quotes out, [VP1-... p. 3](doc:3).
+- One link for each thing taken from a document, beside what it supports. Do not
+  put it in backticks.
+- Never inside a ```json block: there give the plain document number the schema
+  asks for.
+"""
+
+
 # ── System prompt: hướng dẫn Claude chạy quy trình chẩn đoán ──────────────
 
 def build_diagnosis_system_prompt(db_path: str, domain_md: str = "") -> str:
@@ -160,7 +244,8 @@ QUY TRÌNH SUY LUẬN — thực hiện tuần tự, mỗi bước 1-2 query:
   ① Xác định THIẾT BỊ + system_code từ triệu chứng:
      {db_query_cmd()} "{db_path}" "SELECT DISTINCT system_code,discipline,name,doc_number FROM files WHERE id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH '<từ khóa thiết bị>*') AND name!='BASE_PATH' LIMIT 8"
 
-  ② Lấy ALARM / TRIP SETPOINT (ưu tiên discipline I — I&C):
+  ② Lấy ALARM / TRIP SETPOINT: chạy EQUIPMENT CARD (xem phần đó trong system prompt)
+     cho tag của thiết bị trước. Thẻ không có → tra chunks (ưu tiên discipline I — I&C):
      {db_query_cmd()} "{db_path}" "SELECT f.doc_number,c.heading,c.content FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid JOIN files f ON f.id=c.file_id WHERE chunks_fts MATCH 'alarm OR trip OR setpoint' AND f.system_code='<code>' ORDER BY rank LIMIT 6"
 
   ③ Lấy INTERLOCK / LOGIC (cái gì trip cái gì):
@@ -263,6 +348,12 @@ def build_trend_block(data_text: str, computed: str = "") -> str:
 _JSON_FENCE_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
 
 
+def _json_blocks(text: str) -> list[str]:
+    """The ```json``` blocks of an answer. A citation link written into one, which
+    the prompt forbids, would break it with its quotes: it is taken out first."""
+    return _JSON_FENCE_RE.findall(citations.plain(text))
+
+
 def strip_json_fences(text: str) -> str:
     """The answer text without the ```json``` blocks a panel has taken over.
 
@@ -285,10 +376,10 @@ def extract_diagnosis_json(full_text: str) -> Optional[dict]:
     if not full_text:
         return None
 
-    candidates = _JSON_FENCE_RE.findall(full_text)
+    candidates = _json_blocks(full_text)
     if not candidates:
         # fallback: thử tìm object JSON cuối có "causes"
-        brace = _last_balanced_object(full_text)
+        brace = _last_balanced_object(citations.plain(full_text))
         candidates = [brace] if brace else []
 
     for raw in reversed(candidates):
@@ -396,7 +487,7 @@ def build_report_content_prompt(diagnosis: dict) -> str:
 def extract_report_json(full_text: str) -> Optional[dict]:
     """Trích khối JSON nội dung báo cáo (phân biệt với JSON chẩn đoán nhờ key đặc trưng)."""
     _REPORT_KEYS = ("introduction", "analysis", "execution_plan", "abnormal_status")
-    for raw in reversed(_JSON_FENCE_RE.findall(full_text or "")):
+    for raw in reversed(_json_blocks(full_text)):
         try:
             d = json.loads(raw)
         except Exception:
@@ -488,7 +579,7 @@ def render_report(rep: dict) -> str:
     return rh.save_report(doc, fname)
 
 
-# ── Mở file gốc theo doc_number (dùng cho nút 'Mở file' ở panel) ──────────
+# ── #1 Xác minh quote: kiểm tra đoạn trích có THẬT trong DB không ─────────
 
 def _doc_lookup(cur, sqls) -> list:
     """First of `sqls` that both runs and returns rows.
@@ -509,55 +600,26 @@ def _doc_lookup(cur, sqls) -> list:
     return []
 
 
-def _doc_path(cur, doc_number: str) -> str:
-    """Stored path of one document, by column first and then by name.
-
-    Matching the code inside the file name is what keeps this alive on a DB with
-    no doc_number column -- the same fallback _build_doc_lookup in widget.py
-    uses, and for the same reason. Without it the 'Open file' link under every
-    citation reported the source as missing, on a library that holds it.
-    """
-    rows = _doc_lookup(cur, (
-        ("SELECT path FROM files WHERE doc_number=? AND name!='BASE_PATH' LIMIT 1",
-         doc_number),
-        ("SELECT path FROM files WHERE name LIKE ? AND name!='BASE_PATH' LIMIT 1",
-         f"%{doc_number}%"),
-    ))
-    return rows[0][0] if rows and rows[0][0] else ""
-
-
-def resolve_source_path(
-    db_path: str,
-    doc_number: str = "",
-    rel_path: str = "",
-) -> Optional[str]:
-    """Trả về đường dẫn tuyệt đối của file gốc, hoặc None."""
-    if not db_path or not os.path.exists(db_path):
-        return None
-    try:
-        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
-            cur = conn.cursor()
-
-            cur.execute("SELECT path FROM files WHERE name='BASE_PATH' LIMIT 1")
-            row = cur.fetchone()
-            base = row[0] if row else ""
-
-            rp = rel_path
-            if not rp and doc_number:
-                rp = _doc_path(cur, doc_number)
-
-        if not rp:
-            return None
-        return os.path.join(base, rp) if base else rp
-    except Exception:
-        return None
-
-
-# ── #1 Xác minh quote: kiểm tra đoạn trích có THẬT trong DB không ─────────
-
 def _norm_match(s: str) -> str:
     """Chuẩn hoá để so khớp: lowercase + gộp khoảng trắng."""
     return re.sub(r"\s+", " ", (s or "").lower()).strip()
+
+
+def _in_a_row(quote: str, contents: list) -> bool:
+    """A quote read off a table's row, as the equipment card gives it: the DB's
+    text of that page can hold another cell in the middle of it ("... DE BEARING
+    3. Pulverizer System 0 BN-T17 TEMPERATURE HIGH"). It is there when one piece
+    of the text has all its words, half of them or more in one run."""
+    want = [w.lower() for w in fts_search.words(quote)]
+    if len(want) < 4:
+        return False
+    for text in contents:
+        have = [w.lower() for w in fts_search.words(text or "")]
+        if set(want) <= set(have):
+            run = SequenceMatcher(None, have, want, False).find_longest_match().size
+            if run * 2 >= len(want):
+                return True
+    return False
 
 
 def verify_quote(db_path: str, doc_number: str, quote: str) -> Optional[bool]:
@@ -595,7 +657,7 @@ def verify_quote(db_path: str, doc_number: str, quote: str) -> Optional[bool]:
     if q in blob:
         return True
     frag = q[:40]                       # fallback: khớp 40 ký tự đầu
-    return len(frag) >= 12 and frag in blob
+    return (len(frag) >= 12 and frag in blob) or _in_a_row(quote, [r[0] for r in rows])
 
 
 def verify_diagnosis(db_path: str, data: dict) -> dict:
@@ -738,7 +800,9 @@ Truy vấn DB CHỈ bằng Bash (read-only, chỉ SELECT):
 QUY TRÌNH:
   ① Xác định thiết bị + system_code:
      {db_query_cmd()} "{db_path}" "SELECT DISTINCT system_code,doc_number,name FROM files WHERE id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH '<từ khóa>*') AND name!='BASE_PATH' LIMIT 10"
-  ② Lấy thông số kỹ thuật, setpoint, quy trình khởi động/dừng, sự cố thường gặp:
+  ② Thông số, nguồn cấp, alarm/trip: chạy EQUIPMENT CARD (xem phần đó trong system
+     prompt) cho tag của thiết bị trước; chỉ tra SQL phần thẻ không có.
+  ③ Lấy quy trình khởi động/dừng, sự cố thường gặp:
      tra chunks_fts MATCH 'specification OR rating OR setpoint OR startup OR shutdown OR trouble'
 
 NGUYÊN TẮC:
@@ -778,7 +842,7 @@ def build_quickcard_prompt(equipment: str) -> str:
 def extract_quickcard_json(full_text: str) -> Optional[dict]:
     """Trích khối JSON thẻ tra cứu (phân biệt qua key đặc trưng)."""
     _CARD_KEYS = ("key_specs", "setpoints", "common_faults", "startup")
-    for raw in reversed(_JSON_FENCE_RE.findall(full_text or "")):
+    for raw in reversed(_json_blocks(full_text)):
         try:
             d = json.loads(raw)
         except Exception:
@@ -869,8 +933,9 @@ QUY TRÌNH:
      tra chunks_fts MATCH '<công việc> OR maintenance OR replacement OR overhaul OR procedure'
   ③ Tìm DRAWING liên quan (discipline M/P/I — bản vẽ lắp, P&ID, logic):
      tra files_fts theo system_code, lọc discipline
-  ④ Lấy ALARM/TRIP SETPOINT cần lưu ý khi tách/tái nhập thiết bị:
-     tra chunks_fts MATCH 'alarm OR trip OR setpoint OR interlock' theo system_code
+  ④ Lấy ALARM/TRIP SETPOINT và nguồn cấp (tủ điện, máy cắt) cần lưu ý khi tách/tái
+     nhập thiết bị: chạy EQUIPMENT CARD (xem phần đó trong system prompt) cho tag của
+     thiết bị trước; phần thẻ không có thì tra chunks_fts MATCH 'alarm OR trip OR setpoint OR interlock' theo system_code
   ⑤ Tìm SAFETY PRECAUTION + spare part/tool trong O&M manual:
      tra chunks_fts MATCH 'safety OR precaution OR warning OR spare OR tool'
 
@@ -912,7 +977,7 @@ def build_workpackage_prompt(job: str) -> str:
 def extract_workpackage_json(full_text: str) -> Optional[dict]:
     """Trích khối JSON work package (phân biệt qua key đặc trưng)."""
     _WP_KEYS = ("procedures", "safety_precautions", "tools_materials", "spare_parts")
-    for raw in reversed(_JSON_FENCE_RE.findall(full_text or "")):
+    for raw in reversed(_json_blocks(full_text)):
         try:
             d = json.loads(raw)
         except Exception:

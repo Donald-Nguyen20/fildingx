@@ -231,7 +231,7 @@ class HistoryPopup(QFrame):
                 bucket = b
                 self._heading(b)
             icon, text = turn_icon_and_text(e.mode, e.question, self._prefixes)
-            mark = "  ⚠" if e.status != "ok" else ""
+            mark = "" if e.status == "ok" else "  ■" if e.status == "stopped" else "  ⚠"
             item = QTreeWidgetItem([f"{icon}  {text}{mark}", _time_label(when, today)])
             item.setData(0, _ID_ROLE, e.id)
             item.setToolTip(0, self._tooltip(e, when))
@@ -252,7 +252,8 @@ class HistoryPopup(QFrame):
 
     def _tooltip(self, e: history.Entry, when: datetime) -> str:
         q = e.question if len(e.question) <= 600 else e.question[:600] + "…"
-        state = "" if e.status == "ok" else "\n(ended with an error)"
+        state = ("" if e.status == "ok" else "\n(stopped before it was finished)"
+                 if e.status == "stopped" else "\n(ended with an error)")
         return f"{q}\n\n{when.strftime('%d-%m-%Y %H:%M')}{state}"
 
     def _heading(self, text: str) -> None:

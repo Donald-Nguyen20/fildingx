@@ -1,18 +1,17 @@
 """ui/claude_assistant/diagnosis_panel.py — Panel kết quả Co-Pilot Sự Cố.
 
 Trái: cây nguyên nhân gốc (xếp hạng theo confidence).
-Phải: bằng chứng của nguyên nhân đang chọn (doc_number, section, quote) + nút mở file.
+Phải: bằng chứng của nguyên nhân đang chọn (doc_number, section, quote) + link mở
+đúng trang có đoạn trích đó (open_evidence, widget.py mở).
 Dưới: nút sinh báo cáo KV-OP.
 """
 from __future__ import annotations
-
-import os
 
 from PySide6.QtCore import Qt, Signal, QUrl
 from PySide6.QtGui import QFont, QColor, QBrush
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QLabel, QPushButton,
-    QTreeWidget, QTreeWidgetItem, QTextBrowser, QMessageBox, QComboBox,
+    QTreeWidget, QTreeWidgetItem, QTextBrowser, QComboBox,
 )
 
 from ui.claude_assistant import copilot
@@ -31,10 +30,10 @@ class DiagnosisPanel(QWidget):
     """Panel hiển thị cây nguyên nhân + bằng chứng. Ẩn khi không chẩn đoán."""
 
     generate_report = Signal(dict)   # phát khi bấm "Sinh báo cáo KV-OP"
+    open_evidence = Signal(dict)     # an evidence whose page is to be shown
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._db_path: str = ""
         self._diagnosis: dict = {}
         self._cur_evidence: list = []     # evidence của nguyên nhân đang chọn
         self._build_ui()
@@ -139,9 +138,6 @@ class DiagnosisPanel(QWidget):
         root.addWidget(self._btn_report)
 
     # ── Public API ────────────────────────────────────────────────────
-    def set_db_path(self, path: str):
-        self._db_path = path or ""
-
     def refresh_history(self):
         """Nạp lại danh sách ca cũ vào combo lịch sử."""
         hist = copilot.load_history()
@@ -174,6 +170,12 @@ class DiagnosisPanel(QWidget):
         self._diagnosis = {}
         sym = f"  «{symptom}»" if symptom else ""
         self._lbl_sub.setText(f"⏳ Reasoning across documents…{sym}")
+
+    def set_failed(self, why: str) -> None:
+        """The analysis ended without a result. The panel used to go on saying it
+        was reasoning after an error."""
+        self.reset()
+        self._lbl_sub.setText(why)
 
     def set_diagnosis(self, data: dict, restored: bool = False):
         """Đổ kết quả chẩn đoán vào panel. restored=True khi khôi phục lần gần nhất."""
@@ -250,7 +252,7 @@ class DiagnosisPanel(QWidget):
 
             link = (
                 f'&nbsp;&nbsp;<a href="open:{i}" '
-                f'style="color:#4f46e5;text-decoration:none">📄 Open file</a>'
+                f'style="color:#4f46e5;text-decoration:none">📄 Show page</a>'
                 if e.get("doc_number") else ""
             )
 
@@ -265,7 +267,7 @@ class DiagnosisPanel(QWidget):
         self._evidence.setHtml("".join(parts))
 
     def _on_anchor(self, url: QUrl):
-        """Click link 'open:<index>' → mở file gốc của evidence tương ứng."""
+        """Click link 'open:<index>' → trang có đoạn trích của evidence tương ứng."""
         s = url.toString()
         if not s.startswith("open:"):
             return
@@ -273,20 +275,8 @@ class DiagnosisPanel(QWidget):
             idx = int(s.split(":", 1)[1])
         except Exception:
             return
-        if not (0 <= idx < len(self._cur_evidence)):
-            return
-        doc = self._cur_evidence[idx].get("doc_number", "")
-        path = copilot.resolve_source_path(self._db_path, doc_number=doc)
-        if path and os.path.exists(path):
-            try:
-                os.startfile(path)  # type: ignore[attr-defined]
-            except Exception as e:
-                QMessageBox.warning(self, "Open file error", str(e))
-        else:
-            QMessageBox.information(
-                self, "Not found",
-                f"Source file not found for doc:\n{doc}",
-            )
+        if 0 <= idx < len(self._cur_evidence):
+            self.open_evidence.emit(self._cur_evidence[idx])
 
     def _on_report(self):
         if self._diagnosis.get("causes"):

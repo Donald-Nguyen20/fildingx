@@ -15,9 +15,11 @@ checked rather than trusted:
   document that has moved on to a newer revision since is the commonest way an
   old answer goes wrong without anything looking different.
 
-Nothing in here is ever fed back to the model. A saved answer may be wrong, and
-quietly reusing it as a premise would carry the error into every answer after
-it; the diagnosis precedents in copilot.py remain the only reuse, as before.
+Nothing in here is fed back to the model by itself. A saved answer may be wrong,
+and quietly reusing it as a premise would carry the error into every answer after
+it. One the user opens is on the screen and is what the next question carries on
+from (conversation.py): that is asked for, and seen. The diagnosis precedents in
+copilot.py remain the only other reuse.
 
 Qt-free on purpose, like web_research.py: rows in, rows out, so it can be
 exercised from a plain script. The file is paths.DATABRAIN_HISTORY, in DATA_DIR
@@ -36,6 +38,7 @@ from contextlib import closing
 from typing import NamedTuple
 
 import paths
+from ui.claude_assistant import citations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS turns (
@@ -44,7 +47,7 @@ CREATE TABLE IF NOT EXISTS turns (
     mode        TEXT    NOT NULL,             -- chat|diagnose|trend|report|quickcard|workpackage|web
     question    TEXT    NOT NULL,
     answer      TEXT    NOT NULL DEFAULT '',  -- markdown, as the agent wrote it
-    status      TEXT    NOT NULL DEFAULT 'ok',-- ok | error
+    status      TEXT    NOT NULL DEFAULT 'ok',-- ok | error | stopped
     error       TEXT    NOT NULL DEFAULT '',
     seconds     REAL,                         -- question to finished answer
     db_path     TEXT    NOT NULL DEFAULT '',
@@ -146,7 +149,7 @@ def save(rec: dict) -> int:
         json.dumps(tools, ensure_ascii=False, default=str),
         str(rec.get("output_path") or ""),
         json.dumps(rec.get("extra") or {}, ensure_ascii=False, default=str),
-        _fold(question + "\n" + answer),
+        _fold(question + "\n" + citations.plain(answer)),
     )
     with closing(_connect()) as conn, conn:
         cur = conn.execute(
@@ -207,6 +210,17 @@ def load(turn_id: int) -> dict | None:
     return rec
 
 
+def last_of_session(session: str) -> int:
+    """The newest turn saved from a Claude Code session, 0 for none."""
+    if not session or not os.path.exists(_path()):
+        return 0
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT id FROM turns WHERE json_extract(extra, '$.session') = ?"
+            " ORDER BY asked_at DESC, id DESC LIMIT 1", (session,)).fetchone()
+    return row[0] if row else 0
+
+
 def delete(turn_id: int) -> None:
     with closing(_connect()) as conn, conn:
         conn.execute("DELETE FROM turns WHERE id = ?", (turn_id,))
@@ -238,7 +252,7 @@ def snippet_for(text: str, term: str, width: int = 90) -> str:
     The prose is tried first. A panel mode's answer ends in a JSON block the
     panel draws, and a word found only in there is quoted from it with the
     brackets and quotes taken out -- '"quote": "burner"}]}' says nothing."""
-    text = text or ""
+    text = citations.plain(text)
     plain = _flatten(_JSON_BLOCK.sub(" ", text), _MD_MARKS)
     at = _fold(plain).find(term) if term else -1
     if at < 0:

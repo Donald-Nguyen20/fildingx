@@ -326,8 +326,12 @@ def read_paths(items: list[Attachment]) -> list[str]:
     return [p for a in items for p in a.read_paths]
 
 
-def prompt_block(items: list[Attachment], zoom: bool = False) -> str:
+def prompt_block(items: list[Attachment], zoom: bool = False,
+                 given: set[str] | frozenset[str] = frozenset()) -> str:
     """What the agent is told about the attachments, appended to the question.
+
+    given -- the sources already handed over earlier in this conversation: the
+    agent may still hold what it read there, and need not read it again.
 
     zoom -- the agent has Bash, so it can run page_image.py on an attachment to
     see a page larger or in pieces. Without that command it read a drawing whole,
@@ -352,6 +356,15 @@ def prompt_block(items: list[Attachment], zoom: bool = False) -> str:
                  else a.name)
         lines.append('  %d. %s  (%s) -- read it at:' % (i, shown, what))
         lines += ['       "%s"' % p for p in a.read_paths]
+    before = [i for i, a in enumerate(items, 1) if a.source in given]
+    if before:
+        lines.append(
+            "- %s also attached to an earlier question of this conversation: open it "
+            "again only for what you have not read yet."
+            % ("These were" if len(before) == len(items) > 1
+               else "This one was" if len(items) == 1
+               else "Number " + ", ".join(map(str, before)) + (
+                   " was" if len(before) == 1 else " were")))
     pdfs = [a for a in items if _ext(a.source) in PDF]
     if pdfs and shutil.which("pdftoppm"):
         lines.append(

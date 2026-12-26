@@ -39,9 +39,13 @@ def _files(db: str) -> dict:
 
 
 def _name(doc: str) -> str:
+    """A document as an answer cites it: its number and revision, or the name of a
+    file that has none."""
     from core import doc_naming
     found = doc_naming.parse(doc)
-    return found.doc_id if found else os.path.splitext(doc)[0]
+    if not found:
+        return os.path.splitext(doc)[0]
+    return f"{found.doc_id} Rev {found.revision}" if found.revision else found.doc_id
 
 
 def _unit(text: str) -> str:

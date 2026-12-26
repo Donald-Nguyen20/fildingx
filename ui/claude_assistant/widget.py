@@ -4,7 +4,6 @@ from __future__ import annotations
 import glob
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import sys
@@ -15,6 +14,7 @@ from datetime import date, datetime
 from typing import NamedTuple
 
 import paths
+from core import cited_place
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QButtonGroup,
@@ -29,13 +29,16 @@ from PySide6.QtGui import (
 from ui import icons
 from ui.claude_assistant.agent import make_options
 from ui.claude_assistant.cli_locator import INSTALL_HINT, find_claude_cli
-from ui.claude_assistant.worker import AgentWorker
+from ui.claude_assistant.worker import OUT_OF_TURNS, AgentWorker
 from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
-from ui.claude_assistant import (attachments, chat_render, copilot, form_fill,
-                                 history, trend_chart, web_research)
+from ui.claude_assistant import (attachments, chat_render, citations, copilot,
+                                 form_fill, history, tool_steps, trend_chart,
+                                 web_research)
+from ui.claude_assistant.conversation import Conversation
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
+from ui.claude_assistant.page_viewer import PageViewer
 from ui.claude_assistant.trend_dialog import TrendDataDialog
 from ui.claude_assistant import logic_diagram
 
@@ -86,18 +89,6 @@ def _save_path(key: str, path: str):
     except Exception:
         pass
 
-# A document code is an uppercase token of at least three hyphenated segments
-# (VP1-C-L3-G-HNC-50056, ABC-M-2201-001). Kept plant-agnostic on purpose: the DB
-# decides whether a candidate is a real document, so the pattern only has to be
-# generous enough never to miss a citation, not strict enough to prove one.
-_DOC_CODE_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}(?:-[A-Z0-9][A-Z0-9.]{0,9}){2,})\b")
-
-# A citation resolves to one document plus its revisions -- measured across 400
-# real codes: median 1 file, max 6. A code matching far more than that is too
-# generic to be a citation, so it is dropped instead of lighting a whole region
-# as though the answer had rested on all of it.
-_MAX_PATHS_PER_CITATION = 25
-
 # Workspace splitter columns: modes | chat | diagnosis.
 #
 # A column between the modes and the chat held the orb until 2026-12-24, and
@@ -145,6 +136,30 @@ _ACTIONS = [
     # the list on purpose, so it sits apart from the modes that read the DB.
     ("🌐", "globe",          "Web Ask",     "",                                "web"),
 ]
+
+# What each mode is for, and the hint in the empty input box while its tile is
+# lit. The two that start from a dialog have no hint of their own.
+_MODE_HELP = {
+    "Find Docs":   ("List the documents about a subject",
+                    "Find documents about… (Enter to send)"),
+    "Make Report": ("An operation report on a subject, written in the chat",
+                    "What the report is about… (Enter to send)"),
+    "Diagnose":    ("From a symptom to its likely causes, each with its evidence",
+                    "Describe the fault symptom… (Enter to diagnose)"),
+    "Ask":         ("Ask the plant's documents anything. The next question may "
+                    "follow up on the last answer",
+                    "Type a question… (Enter to send)"),
+    "Quick Card":  ("One page to carry to the machine: ratings, set points, faults "
+                    "— a Word file", "Enter equipment name… (Enter to build card)"),
+    "Work Pack":   ("What a job needs: procedures, drawings, set points, parts "
+                    "— a Word file",
+                    "Describe the job… e.g. Replace IDF-A bearing (Enter to build package)"),
+    "Create File": ("Fill in a form of your own from the documents", ""),
+    "Trend Data":  ("Draw exported trends with their alarm and trip levels, and "
+                    "have them analysed", ""),
+    "Web Ask":     ("Answers from the internet, not from the document DB, each with "
+                    "its source", "Ask the internet… answers come back with sources (Enter to send)"),
+}
 
 # The tile each mode lights. Find Docs and Make Report put words in front of an
 # Ask, so once their question has gone it is Ask that is lit; a KV-OP report is
@@ -266,6 +281,25 @@ _COMPOSER_BTN_STYLE = """
 """
 _COMPOSER_INK = "#475569"
 
+_SEND_STYLE = """
+    QPushButton {
+        background: #6366f1; color: white;
+        border: none; border-radius: 8px;
+        font-weight: 600; font-size: 13px;
+    }
+    QPushButton:hover    { background: #4f46e5; }
+    QPushButton:pressed  { background: #4338ca; }
+"""
+_STOP_STYLE = """
+    QPushButton {
+        background: #ffffff; color: #b91c1c;
+        border: 1px solid #fca5a5; border-radius: 8px;
+        font-weight: 600; font-size: 13px;
+    }
+    QPushButton:hover    { background: #fef2f2; border-color: #f87171; }
+    QPushButton:disabled { background: #f8fafc; color: #94a3b8; border-color: #e2e8f0; }
+"""
+
 _DB_BTN_CLEAR_STYLE = """
     QPushButton {
         background: #ffffff; color: #64748b;
@@ -277,99 +311,81 @@ _DB_BTN_CLEAR_STYLE = """
 """
 
 
-def _extract_doc_codes(text: str) -> list[str]:
-    """Document codes cited in an answer, in first-mention order, deduplicated."""
-    seen: dict[str, None] = {}
-    for code in _DOC_CODE_RE.findall(text or ""):
-        seen.setdefault(code, None)
-    return list(seen)
-
-
-def _build_doc_lookup(files: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """(UPPERCASE name, path) pairs for resolving cited codes to real files.
-
-    Built from the file list read when the DB is selected, so a citation costs
-    no query. Matching on the file name rather than the doc_number column is
-    deliberate: it keeps working on DBs that have no such column, and it still
-    catches the ~3% of files whose name puts a sequence number or a note in
-    front of the code."""
-    return [(name.upper(), path) for name, path in files if name and path]
-
-
-def _resolve_cited_sources(
-    lookup: list[tuple[str, str]], codes: list[str]
-) -> list[tuple[str, str]]:
-    """(code, path) for the files whose name carries one of the cited codes.
-
-    The code travels with the path, so a code in the answer becomes a link only
-    when there is a file behind it to open.
-    """
-    resolved: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for code in codes:
-        hits = [path for name, path in lookup if code in name]
-        if not hits or len(hits) > _MAX_PATHS_PER_CITATION:
-            continue
-        for path in hits:
-            if path not in seen:
-                seen.add(path)
-                resolved.append((code, path))
-    return resolved
-
-
 class _DbSnapshot(NamedTuple):
     """Everything the tab needs from a DB, read in a single pass.
 
-    `error` is the whole point of this type: an unreadable DB and an empty one
-    both yield zero documents, but they must not look alike in the UI. Without
-    the distinction a wrong or corrupt file reports itself as loaded, and the
-    user has no way to tell that no document is reachable.
+    `error` and `missing` are the whole point of this type: a DB that cannot be
+    read, one that holds nothing and one whose contents nothing here can search
+    must not look like a loaded DB in the UI. AB Drawings.db, made by the first
+    indexer, reported its 6,000 documents as loaded, and every answer from it
+    rested on their names alone.
     """
 
-    total_docs: int
-    files: list[tuple[str, str]]
+    files: list[citations.DocFile]
     base_path: str
-    error: str  # "" when the DB was read successfully
+    error: str = ""         # "" when the DB was read successfully
+    missing: tuple = ()     # what a search of the contents needs and it lacks
+
+    def usable(self) -> bool:
+        return bool(self.files) and not self.error and not self.missing
 
 
-def _read_db_snapshot(db_path: str, safety_cap: int = 50000) -> _DbSnapshot:
-    """Read document count, file list and BASE_PATH over one connection.
+def _missing_parts(conn: sqlite3.Connection) -> tuple:
+    """What the queries of every mode rest on and this DB does not have."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    out = [t for t in ("files_fts", "chunks", "chunks_fts") if t not in tables]
+    if "doc_number" not in {r[1] for r in conn.execute("PRAGMA table_info(files)")}:
+        out.append("files.doc_number")
+    return tuple(out)
+
+
+def _read_db_snapshot(db_path: str) -> _DbSnapshot:
+    """Read the file list, the revisions and BASE_PATH over one connection.
 
     Every file is fetched, not sampled: the list is what a code cited in an
-    answer is resolved against (_build_doc_lookup), and a file left out would be
-    a citation that never links. safety_cap only guards against an unexpectedly
-    huge DB.
+    answer is resolved against (citations.DocIndex), and a file left out would
+    be a citation that never links.
     """
     try:
         with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
-            cur = conn.cursor()
-
-            cur.execute("SELECT COUNT(*) FROM files WHERE name != 'BASE_PATH'")
-            row = cur.fetchone()
-            total = (row[0] if row else 0) or 0
-
-            cur.execute(
-                "SELECT name, path FROM files WHERE name != 'BASE_PATH' LIMIT ?",
-                (safety_cap,),
-            )
-            files = cur.fetchall()
-
-            cur.execute("SELECT path FROM files WHERE name = 'BASE_PATH'")
-            row = cur.fetchone()
-            base = row[0] if row else ""
-
-        return _DbSnapshot(total, files, base, "")
+            rows = conn.execute("SELECT id, name, path FROM files").fetchall()
+            missing = _missing_parts(conn)
+            try:
+                revs = {r[0]: r[1:] for r in conn.execute(
+                    "SELECT file_id, revision, rev_rank, is_latest FROM doc_revisions")}
+            except sqlite3.Error:           # a DB from before revisions were ranked
+                revs = {}
     except Exception as exc:
-        return _DbSnapshot(0, [], "", str(exc) or exc.__class__.__name__)
+        return _DbSnapshot([], "", str(exc) or exc.__class__.__name__)
+    base, files = "", []
+    for fid, name, path in rows:
+        if name == "BASE_PATH":
+            base = path or ""
+        elif name and path:
+            rev, rank, latest = revs.get(fid, ("", 0, None))
+            files.append(citations.DocFile(
+                fid, name, path, rev or "", None if latest is None else bool(latest), rank or 0))
+    return _DbSnapshot(files, base, missing=missing)
 
 
-_EMPTY_DB_SNAPSHOT = _DbSnapshot(0, [], "", "")
+def _file_sizes(db_path: str, ids: list[int]) -> dict:
+    """{files.id: (kB, pages)}, which is what tells copies of a file apart."""
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            return {r[0]: r[1:] for r in conn.execute(
+                "SELECT id, file_size_kb, page_count FROM files"
+                f" WHERE id IN ({','.join('?' * len(ids))})", ids)}
+    except sqlite3.Error:
+        return {}
+
+
+_EMPTY_DB_SNAPSHOT = _DbSnapshot([], "")
 
 # (text, background, border) for each state the DB label can be in. Each text
 # colour clears 4.5:1 on its own fill.
 _DB_LABEL_NONE = ("#64748b", "#ffffff", "#e2e8f0")  # nothing selected
 _DB_LABEL_OK = ("#1e3a8a", "#eff6ff", "#bfdbfe")    # readable, has documents
-_DB_LABEL_BAD = ("#92400e", "#fffbeb", "#fcd34d")   # unreadable, or indexed nothing
+_DB_LABEL_BAD = ("#92400e", "#fffbeb", "#fcd34d")   # nothing can be answered from it
 
 
 def _column_header(text: str) -> QLabel:
@@ -466,20 +482,28 @@ class ClaudeAssistantWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._worker: AgentWorker | None = None
-        self._response_started = False
+        self._working = False        # from the question sent to its answer complete
+        self._asked = 0.0            # when, for the time beside "Working…"
         self._db_path: str = ""
         self._dcs_folder: str = ""   # DCS logic databases (one .db per controller)
         self._base_path: str = ""    # the folder the DB's file paths are relative to
-        self._doc_lookup: list[tuple[str, str]] = []  # (UPPERCASE name, path)
+        self._index = citations.DocIndex()     # the DB's files by document code
+        self._viewer: PageViewer | None = None
+        # What the next question carries on from: one conversation about the
+        # plant's documents, whatever the mode, and one for Web Ask.
+        self._talks = {"db": Conversation(), "web": Conversation()}
         self._mode_buttons: dict[str, QPushButton | QToolButton] = {}
-        self._mode: str = "chat"          # "chat" | "diagnose" | "report"
-        self._resp_buffer: str = ""       # gom full text để parse JSON chẩn đoán
+        self._mode: str = "chat"          # a key of _MODE_TILE
+        # The last answer was cut off for having taken too many steps. What is
+        # typed next goes on with it, in its own mode, rather than being taken
+        # for a new symptom or the name of an equipment.
+        self._cut_off = False
+        self._pieces: list[str] = []      # what the answer wrote, cut at each lookup
+        self._resp_buffer: str = ""       # the answer, once complete (_finalize_answer)
         self._diag_retried: bool = False  # đã thử retry JSON 1 lần chưa
         self._cur_symptom: str = ""       # triệu chứng của lượt chẩn đoán hiện tại
-        # Files attached to the questions. Kept from one question to the next
-        # until removed: every question here starts a fresh agent that remembers
-        # nothing of the last, so a file attached once is handed over again with
-        # each follow-up.
+        # Files attached to the questions, kept from one question to the next
+        # until removed.
         self._attachments: list[attachments.Attachment] = []
         self._attach_dir: str = ""
         attachments.prune_scratch()
@@ -488,12 +512,11 @@ class ClaudeAssistantWidget(QWidget):
         # the plain text shown while it arrives can be swapped for the rendered
         # markdown once it is complete. -1 means no answer is open.
         self._ans_start: int = -1
-        self._tool_counts: dict[str, int] = {}   # tools this answer used
-        self._cited_codes: frozenset[str] = frozenset()  # codes that resolved
         # Every tool call of this answer, with its arguments. Web research needs
         # them: which URLs WebFetch really opened is the only way to tell a page
         # the answer read from one it merely credited.
         self._tool_calls: list[tuple[str, dict]] = []
+        self._last_step = ""              # the lookup named last in the chat
         self._web_retried: bool = False   # asked once for a missing SOURCES block
         self._web_question: str = ""      # the question a retry has to repeat
 
@@ -503,15 +526,20 @@ class ClaudeAssistantWidget(QWidget):
         self._turn: dict | None = None
         self._history_popup: HistoryPopup | None = None
 
-        # Sign-in state. The OAuth flow ends in the browser, so after the login
-        # console opens there is nothing to wait on -- the state is polled for a
-        # couple of minutes instead, and the timer stops as soon as it turns.
+        # Sign-in state, read again when the login console closes and now and
+        # then while it is open. It used to stop at the first "signed in", which
+        # when switching accounts is the old one, read before the browser opened.
         self._auth_worker = AuthStatusWorker(self)
         self._auth_worker.done.connect(self._on_auth_status)
+        self._login: subprocess.Popen | None = None
         self._auth_polls = 0
         self._auth_timer = QTimer(self)
         self._auth_timer.setInterval(4000)
         self._auth_timer.timeout.connect(self._poll_auth)
+
+        self._clock = QTimer(self)
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._sync_hint)
 
         self._build_ui()
 
@@ -690,7 +718,6 @@ class ClaudeAssistantWidget(QWidget):
         self._chat.viewport().installEventFilter(self)
         self._chat.installEventFilter(self)
         self._inp_msg = QLineEdit()
-        self._inp_msg.setPlaceholderText("Type a question… (Enter to send)")
         self._inp_msg.setFixedHeight(36)
         self._inp_msg.setStyleSheet("""
             QLineEdit {
@@ -703,20 +730,12 @@ class ClaudeAssistantWidget(QWidget):
         self._inp_msg.returnPressed.connect(self._on_send)
         self._inp_msg.installEventFilter(self)
 
+        # Send, and Stop while an answer is worked on.
         self._btn_send = QPushButton()
         self._btn_send.setFixedSize(96, 36)
         self._btn_send.setIconSize(QSize(15, 15))
-        self._btn_send.setStyleSheet("""
-            QPushButton {
-                background: #6366f1; color: white;
-                border: none; border-radius: 8px;
-                font-weight: 600; font-size: 13px;
-            }
-            QPushButton:hover    { background: #4f46e5; }
-            QPushButton:pressed  { background: #4338ca; }
-            QPushButton:disabled { background: #c7d2fe; color: #ffffff; }
-        """)
-        self._btn_send.clicked.connect(self._on_send)
+        self._btn_send.clicked.connect(
+            lambda: self._on_stop() if self._working else self._on_send())
 
         self._btn_history = QPushButton()
         self._btn_history.setIcon(_icon("clock", _COMPOSER_INK))
@@ -732,7 +751,8 @@ class ClaudeAssistantWidget(QWidget):
         self._btn_clear.setIconSize(QSize(17, 17))
         self._btn_clear.setFixedSize(36, 36)
         self._btn_clear.setToolTip(
-            "Clear the chat and the attached files — answers stay in History")
+            "New conversation — clears the chat and the attached files.\n"
+            "Answers stay in History.")
         self._btn_clear.setStyleSheet(_COMPOSER_BTN_STYLE + """
             QPushButton:hover {
                 background: #fee2e2; border-color: #fca5a5;
@@ -753,8 +773,8 @@ class ClaudeAssistantWidget(QWidget):
 
         # Panel chẩn đoán (Co-Pilot Sự Cố) — ẩn cho tới khi vào chế độ chẩn đoán
         self._diag_panel = DiagnosisPanel()
-        self._diag_panel.set_db_path(self._db_path)
         self._diag_panel.generate_report.connect(self._on_generate_report)
+        self._diag_panel.open_evidence.connect(self._show_evidence)
         self._diag_panel.hide()
         splitter.addWidget(self._diag_panel)
 
@@ -809,7 +829,7 @@ class ClaudeAssistantWidget(QWidget):
             grid.addWidget(self._build_mode_button(action),
                            i // 2, i % 2, 1, 2 if alone else 1)
         lay.addLayout(grid)
-        self._sync_mode_tiles()
+        self._mode_buttons[_PRIMARY_MODE].setChecked(True)
 
         lay.addStretch(1)
         return col
@@ -834,6 +854,7 @@ class ClaudeAssistantWidget(QWidget):
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setStyleSheet(_MODE_STYLE)
         btn.setCheckable(True)
+        btn.setToolTip(_MODE_HELP[label][0])
         self._mode_group.addButton(btn)
         self._mode_buttons[label] = btn
         btn.setCursor(Qt.PointingHandCursor)
@@ -849,6 +870,25 @@ class ClaudeAssistantWidget(QWidget):
         btn = self._mode_buttons.get(label or _MODE_TILE.get(self._mode, _PRIMARY_MODE))
         if btn is not None and not btn.isChecked():
             btn.setChecked(True)
+        self._sync_hint()
+
+    def _sync_hint(self) -> None:
+        """The words in the empty input box: what the lit tile takes, or how long
+        the answer has been worked on."""
+        if self._working:
+            if self._btn_send.isEnabled():
+                self._inp_msg.setPlaceholderText(
+                    f"Working…  {chat_render.clock(time.monotonic() - self._asked)}")
+            return
+        lit = next((k for k, b in self._mode_buttons.items() if b.isChecked()), _PRIMARY_MODE)
+        hint = _MODE_HELP[lit][1]
+        if self._cut_off:
+            hint = "Send \"continue\" to go on with this answer, or pick a mode"
+        elif lit == _PRIMARY_MODE and self._talks["db"]:
+            hint = "Ask a follow-up, or a new question… (Enter to send)"
+        elif lit == "Web Ask" and self._talks["web"]:
+            hint = "Ask a follow-up on the web… (Enter to send)"
+        self._inp_msg.setPlaceholderText(hint)
 
     def _build_db_row(self) -> QWidget:
         """Which database everything on this tab is answering from.
@@ -969,109 +1009,74 @@ class ClaudeAssistantWidget(QWidget):
             else "Extra instructions sent with every question")
 
     # ── Helpers ───────────────────────────────────────────────────────
+    def _typed(self) -> str:
+        """What is in the input box, less the words a prefix tile put before it."""
+        text = self._inp_msg.text().strip()
+        for prefix, _emoji in _PREFIX_ICONS:
+            if text.startswith(prefix.strip()):
+                return text[len(prefix.strip()):].strip()
+        return text
+
     def _on_action(self, label: str, prefix: str, mode: str = "chat"):
-        """A mode tile was clicked: switch to its mode, and pre-fill the input."""
+        """A mode tile was clicked: switch to its mode. What was already typed
+        stays: it is often typed first, and the mode picked after."""
         # Not while an answer is still coming: _on_done reads _mode to render
         # it, so switching here would hand that answer to the new mode's
         # renderer -- and Create File, which starts an agent straight from its
         # dialog, would start a second one.
-        if self._busy():
+        if self._working:
             self._sync_mode_tiles()
             return
+        typed = self._typed()
+        self._cut_off = False
         self._mode = mode
         self._sync_mode_tiles(label)
 
+        if mode != "web" and mode != "chat" and not self._db_path:
+            self._append(
+                '<p style="color:#dc2626;margin:4px 0">'
+                '⚠️ Please select a DB file first: this mode answers from it.</p>')
+        if mode in ("form", "trend"):
+            if not self._db_path or not self._from_dialog(mode, typed):
+                self._mode = "chat"
+                self._sync_mode_tiles()
+            return
+
+        self._show_diag_panel(mode == "diagnose")
         if mode == "diagnose":
-            if not self._db_path:
-                self._append(
-                    '<p style="color:#dc2626;margin:4px 0">'
-                    '⚠️ Please select a DB file before diagnosing.</p>'
-                )
-            self._show_diag_panel(True)
             last = copilot.load_last_diagnosis()
             if last and last.get("causes"):
                 self._diag_panel.set_diagnosis(last, restored=True)
             else:
                 self._diag_panel.reset()
-            self._inp_msg.clear()
-            self._inp_msg.setPlaceholderText("Describe the fault symptom… (Enter to diagnose)")
-        elif mode == "quickcard":
-            self._show_diag_panel(False)
-            if not self._db_path:
-                self._append(
-                    '<p style="color:#dc2626;margin:4px 0">'
-                    '⚠️ Please select a DB file first.</p>'
-                )
-            self._inp_msg.clear()
-            self._inp_msg.setPlaceholderText("Enter equipment name… (Enter to build card)")
-        elif mode == "workpackage":
-            self._show_diag_panel(False)
-            if not self._db_path:
-                self._append(
-                    '<p style="color:#dc2626;margin:4px 0">'
-                    '⚠️ Please select a DB file first.</p>'
-                )
-            self._inp_msg.clear()
-            self._inp_msg.setPlaceholderText(
-                "Describe the job… e.g. Replace IDF-A bearing (Enter to build package)"
-            )
-        elif mode == "form":
-            self._show_diag_panel(False)
-            if not self._db_path:
-                self._mode = "chat"
-                self._sync_mode_tiles()
-                self._append(
-                    '<p style="color:#dc2626;margin:4px 0">'
-                    '⚠️ Please select a DB file first: the form is filled from it.</p>'
-                )
-                return
-            dlg = CreateFileDialog(self, self._inp_msg.text().strip())
-            if dlg.exec() == QDialog.Accepted:
-                request, template = dlg.values()
-                self._inp_msg.clear()
-                self._run_create_file(request, template)
-            else:
-                self._mode = "chat"
-                self._sync_mode_tiles()
-            return
-        elif mode == "trend":
-            if not self._db_path:
-                self._mode = "chat"
-                self._sync_mode_tiles()
-                self._append(
-                    '<p style="color:#dc2626;margin:4px 0">'
-                    '⚠️ Please select a DB file before analyzing trend data.</p>'
-                )
-                return
-            dlg = TrendDataDialog(self, self._db_path, self._dcs_folder)
-            if dlg.exec() == QDialog.Accepted:
-                self._run_trend_diagnosis(*dlg.values(), dlg.chart_link())
-            else:
-                self._mode = "chat"
-                self._sync_mode_tiles()
-            dlg.deleteLater()               # the data of a shift is not small
-            return
         elif mode == "web":
             # No DB check: this mode deliberately never touches the document
             # database, so it is the one mode that works with nothing selected.
-            self._show_diag_panel(False)
-            self._inp_msg.clear()
-            self._inp_msg.setPlaceholderText(
-                "Ask the internet… answers come back with sources (Enter to send)"
-            )
             self._append(
                 '<p style="color:#64748b;font-size:11px;margin:4px 0">'
                 '🌐 Web research — answers from the internet, not from the '
                 'document DB. Every claim is cited, and each source is checked '
                 'against the pages actually opened.</p>'
             )
-        else:
-            self._show_diag_panel(False)
-            self._inp_msg.setPlaceholderText("Type a question… (Enter to send)")
-            self._inp_msg.setText(prefix)
-            self._inp_msg.setCursorPosition(len(prefix))
-
+        self._inp_msg.setText(prefix + typed)
         self._inp_msg.setFocus()
+
+    def _from_dialog(self, mode: str, typed: str) -> bool:
+        """The two modes that start from a dialog of their own. False: cancelled."""
+        if mode == "form":
+            self._show_diag_panel(False)
+            dlg = CreateFileDialog(self, typed)
+            if dlg.exec() != QDialog.Accepted:
+                return False
+            self._inp_msg.clear()
+            self._run_create_file(*dlg.values())
+            return True
+        dlg = TrendDataDialog(self, self._db_path, self._dcs_folder)
+        ran = dlg.exec() == QDialog.Accepted
+        if ran:
+            self._run_trend_diagnosis(*dlg.values(), dlg.chart_link())
+        dlg.deleteLater()               # the data of a shift is not small
+        return ran
 
     def _show_diag_panel(self, show: bool):
         """Open/close the diagnosis column, taking its width from chat only."""
@@ -1086,42 +1091,64 @@ class ClaudeAssistantWidget(QWidget):
 
     def _apply_db_path(self, path: str, persist: bool = True):
         """Cập nhật state + UI + (tuỳ chọn) lưu xuống JSON. path='' = clear."""
-        self._db_path = path
-        self._diag_panel.set_db_path(path)
-
         snap = _read_db_snapshot(path) if path else _EMPTY_DB_SNAPSHOT
+        if path and persist and not snap.usable():
+            self._refuse_db(path, snap)
+            return
+        # A DB restored from the last run that cannot be used is shown with the
+        # reason and not used. One that only could not be read just now -- a
+        # build is writing it -- stays: it may be readable by the first question.
+        used = path if snap.usable() or snap.error else ""
+        if persist and self._talks["db"] and used != self._db_path:
+            self._note("The document DB has changed: the next question starts a new "
+                       "conversation.")
+        if used != self._db_path:
+            self._talks["db"] = Conversation()
+        self._db_path = used
         self._show_db_status(path, snap)
-
         if persist:
             _save_path("db_path", path)
         self._base_path = snap.base_path
-        self._doc_lookup = _build_doc_lookup(snap.files)
+        self._index = citations.DocIndex(
+            snap.files, lambda ids, db=path: _file_sizes(db, ids))
+        self._sync_hint()
+
+    def _refuse_db(self, path: str, snap: _DbSnapshot) -> None:
+        """Say why a DB just picked is not taken; the one in use stays."""
+        if snap.error:
+            why = f"It could not be read:\n{snap.error}"
+        elif snap.missing:
+            why = ("Its documents can be found by name only: it has no searchable "
+                   f"contents (missing: {', '.join(snap.missing)}). An older indexer "
+                   "made it.\n\nMake a new one with Tools → Create DB.")
+        else:
+            why = "It holds no indexed documents."
+        keep = (f"\n\nStill answering from {os.path.basename(self._db_path)}."
+                if self._db_path else "")
+        QMessageBox.warning(self, "Select DB",
+                            f"{os.path.basename(path)} cannot be used here.\n\n{why}{keep}")
 
     def _show_db_status(self, path: str, snap: _DbSnapshot) -> None:
-        """Put the DB label in the state the data actually justifies.
-
-        A DB that failed to open, and one that opened with nothing indexed in
-        it, must not look like a loaded DB: a green "selected" label would read
-        as "loaded" when in fact no document is reachable.
-        """
+        """Put the DB label in the state the data actually justifies (_DbSnapshot)."""
+        name, docs = os.path.basename(path), len(snap.files)
+        text, colors = f"⚠ {name}", _DB_LABEL_BAD
         if not path:
-            text, tip, colors = "No DB selected", "", _DB_LABEL_NONE
-            count = ""
+            text, tip, colors, count = "No DB selected", "", _DB_LABEL_NONE, ""
         elif snap.error:
-            text = f"⚠ {os.path.basename(path)}"
             tip = f"{path}\n\nCould not read this database:\n{snap.error}"
-            colors = _DB_LABEL_BAD
             count = "could not be read"
-        elif snap.total_docs == 0:
-            text = f"⚠ {os.path.basename(path)}"
+        elif snap.missing:
+            tip = (f"{path}\n\nNot used: its contents cannot be searched "
+                   f"(missing: {', '.join(snap.missing)}).\n"
+                   "Make a new one with Tools → Create DB.")
+            count = "not used: contents not searchable"
+        elif not docs:
             tip = f"{path}\n\nOpened, but it contains no indexed documents."
-            colors = _DB_LABEL_BAD
             count = "no documents indexed"
         else:
-            text = os.path.basename(path)
-            tip = f"{path}\n\n{snap.total_docs:,} documents indexed."
-            colors = _DB_LABEL_OK
-            count = f"{snap.total_docs:,} documents"
+            text, colors = name, _DB_LABEL_OK
+            tip = f"{path}\n\n{docs:,} documents indexed."
+            count = f"{docs:,} documents"
 
         # Elided against the column's own width rather than the label's: this
         # runs before the first layout, when the label does not have one yet.
@@ -1204,25 +1231,18 @@ class ClaudeAssistantWidget(QWidget):
         self._apply_dcs_folder("")
 
     # ── Answer sources (provenance) ─────────────────────────────────────
-    def _show_answer_sources(self, text: str | None = None) -> None:
-        """Resolve the document codes the finished answer cited, so each one
-        with a file behind it becomes a link that opens it. ``text`` is the
-        answer when it is not the one just streamed -- a saved one reopened.
-
-        A code that resolves to nothing stays silent on purpose: an answer may
-        legitimately cite an external standard, and flagging those would cry
-        wolf."""
-        codes = _extract_doc_codes(self._resp_buffer if text is None else text)
-        cited = _resolve_cited_sources(self._doc_lookup, codes) if codes else []
-        self._cited_codes = frozenset(code for code, _ in cited)
+    def _as_html(self, text: str, mode: str) -> str:
+        """An answer's markdown as the chat shows it. A web answer rests on pages,
+        not on this plant's drawings: linking the codes in it would claim they had
+        something to do with it."""
+        index = citations.DocIndex() if mode == "web" else self._index
+        return chat_render.markdown_to_html(text, index, code_block=self._logic_block)
 
     def _on_chat_anchor(self, url) -> None:
         """Click a link in an answer → open what it points at.
 
-        A document code resolves through the same lookup that made it a link,
-        so the two agree on which file a code names. A web
-        source goes to the system browser: this pane renders a subset of HTML 4
-        and is no place to try to show a page.
+        A web source goes to the system browser: this pane renders a subset of
+        HTML 4 and is no place to try to show a page.
         """
         text = url.toString()
         if chat_render.is_web_link(text):
@@ -1248,21 +1268,39 @@ class ClaudeAssistantWidget(QWidget):
                     "This chart is no longer held in memory. Open Trend Data and "
                     "import the file again to draw it.")
             return
-        if not text.startswith(chat_render.DOC_LINK_SCHEME):
-            return
-        code = text[len(chat_render.DOC_LINK_SCHEME):]
-        hits = _resolve_cited_sources(self._doc_lookup, [code])
-        path = self._abs_source_path(next((p for _, p in hits if p), ""))
-        if not path or not os.path.exists(path):
+        if text.startswith(chat_render.DOC_LINK_SCHEME):
+            # As it was written: toString() has undone part of the encoding.
+            self._show_cite(citations.parse_href(bytes(url.toEncoded()).decode("ascii")))
+
+    def _show_cite(self, cite: citations.Cite) -> None:
+        """The page a citation names, with its words framed. A Word or Excel file
+        has no page to show and opens in its own program."""
+        file = self._index.pick(cite.code, cite.rev)
+        path = self._abs_source_path(file.path) if file else ""
+        if file is None or not os.path.exists(path):
             QMessageBox.information(
                 self, "Not found",
-                f"No source file found in this DB for:\n{code}",
-            )
+                f"The file is no longer at:\n{path}" if path else
+                f"No file of this DB carries the number or the name:\n{cite.code}")
             return
-        try:
-            os.startfile(path)  # type: ignore[attr-defined]
-        except Exception as e:
-            QMessageBox.warning(self, "Open file error", str(e))
+        if not cited_place.is_pdf(path):
+            try:
+                os.startfile(path)  # type: ignore[attr-defined]
+            except Exception as e:
+                QMessageBox.warning(self, "Open file error", str(e))
+            return
+        if self._viewer is None:
+            # A child of the main window, or the theme's stylesheet repaints it.
+            self._viewer = PageViewer(self.window())
+        self._viewer.show_cite(self._db_path, self._base_path,
+                               self._index.find(cite.code), file, cite)
+
+    def _show_evidence(self, evidence: dict) -> None:
+        """The page a diagnosis's evidence was quoted from."""
+        named = str(evidence.get("doc_number") or "")
+        code = self._index.named(named) or named
+        quote = str(evidence.get("quote") or "").strip()
+        self._show_cite(citations.Cite(code, words=(quote,) if quote else ()))
 
     def _load_domain_md(self) -> str:
         """Load the plant-document domain notes used as the agent's system context.
@@ -1429,10 +1467,17 @@ class ClaudeAssistantWidget(QWidget):
         self._attach_bar.setVisible(bool(self._attachments))
 
     def _on_clear(self) -> None:
-        """Clear: a fresh conversation -- the transcript and the attached files go."""
-        self._clear_chat()
+        """Clear: a fresh conversation -- the transcript and the attached files go,
+        and the next question carries on from nothing."""
+        self._new_conversation()
         self._attachments = []
         self._refresh_attach_bar()
+
+    def _new_conversation(self) -> None:
+        self._clear_chat()
+        self._talks = {"db": Conversation(), "web": Conversation()}
+        self._cut_off = False
+        self._sync_hint()
 
     def eventFilter(self, obj, event):
         """Files dropped or pasted on the chat or on the input box become
@@ -1458,10 +1503,23 @@ class ClaudeAssistantWidget(QWidget):
                 return True
         return super().eventFilter(obj, event)
 
+    def _new_line(self) -> None:
+        """Begin a new line at the end of the chat, unless it is on one: insertHtml
+        runs the first paragraph of what it is given on from the last."""
+        self._chat.moveCursor(QTextCursor.End)
+        cursor = self._chat.textCursor()
+        if cursor.block().text():
+            cursor.insertBlock()
+
     def _append(self, html: str):
         self._chat.moveCursor(QTextCursor.End)
         self._chat.insertHtml(html)
         self._chat.moveCursor(QTextCursor.End)
+
+    def _note(self, text: str, colour: str = "#64748b") -> None:
+        """A small line of the app's own, between the answers."""
+        self._append(f'<p style="color:{colour};font-size:11px;margin:4px 0">'
+                     f'{_esc_html(text)}</p>' + chat_render.spacer_html(10))
 
     def _append_created(self, line: str, path: str, checks: list) -> None:
         """Say which file a mode made, and what to check in it before use. In one
@@ -1485,13 +1543,33 @@ class ClaudeAssistantWidget(QWidget):
         self._ans_start = -1
 
     def _set_busy(self, busy: bool):
+        self._working = busy
+        self._pulse.set_active(busy)
         self._inp_msg.setEnabled(not busy)
-        self._btn_send.setEnabled(not busy)
-        # Opening a saved answer replaces the chat, which would pull the
-        # document out from under an answer still streaming into it.
-        self._btn_history.setEnabled(not busy)
-        self._btn_send.setText("Working…" if busy else " Send")
-        self._btn_send.setIcon(QIcon() if busy else _icon("send", "#ffffff", px=15))
+        # Each of these replaces the chat or what the answer is made from, which
+        # would pull it out from under an answer still arriving.
+        for btn in (self._btn_history, self._btn_clear, self._btn_pick_db, self._btn_clear_db):
+            btn.setEnabled(not busy)
+        self._btn_send.setEnabled(True)
+        self._btn_send.setText(" Stop" if busy else " Send")
+        self._btn_send.setIcon(_icon("square", "#b91c1c", px=13) if busy
+                               else _icon("send", "#ffffff", px=15))
+        self._btn_send.setToolTip("Stop this answer" if busy else "")
+        self._btn_send.setStyleSheet(_STOP_STYLE if busy else _SEND_STYLE)
+        if busy:
+            self._clock.start()
+        else:
+            self._clock.stop()
+        self._sync_hint()
+
+    def _on_stop(self) -> None:
+        """End the answer now; _on_stopped follows, within about two seconds."""
+        if self._worker is None:
+            return
+        self._btn_send.setEnabled(False)
+        self._btn_send.setText("Stopping…")
+        self._inp_msg.setPlaceholderText("Stopping…")
+        self._worker.stop()
 
     # ── Slots ─────────────────────────────────────────────────────────
     def _on_login(self):
@@ -1510,13 +1588,9 @@ class ClaudeAssistantWidget(QWidget):
         try:
             if not cli:
                 raise FileNotFoundError("claude")
-            if sys.platform == "win32":
-                subprocess.Popen(
-                    [cli, "auth", "login"],
-                    creationflags=subprocess.CREATE_NEW_CONSOLE,
-                )
-            else:
-                subprocess.Popen([cli, "auth", "login"])
+            self._login = subprocess.Popen(
+                [cli, "auth", "login"],
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         except FileNotFoundError:
             self._on_auth_status({"state": "no_cli"})
             QMessageBox.warning(
@@ -1528,9 +1602,8 @@ class ClaudeAssistantWidget(QWidget):
             )
             return
 
-        self._auth_polls = 30          # ~2 min at 4 s, cut short once signed in
+        self._auth_polls = 0
         self._auth_timer.start()
-        self._refresh_auth_status()
 
     # ── Sign-in state ──────────────────────────────────
     def _refresh_auth_status(self):
@@ -1539,19 +1612,20 @@ class ClaudeAssistantWidget(QWidget):
             self._auth_worker.start()
 
     def _poll_auth(self):
-        """Re-read the state while a login console may still be open."""
-        if self._auth_polls <= 0:
+        """Re-read the state once the login console has closed, and every 20 s
+        while it is open; one left open is given up after ten minutes."""
+        self._auth_polls += 1
+        ended = self._login is None or self._login.poll() is not None
+        if (ended and not self._auth_worker.isRunning()) or self._auth_polls >= 150:
             self._auth_timer.stop()
-            return
-        self._auth_polls -= 1
-        self._refresh_auth_status()
+            self._refresh_auth_status()
+        elif self._auth_polls % 5 == 0:
+            self._refresh_auth_status()
 
     def _on_auth_status(self, info: dict):
         """Paint the header badge from one `claude auth status` reply."""
         state = info.get("state", "unknown")
         if state == "in":
-            self._auth_polls = 0
-            self._auth_timer.stop()
             who = info.get("email") or info.get("authMethod") or "signed in"
             plan = info.get("subscriptionType") or ""
             text = f"✅  {who}" + (f"  ·  {plan}" if plan else "")
@@ -1580,11 +1654,13 @@ class ClaudeAssistantWidget(QWidget):
 
     def _on_send(self):
         msg = self._inp_msg.text().strip()
-        if not msg:
+        if not msg or self._working:
             return
-
-        # Chế độ chẩn đoán / quick card / work package cần DB
-        if self._mode in ("diagnose", "quickcard", "workpackage") and not self._db_path:
+        if self._db_path and not self._index:
+            # It could not be read when the tab opened; a build was writing it.
+            self._apply_db_path(self._db_path, persist=False)
+        mode = self._mode
+        if mode not in ("chat", "web") and not self._db_path:
             self._append(
                 '<p style="color:#dc2626;margin:4px 0">'
                 '⚠️ Please select a DB file first.</p>'
@@ -1594,87 +1670,119 @@ class ClaudeAssistantWidget(QWidget):
         self._inp_msg.clear()
         # Web Ask answers from pages it can cite, and its tool set is the two
         # web tools only: an attached file has no place in it.
-        attached = [] if self._mode == "web" else list(self._attachments)
-        names = [a.name for a in attached]
-        self._echo_user(msg, names)
-        self._begin_turn(msg, self._mode, **({"attachments": names} if names else {}))
-        if self._mode == "web" and self._attachments:
-            self._append(
-                '<p style="color:#94a3b8;font-size:11px;margin:2px 0">'
-                '📎 Attached files are not used in Web Ask — they stay attached '
-                'for the next question in another mode.</p>')
+        attached = [] if mode == "web" else list(self._attachments)
+        self._open_turn(msg, msg, mode, attached)
+        if mode == "web" and self._attachments:
+            self._note("📎 Attached files are not used in Web Ask — they stay attached "
+                       "for the next question in another mode.")
+
+        # An answer cut off is gone on with in the words typed: "continue" is
+        # neither a symptom nor the name of an equipment.
+        prompt = msg if self._cut_off else self._prompt_for(mode, msg)
+        if mode in ("diagnose", "trend"):
+            if not self._cut_off:
+                self._cur_symptom = msg
+            self._diag_retried = False
+            self._diag_panel.set_analyzing(self._cur_symptom)
+        elif mode == "web":
+            self._web_retried = False
+            if not self._cut_off:
+                self._web_question = msg
+        self._ask(mode, prompt, attached)
         # Find Docs and Make Report only put words in front of an Ask.
         self._sync_mode_tiles()
 
-        system = self._inp_system.text().strip()
-        domain_md = self._load_domain_md()
+    def _open_turn(self, shown: str, question: str, mode: str, attached: list, **extra) -> None:
+        """Print a question and open its record. extra goes into the history."""
+        names = [a.name for a in attached]
+        self._echo_user(shown, names)
+        if names:
+            extra.update(attachments=names, attached_files=[a.source for a in attached])
+        self._begin_turn(question, mode, **extra)
 
-        if self._mode == "diagnose":
-            self._diag_retried = False
-            self._cur_symptom = msg
-            self._diag_panel.set_analyzing(msg)
-            diag_system = copilot.build_diagnosis_system_prompt(self._db_path, domain_md)
-            merged_system = (diag_system + "\n" + system).strip()
-            precedent = copilot.build_precedent_block(msg)   # hop ⑤ — đối chiếu ca cũ
-            prompt = copilot.build_diagnosis_prompt(msg, precedent)
-        elif self._mode == "quickcard":
-            qc_system = copilot.build_quickcard_system_prompt(self._db_path, domain_md)
-            merged_system = (qc_system + "\n" + system).strip()
-            prompt = copilot.build_quickcard_prompt(msg)
-        elif self._mode == "workpackage":
-            wp_system = copilot.build_workpackage_system_prompt(self._db_path, domain_md)
-            merged_system = (wp_system + "\n" + system).strip()
-            prompt = copilot.build_workpackage_prompt(msg)
-        elif self._mode == "web":
+    @staticmethod
+    def _prompt_for(mode: str, msg: str) -> str:
+        """What is asked of the agent for what was typed."""
+        if mode == "diagnose":
+            # hop ⑤ — đối chiếu ca cũ
+            return copilot.build_diagnosis_prompt(msg, copilot.build_precedent_block(msg))
+        if mode == "quickcard":
+            return copilot.build_quickcard_prompt(msg)
+        if mode == "workpackage":
+            return copilot.build_workpackage_prompt(msg)
+        return msg
+
+    def _system_for(self, mode: str) -> str:
+        """The agent's instructions in a mode, the user's own at the end."""
+        db = self._db_path
+        if mode == "web":
             # Nothing from the document DB goes in here, not even the domain
             # notes: this answer has to stand on pages it can show.
-            self._web_retried = False
-            self._web_question = msg
-            web_system = web_research.build_web_system_prompt(
-                date.today().isoformat())
-            merged_system = (web_system + "\n" + system).strip()
-            prompt = msg
-        elif self._db_path:
-            db_system = (
+            text = web_research.build_web_system_prompt(date.today().isoformat())
+        elif mode in ("diagnose", "trend"):
+            text = copilot.build_diagnosis_system_prompt(db, self._load_domain_md())
+        elif mode == "quickcard":
+            text = copilot.build_quickcard_system_prompt(db, self._load_domain_md())
+        elif mode == "workpackage":
+            text = copilot.build_workpackage_system_prompt(db, self._load_domain_md())
+        elif mode == "form":
+            text = form_fill.build_system_prompt(db, self._load_domain_md())
+        elif db:
+            text = (
                 f'Bạn là trợ lý kỹ thuật Nhà máy Nhiệt điện Van Phong 1 BOT.\n'
-                f'File DB tài liệu: "{self._db_path}"\n\n'
+                f'File DB tài liệu: "{db}"\n\n'
                 f'Để truy vấn DB, dùng lệnh Bash:\n'
-                f'  {paths.db_query_cmd()} "{self._db_path}" "SQL query"\n\n'
+                f'  {paths.db_query_cmd()} "{db}" "SQL query"\n\n'
                 f'Ví dụ tìm tài liệu:\n'
-                f'  {paths.db_query_cmd()} "{self._db_path}" "SELECT name,doc_number,system_code'
+                f'  {paths.db_query_cmd()} "{db}" "SELECT name,doc_number,system_code'
                 f' FROM files WHERE id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH'
                 f" 'IDF*') AND name!='BASE_PATH' LIMIT 10\"\n\n"
                 f'Ví dụ tìm nội dung (dùng khi làm báo cáo):\n'
-                f'  {paths.db_query_cmd()} "{self._db_path}" "SELECT f.name,c.heading,c.content'
+                f'  {paths.db_query_cmd()} "{db}" "SELECT f.name,c.heading,c.content'
                 f' FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid'
                 f' JOIN files f ON f.id=c.file_id'
                 f" WHERE chunks_fts MATCH 'IDF*' ORDER BY rank LIMIT 8\"\n\n"
                 f'CHỈ dùng câu lệnh SELECT. Không chạy lệnh shell khác.\n'
             )
+            domain_md = self._load_domain_md()
             if domain_md:
-                db_system = domain_md + "\n\n" + db_system
-            merged_system = (db_system + "\n" + system).strip()
-            prompt = msg
+                text = domain_md + "\n\n" + text
         else:
-            merged_system = system
-            prompt = msg
+            text = ""
+        text = (text + "\n" + self._inp_system.text().strip()).strip()
+        return text if mode == "web" else self._with_tool_blocks(text, mode)
+
+    def _ask(self, mode: str, prompt: str, attached: list) -> None:
+        """Send a question to the agent, in the conversation its mode belongs to."""
+        system = self._system_for(mode)
+        if mode == "web":
+            options = self._web_options(system)
+        else:
+            read = attachments.read_paths(attached)
+            turns = {}
+            if mode == "form":
+                turns["max_turns"] = form_fill.MAX_TURNS
+                if form_fill.kind_of(self._form_template) == "pdf":
+                    read.append(self._form_template)
+            options = make_options(system_prompt=system, db_path=self._db_path,
+                                   dcs_folder=self._dcs_folder, read_paths=read, **turns)
+        self._cut_off = False
+        talk = self._talks["web" if mode == "web" else "db"]
+        self._turn["talk"] = talk
         # The page_image command needs Bash, which make_options gives only with
         # a DB or a DCS folder; without one the agent has Read alone.
-        prompt += attachments.prompt_block(
-            attached, zoom=bool(self._db_path or self._dcs_folder))
-
-        if self._mode == "web":
-            options = self._web_options(merged_system)
+        zoom = bool(self._db_path or self._dcs_folder)
+        # Two wordings: one for the session that already holds the conversation,
+        # one that carries it as text, for when that session is gone.
+        whole = talk.lead(False) + prompt + attachments.prompt_block(attached, zoom)
+        if talk.session:
+            options.resume = talk.session
+            prompt = talk.lead(True) + prompt + attachments.prompt_block(
+                attached, zoom, talk.files)
         else:
-            # Appended in every mode rather than made a mode of its own: a trip
-            # is explained by the manual and asserted by the logic, and the
-            # answer is only right when both are on the table. Empty when no
-            # folder is set.
-            options = make_options(system_prompt=self._with_tool_blocks(merged_system),
-                                   db_path=self._db_path,
-                                   dcs_folder=self._dcs_folder,
-                                   read_paths=attachments.read_paths(attached))
-        self._run_agent(prompt, options)
+            prompt = whole
+        talk.files.update(a.source for a in attached)
+        self._run_agent(prompt, options, whole, talk)
 
     def _web_options(self, system: str):
         """Options for web research: the two web tools and nothing else.
@@ -1687,13 +1795,21 @@ class ClaudeAssistantWidget(QWidget):
         return make_options(system_prompt=system,
                             allowed_tools=["WebSearch", "WebFetch"])
 
-    def _with_tool_blocks(self, system: str) -> str:
+    def _with_tool_blocks(self, system: str, mode: str) -> str:
         """The system prompt plus the instructions for the lookups that apply:
-        the control logic when a DCS folder is set, the page pictures when a
-        document DB is. Each block is empty when its source is not loaded."""
-        blocks = [b for b in (copilot.build_logic_block(self._dcs_folder),
-                              copilot.build_page_block(self._db_path)) if b]
-        return "\n".join([system, *blocks]).strip() if blocks else system
+        the control logic when a DCS folder is set; the equipment card, the page
+        pictures and the form of a citation when a document DB is. Each block is
+        empty when its source is not loaded.
+
+        Appended in every mode rather than made a mode of its own: a trip is
+        explained by the manual and asserted by the logic, and the answer is only
+        right when both are on the table."""
+        blocks = [copilot.build_card_block(self._db_path, self._dcs_folder),
+                  copilot.build_logic_block(self._dcs_folder),
+                  copilot.build_page_block(self._db_path)]
+        if mode in ("chat", "diagnose", "trend"):       # the others answer in JSON
+            blocks.append(copilot.build_cite_block(self._db_path))
+        return "\n".join([system, *filter(None, blocks)]).strip()
 
     def _run_trend_diagnosis(self, symptom: str, data_text: str, computed: str = "",
                              chart: str = ""):
@@ -1702,39 +1818,21 @@ class ClaudeAssistantWidget(QWidget):
         computed is what the app read off every sample (trend_signals.summary);
         chart the link that opens the chart again.
         """
-        self._mode = "diagnose"
         self._show_diag_panel(True)
-
         n_lines = len([ln for ln in data_text.splitlines() if ln.strip()])
         attached = list(self._attachments)
-        names = [a.name for a in attached]
-        self._echo_user(f"📈 {symptom}  (+ {n_lines} lines of trend/log data)", names)
+        self._open_turn(f"📈 {symptom}  (+ {n_lines} lines of trend/log data)", symptom,
+                        "trend", attached, trend_lines=n_lines)
         if chart:
             self._append(f'<a href="{chart}" style="color:#1d66b8;font-size:12px">'
                          'Open the chart</a>'
                          + chat_render.spacer_html(8))
-        self._begin_turn(symptom, "trend", trend_lines=n_lines,
-                         **({"attachments": names} if names else {}))
-
         self._diag_retried = False
         self._cur_symptom = symptom
         self._diag_panel.set_analyzing(symptom)
-
-        system = self._inp_system.text().strip()
-        domain_md = self._load_domain_md()
-        diag_system = copilot.build_diagnosis_system_prompt(self._db_path, domain_md)
-        merged_system = (diag_system + "\n" + system).strip()
-        options = make_options(system_prompt=self._with_tool_blocks(merged_system),
-                               db_path=self._db_path,
-                               dcs_folder=self._dcs_folder,
-                               read_paths=attachments.read_paths(attached))
-
-        precedent = copilot.build_precedent_block(symptom)
-        trend = copilot.build_trend_block(data_text, computed)
-        prompt = copilot.build_diagnosis_prompt(symptom, precedent, trend)
-        prompt += attachments.prompt_block(
-            attached, zoom=bool(self._db_path or self._dcs_folder))
-        self._run_agent(prompt, options)
+        self._ask("trend", copilot.build_diagnosis_prompt(
+            symptom, copilot.build_precedent_block(symptom),
+            copilot.build_trend_block(data_text, computed)), attached)
 
     def _run_create_file(self, request: str, template: str) -> None:
         """📄 Create File: research the request, then fill a copy of the form.
@@ -1753,44 +1851,21 @@ class ClaudeAssistantWidget(QWidget):
                 '<p style="color:#dc2626;margin:4px 0"><b>Could not read the form '
                 f'{_esc_html(os.path.basename(template))}:</b> {_esc_html(exc)}</p>')
             return
-        self._mode = "form"
         self._form_template = template
         self._form_outline = outline
         self._form_retried = False
         form_fill.mark_used(template)
 
         attached = list(self._attachments)
-        names = [a.name for a in attached]
-        self._echo_user(f"📄 {request}   ·   {os.path.basename(template)}", names)
-        self._begin_turn(request, "form", template=os.path.basename(template),
-                         **({"attachments": names} if names else {}))
-
-        system = self._inp_system.text().strip()
-        form_system = form_fill.build_system_prompt(self._db_path, self._load_domain_md())
-        merged_system = (form_system + "\n" + system).strip()
-        prompt = form_fill.build_prompt(request, template, outline)
-        prompt += attachments.prompt_block(attached, zoom=True)
-        read = attachments.read_paths(attached)
-        if form_fill.kind_of(template) == "pdf":
-            read = [*read, template]
-        options = make_options(system_prompt=self._with_tool_blocks(merged_system),
-                               db_path=self._db_path,
-                               dcs_folder=self._dcs_folder,
-                               read_paths=read,
-                               max_turns=form_fill.MAX_TURNS)
-        self._run_agent(prompt, options)
+        self._open_turn(f"📄 {request}   ·   {os.path.basename(template)}", request,
+                        "form", attached, template=os.path.basename(template))
+        self._ask("form", form_fill.build_prompt(request, template, outline), attached)
 
     def _retry_form_json(self) -> None:
         """Ask once more for the JSON an answer left out, from that answer alone."""
-        self._set_busy(True)
-        self._pulse.set_active(True)
-        self._append(
-            '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
-            '↻ The answer had no file content the app could read — asking for it…</p>'
-        )
         prompt = form_fill.build_retry_prompt(
             self._resp_buffer, self._form_template, self._form_outline)
-        self._resp_buffer = ""
+        self._again("The answer had no file content the app could read — asking for it…")
         options = make_options(system_prompt="You return exact JSON and nothing else.")
         self._run_agent(prompt, options)
 
@@ -1826,11 +1901,14 @@ class ClaudeAssistantWidget(QWidget):
         Cách C: Claude chỉ trả JSON nội dung (KHÔNG Bash, không sinh script) →
         app tự render .docx bằng report_helper trong _on_done.
         """
+        if self._working:
+            return
         self._mode = "report"
         self._echo_user("📝 Generate KV-OP report from diagnosis")
         symptom = str((diagnosis or {}).get("symptom") or "").strip()
         self._begin_turn(f"KV-OP report — {symptom}" if symptom else "KV-OP report",
                          "report")
+        self._sync_mode_tiles()
 
         prompt = copilot.build_report_content_prompt(diagnosis)
         system = (
@@ -1847,25 +1925,42 @@ class ClaudeAssistantWidget(QWidget):
         replaced by the rendered document in _finalize_answer, so the turn's
         start is recorded at the first thing that actually arrives.
         """
+        self._asked = time.monotonic()
         self._set_busy(True)
-        self._pulse.set_active(True)
-        self._response_started = False
+        self._pieces = []
         self._resp_buffer = ""
-        self._tool_counts = {}
         self._tool_calls = []
-        self._cited_codes = frozenset()
+        self._last_step = ""
         self._ans_start = -1
         self._append(chat_render.user_turn_html(msg, attached or ())
                      + chat_render.spacer_html(8))
 
-    def _run_agent(self, prompt: str, options):
-        self._worker = AgentWorker(prompt, options)
+    def _again(self, why: str) -> None:
+        """Clear what one attempt at an answer left, for a second one."""
+        self._set_busy(True)
+        self._append('<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
+                     f'↻ {_esc_html(why)}</p>')
+        # The calls belong to the attempt being replaced: the source audit must
+        # see only the pages the next one opens, and the chip above its answer
+        # must not count the first one's a second time.
+        self._pieces = []
+        self._resp_buffer = ""
+        self._tool_calls = []
+        self._last_step = ""
+
+    def _run_agent(self, prompt: str, options, lost_prompt: str = "",
+                   talk: Conversation | None = None):
+        """Start the agent. talk is the conversation the question belongs to; an
+        attempt to reformat an answer, or a report, belongs to none."""
+        self._worker = AgentWorker(prompt, options, lost_prompt)
         self._worker.text_chunk.connect(self._on_text_chunk)
-        self._worker.tool_used.connect(self._on_tool_used)
         self._worker.tool_call.connect(self._on_tool_call)
+        if talk is not None:
+            self._worker.session.connect(talk.began)
         self._worker.done.connect(self._on_done)
         self._worker.error.connect(self._on_error)
-        self._worker.start()
+        self._worker.stopped.connect(self._on_stopped)
+        self._worker.launch()
 
     def _mark_answer_start(self):
         """Remember where this answer begins, at the first thing it prints.
@@ -1879,45 +1974,40 @@ class ClaudeAssistantWidget(QWidget):
             self._ans_start = self._chat.textCursor().position()
 
     def _on_text_chunk(self, text: str):
-        self._resp_buffer += text
+        # What is written after a lookup is a piece of its own: a heading run on
+        # from the line before it is no heading.
+        if self._last_step or not self._pieces:
+            self._pieces.append(text)
+        else:
+            self._pieces[-1] += text
         # Streamed as plain text on purpose: markdown cannot be rendered from a
         # half-arrived table or heading. _finalize_answer replaces this whole
         # region with the rendered document once the answer is complete.
         self._mark_answer_start()
-        safe = (text.replace("&", "&amp;")
-                    .replace("<", "&lt;")
-                    .replace(">", "&gt;")
-                    .replace("\n", "<br>"))
+        if self._last_step:
+            self._last_step = ""
+            self._new_line()
+        safe = _esc_html(citations.plain(text)).replace("\n", "<br>")
         self._append(f'<span style="color:#1e293b">{safe}</span>')
 
-    def _on_tool_used(self, tool_name: str):
-        """Count the call, and show it on a line of its own while it happens.
+    def _on_tool_call(self, name: str, args: dict):
+        """Say what is being looked up, on a line of its own, and keep the call.
 
         The line is live feedback only -- it sits in the region _finalize_answer
-        replaces, and comes back as a single chip above the answer. It used to be
-        appended into the answer's own paragraph, which put one ``⚙ Bash`` per
-        call in front of the first word of the reply.
+        replaces, and comes back as a single chip above the answer. The call is
+        what the source audit of a web answer reads.
         """
-        self._tool_counts[tool_name] = self._tool_counts.get(tool_name, 0) + 1
-        self._mark_answer_start()
-        self._append(
-            f'<p style="color:#b45309;font-size:11px;margin:1px 0">'
-            f'⚙️ {tool_name}</p>'
-        )
-
-    def _on_tool_call(self, tool_name: str, args: dict):
-        """Keep the call with its arguments — the record the source audit reads.
-
-        A cheap append per call and nothing on screen: _on_tool_used already
-        shows that the tool ran. What this adds is *what it ran on*, so a cited
-        page can be checked against the pages actually fetched.
-        """
-        self._tool_calls.append((tool_name, args if isinstance(args, dict) else {}))
-        # The turn keeps its own copy: a web retry empties _tool_calls for the
-        # audit, but the history should show every call the question cost.
+        self._tool_calls.append((name, args))
+        # The turn keeps its own copy: a second attempt empties _tool_calls, but
+        # the history should show every call the question cost.
         if self._turn is not None:
-            self._turn["tools"].append(
-                (tool_name, args if isinstance(args, dict) else {}))
+            self._turn["tools"].append((name, args))
+        step = tool_steps.describe(name, args, self._index)
+        if step != self._last_step:         # several calls on one page read as one
+            self._last_step = step
+            self._mark_answer_start()
+            self._new_line()
+            self._append(chat_render.step_html(step))
 
     def _finalize_answer(self):
         """Swap the streamed plain text for the rendered document.
@@ -1926,6 +2016,7 @@ class ClaudeAssistantWidget(QWidget):
         only complete now, and re-rendering per chunk would reflow the pane on
         every keystroke of output.
         """
+        self._resp_buffer = tool_steps.answer(self._pieces, not self._last_step)
         # Each attempt at the turn ends here exactly once (done or error), so
         # this is where its text joins the turn -- including an attempt a retry
         # is about to follow, which stays on screen above the retried one.
@@ -1948,15 +2039,14 @@ class ClaudeAssistantWidget(QWidget):
         stripped = grab is not None and grab(text) is not None
         if stripped:
             text = copilot.strip_json_fences(text)
-        body = chat_render.markdown_to_html(text, self._cited_codes,
-                                            code_block=self._logic_block)
+        body = self._as_html(text, self._mode)
         if stripped and not body:
             # The reformat retry answers with the block and nothing else, so
             # there is no prose left once it goes. Say where the result went
             # rather than leave the turn looking like it failed.
             body = ('<p style="color:#94a3b8;margin:4px 0;font-size:11px">'
                     'Result rendered in the panel.</p>')
-        if not body and not self._tool_counts:
+        if not body and not self._tool_calls:
             self._ans_start = -1
             return
         cursor = self._chat.textCursor()
@@ -1964,7 +2054,8 @@ class ClaudeAssistantWidget(QWidget):
         cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
         cursor.removeSelectedText()
         cursor.insertHtml(
-            chat_render.tool_chip_html(self._tool_counts)
+            chat_render.tool_chip_html(Counter(name for name, _a in self._tool_calls),
+                                       time.monotonic() - self._asked)
             + body
             + chat_render.spacer_html(14)
         )
@@ -1973,21 +2064,11 @@ class ClaudeAssistantWidget(QWidget):
 
     def _on_done(self):
         self._set_busy(False)
-        self._pulse.set_active(False)
         self._inp_msg.setFocus()
-        # Sources first: it resolves the cited codes against the DB, and only a
-        # code that resolved is worth turning into a link in the text below.
-        if self._mode == "web":
-            # A web answer rests on pages, not on this plant's drawings: listing
-            # "cited documents" for it would claim they had something to do
-            # with it.
-            self._cited_codes = frozenset()
-        else:
-            self._show_answer_sources()
         self._finalize_answer()
 
         # Chẩn đoán: parse khối JSON cây nguyên nhân → đổ vào panel
-        if self._mode == "diagnose":
+        if self._mode in ("diagnose", "trend"):
             data = copilot.extract_diagnosis_json(self._resp_buffer)
             if not data and not self._diag_retried:
                 # #3 — parse fail: nhắc Claude xuất lại đúng JSON (1 lần)
@@ -2001,6 +2082,9 @@ class ClaudeAssistantWidget(QWidget):
                 copilot.append_history(data)                          # #5 lưu lịch sử
                 self._diag_panel.refresh_history()
             self._diag_panel.set_diagnosis(data or {})
+            # The panel stays open, and what is typed next is a question about
+            # this diagnosis: a new symptom is one click on Diagnose away.
+            self._mode = "chat"
             self._end_turn(extra={"diagnosis": data} if data else None)
         elif self._mode == "report":
             self._mode = "chat"
@@ -2071,27 +2155,14 @@ class ClaudeAssistantWidget(QWidget):
     def _retry_web_sources(self) -> None:
         """Ask once more when an answer came back with no sources at all.
 
-        A fresh agent run, so the question and the answer so far both have to go
-        back in the prompt -- each query() is its own session and remembers
-        nothing of the one before it.
+        Part of the conversation, so that a follow-up rests on the answer with
+        its sources. The question and the answer so far go back in the prompt all
+        the same: they are what is to be done over.
         """
-        self._set_busy(True)
-        self._pulse.set_active(True)
-        self._append(
-            '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
-            '↻ That answer cited nothing — asking again, with sources…</p>'
-        )
         prompt = web_research.build_retry_prompt(
             self._web_question, self._resp_buffer)
-        self._resp_buffer = ""
-        # All three belong to the attempt being replaced: the audit must see
-        # only the pages this run opens, and the tool chip above the retried
-        # answer must not count the first run's calls a second time.
-        self._tool_calls = []
-        self._tool_counts = {}
-        options = self._web_options(
-            web_research.build_web_system_prompt(date.today().isoformat()))
-        self._run_agent(prompt, options)
+        self._again("That answer cited nothing — asking again, with sources…")
+        self._ask("web", prompt, [])
 
     def _render_workpackage_from_buffer(self) -> str:
         """Parse JSON work package → app render .docx → mở file. Returns the path, or ""."""
@@ -2179,15 +2250,8 @@ class ClaudeAssistantWidget(QWidget):
 
     def _retry_diagnosis_json(self):
         """#3 — yêu cầu Claude định dạng lại khối JSON từ câu trả lời trước."""
-        self._set_busy(True)
-        self._pulse.set_active(True)
-        self._append(
-            '<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
-            '↻ Reformatting result…</p>'
-        )
-        self._append('<p style="color:#166534;margin:2px 0"><b>Assistant:</b> ')
         prompt = copilot.build_retry_json_prompt(self._resp_buffer)
-        self._resp_buffer = ""
+        self._again("Reformatting result…")
         options = make_options(system_prompt="Bạn là trợ lý định dạng JSON chính xác.")
         self._run_agent(prompt, options)
 
@@ -2196,20 +2260,44 @@ class ClaudeAssistantWidget(QWidget):
         # left open, the next answer would replace from here and take the error
         # message down with it.
         self._finalize_answer()
-        safe = msg.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        safe = safe.replace("\n", "<br>")   # keep the CLI's output lines apart
-        self._append(
-            f'<p style="color:#dc2626;margin:4px 0"><b>Error:</b> {safe}</p>'
-        )
+        cut = msg == OUT_OF_TURNS and self._mode != "report"
+        if cut:
+            self._note("⚠ " + msg, "#b45309")
+        else:
+            safe = _esc_html(msg).replace("\n", "<br>")   # keep the CLI's lines apart
+            self._append(
+                f'<p style="color:#dc2626;margin:4px 0"><b>Error:</b> {safe}</p>'
+                + chat_render.spacer_html(10))
+        self._unfinished("error", "⚠ This diagnosis was cut off." if cut else
+                         "⚠ The diagnosis ended with an error — see the chat.", msg, cut)
+
+    def _on_stopped(self) -> None:
+        self._finalize_answer()
+        self._note("■ Stopped.")
+        self._unfinished("stopped", "■ Stopped.")
+
+    def _unfinished(self, status: str, panel: str, error: str = "", cut: bool = False) -> None:
+        """What is left after an answer that did not get to its end.
+
+        The question goes back into the box, to be sent again or reworded, unless
+        the answer was only cut off: then the mode stays, and what is typed next
+        goes on with it."""
+        if self._mode in ("diagnose", "trend"):
+            self._diag_panel.set_failed(panel)
+        asked = self._turn["question"] if self._turn is not None else ""
+        self._cut_off = cut
+        if not cut:
+            if self._mode not in ("report", "trend") and not self._inp_msg.text():
+                self._inp_msg.setText(asked)
+            # These start from a dialog or a button, not from a typed question:
+            # left in one, the next question would be taken for its missing JSON.
+            if self._mode in ("form", "report", "trend"):
+                self._mode = "chat"
         self._set_busy(False)
-        self._pulse.set_active(False)
-        # These start from a dialog or a button, not from a typed question: left
-        # in one, the next question typed would be taken for its missing JSON.
-        if self._mode in ("form", "report"):
-            self._mode = "chat"
-        # Kept only when part of an answer arrived before the error; a turn
-        # that failed before saying anything holds nothing worth reopening.
-        self._end_turn(status="error", error=msg)
+        self._inp_msg.setFocus()
+        # Kept only when part of an answer had arrived; a turn that ended before
+        # saying anything holds nothing worth reopening.
+        self._end_turn(status=status, error=error)
 
     # ── History ───────────────────────────────────────────────────────
     def _begin_turn(self, question: str, mode: str, **extra) -> None:
@@ -2225,6 +2313,7 @@ class ClaudeAssistantWidget(QWidget):
             "parts": [],
             "tools": [],
             "extra": extra,
+            "talk": None,           # the Conversation it is part of
         }
 
     def _end_turn(self, status: str = "ok", error: str = "",
@@ -2245,6 +2334,13 @@ class ClaudeAssistantWidget(QWidget):
         answer = "\n\n".join(turn["parts"]).strip()
         if not answer:
             return
+        talk = turn["talk"]
+        if talk is not None:
+            talk.add(turn["question"], answer)
+            if turn["mode"] == "web":       # the document conversation may lean on it
+                self._talks["db"].unseen.append((turn["question"], answer))
+            turn["extra"]["session"] = talk.session
+            self._sync_hint()
 
         db = turn["db_path"]
         cited: list[dict] = []
@@ -2254,9 +2350,8 @@ class ClaudeAssistantWidget(QWidget):
                 mtime = os.path.getmtime(db)
             except OSError:
                 pass
-            codes = _extract_doc_codes(answer)
-            pairs = (_resolve_cited_sources(self._doc_lookup, codes)
-                     if codes and db == self._db_path else [])[:_CITED_KEEP]
+            pairs = [(code, self._index.find(code)[0].path)
+                     for code in citations.cited(answer, self._index)][:_CITED_KEEP]
             revs = history.cited_revisions(db, [p for _, p in pairs])
             for code, path in pairs:
                 doc_id, rev = revs.get(path, ("", ""))
@@ -2293,17 +2388,14 @@ class ClaudeAssistantWidget(QWidget):
             self._history_popup.opened.connect(self._show_saved_turn)
         self._history_popup.show_above(self._btn_history, self._chat.width())
 
-    def _busy(self) -> bool:
-        return self._worker is not None and self._worker.isRunning()
-
     def _show_saved_turn(self, turn_id: int) -> None:
         """Put a saved question and its answer back in the chat, at no cost.
 
         The answer is shown as it was given. What may have changed since is said
         under it: a cited document that has a newer revision now, or a DB that
-        is no longer where it was.
+        is no longer where it was. The next question carries on from it.
         """
-        if self._busy():
+        if self._working:
             return
         try:
             rec = history.load(turn_id)
@@ -2318,7 +2410,8 @@ class ClaudeAssistantWidget(QWidget):
         extra = rec.get("extra") or {}
         db = rec.get("db_path") or ""
 
-        self._clear_chat()
+        self._new_conversation()
+        self._carry_on_from(rec)
 
         when = datetime.fromtimestamp(rec["asked_at"]).strftime("%d-%m-%Y %H:%M")
         where = (os.path.basename(db) if db
@@ -2331,25 +2424,22 @@ class ClaudeAssistantWidget(QWidget):
                                                 extra.get("attachments") or ())
                      + chat_render.spacer_html(8))
 
-        # Code links resolve against the DB loaded now, the same as for a fresh
-        # answer.
-        if mode == "web":
-            self._cited_codes = frozenset()
-        else:
-            self._show_answer_sources(answer)
-
         grab = _PANEL_JSON.get(mode)
         text = answer
         if grab is not None and grab(answer) is not None:
             text = copilot.strip_json_fences(answer)
-        body = chat_render.markdown_to_html(text, self._cited_codes,
-                                            code_block=self._logic_block)
+        # Code links resolve against the DB loaded now, the same as for a fresh
+        # answer.
+        body = self._as_html(text, mode)
         counts = dict(Counter(name for name, _args in (rec.get("tools") or [])))
-        self._append(chat_render.tool_chip_html(counts) + body
+        self._append(chat_render.tool_chip_html(counts, rec.get("seconds") or 0) + body
                      + chat_render.spacer_html(8))
 
         notes: list[str] = []
-        if rec.get("status") != "ok":
+        if rec.get("status") == "stopped":
+            notes.append('<p style="color:#b45309;font-size:11px;margin:2px 0">'
+                         '■ This answer was stopped before it was finished.</p>')
+        elif rec.get("status") != "ok":
             notes.append(
                 '<p style="color:#b45309;font-size:11px;margin:2px 0">'
                 f'⚠ This answer ended with an error: {_esc_html(rec.get("error") or "")}</p>')
@@ -2376,9 +2466,8 @@ class ClaudeAssistantWidget(QWidget):
         if isinstance(diag, dict) and diag.get("causes"):
             self._show_diag_panel(True)
             self._diag_panel.set_diagnosis(diag)
-        elif self._mode != "diagnose":
-            # A cause tree left open from another saved diagnosis is not this
-            # answer's; in Diagnose mode the panel is the mode's own and stays.
+        else:
+            # A cause tree left open from another diagnosis is not this answer's.
             self._show_diag_panel(False)
 
         if db:
@@ -2419,11 +2508,34 @@ class ClaudeAssistantWidget(QWidget):
         if mode in _REASKABLE:
             notes.append('<p style="font-size:12px;margin:6px 0">'
                          f'<a href="hist:ask:{turn_id}" style="color:#2563eb">'
-                         '↻ Ask again</a></p>')
+                         '↻ Ask again</a>'
+                         '<span style="color:#94a3b8;font-size:11px">'
+                         ' &nbsp;·&nbsp; or type a question to follow up on this answer'
+                         '</span></p>')
 
         if notes:
             self._append("".join(notes) + chat_render.spacer_html(10))
         self._chat.moveCursor(QTextCursor.Start)
+
+    def _carry_on_from(self, rec: dict) -> None:
+        """Make a saved answer the one the next question follows.
+
+        In its Claude Code session when it was the last of it, so the agent still
+        has what it read. A session that went on after it would answer about its
+        own last answer, and one that worked on another DB would read that: there
+        the question and the answer are handed over as text."""
+        web = rec.get("mode") == "web"
+        self._mode = "web" if web else "chat"
+        extra, db = rec.get("extra") or {}, rec.get("db_path") or ""
+        session = str(extra.get("session") or "")
+        if session and not (
+                (web or os.path.normcase(db) == os.path.normcase(self._db_path))
+                and history.last_of_session(session) == rec["id"]):
+            session = ""
+        self._talks["web" if web else "db"] = Conversation(
+            session, [(rec.get("question") or "", rec.get("answer") or "")],
+            files=set(extra.get("attached_files") or ()) if session else set())
+        self._sync_mode_tiles()
 
     def _on_history_link(self, href: str) -> None:
         """hist:ask:<id> asks the saved question again."""
@@ -2435,10 +2547,33 @@ class ClaudeAssistantWidget(QWidget):
         if rec is None:
             return
         if action == "ask":
-            if self._busy():
+            if self._working:
                 return
+            # The question alone, as it was asked: not a follow-up on its answer.
+            self._talks = {"db": Conversation(), "web": Conversation()}
+            self._cut_off = False
             mode = rec.get("mode") or "chat"
             self._mode = mode
+            self._sync_mode_tiles()
             self._show_diag_panel(mode == "diagnose")
             self._inp_msg.setText(rec.get("question") or "")
-            self._on_send()
+            if self._attach_again(rec.get("extra") or {}):
+                self._on_send()
+            self._inp_msg.setFocus()
+
+    def _attach_again(self, extra: dict) -> bool:
+        """Attach the files a saved question was asked with. False when some are
+        gone: the question then waits in the box, for the answer would be to
+        another question without them."""
+        names = extra.get("attachments") or []
+        sources = extra.get("attached_files") or []
+        found = [p for p in sources if os.path.isfile(p)]
+        if found:
+            self._add_attachments(found)
+        have = {os.path.basename(p) for p in found}
+        gone = [n for n in names if n not in have]
+        if gone:
+            self._note(f"📎 This question was asked with {', '.join(gone)} attached, which "
+                       "is not there any more. Attach it again, or press Send to ask "
+                       "without it.", "#b45309")
+        return not gone

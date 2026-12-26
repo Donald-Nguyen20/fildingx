@@ -44,7 +44,7 @@ python logic_query.py trace <dcs_folder> <signal>
 python page_image.py "<db path>" <file id|doc_number> <page> [RxC:n]   # a page as a PNG for the agent's Read
 python page_image.py --file "<pdf or picture>" <page> [RxC:n]          # the same for a file in no DB (an attachment)
 python page_image.py "<db path>" <file id> <page> "x0,y0,x1,y1[@90]" "x,y;x,y"   # a crop, turned, with numbered points on it
-python tag_card.py "<db path>" <KKS tag> ["<dcs folder>"]              # what the Properties panel reads for a tag (no prompt uses it since Create PPT went)
+python tag_card.py "<db path>" <KKS tag> ["<dcs folder>"]              # what the Properties panel reads for a tag
 ```
 
 Each prints exactly one JSON object on stdout; failures print `{"error": ...}` and exit non-zero. Signals are addressed by name or by `ref` = `"<db file>|<sheet>|<net>"`.

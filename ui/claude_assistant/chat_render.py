@@ -21,6 +21,8 @@ from __future__ import annotations
 import html
 import re
 
+from ui.claude_assistant import citations
+
 # Body text and the greys around it. Kept next to the palette the chat pane is
 # styled with (#f8fafc ground, #1e293b text) so the two cannot drift apart.
 _TEXT = "#1e293b"
@@ -62,9 +64,13 @@ _FENCE_RE = re.compile(r"^\s*```")
 # A separator row under a table header: only dashes, colons and spaces.
 _SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
 
-# Link target for a document code. Read back by the widget, which resolves the
-# code to a file and opens it.
-DOC_LINK_SCHEME = "doc:"
+# Link target of a citation (citations.href). Read back by the widget, which
+# shows the page it names.
+DOC_LINK_SCHEME = citations.SCHEME
+# With no DB, and in a web answer, a document code is only text.
+_NO_DB = citations.DocIndex()
+# The header of a table's column of page numbers, for the codes in its rows.
+_PAGE_HEAD_RE = re.compile(r"^(?:pages?|pp?\.?|trang|tr\.?)$", re.I)
 
 # Web research answers carry their sources as markdown links or as bare URLs.
 # Both become real anchors; the widget hands an http(s) target to the browser.
@@ -97,14 +103,22 @@ def _web_link_html(label: str, url: str) -> str:
             f'style="color:{_WEB_LINK};text-decoration:underline">{text}</a>')
 
 
-def _inline(text: str, doc_codes: frozenset[str] = frozenset()) -> str:
+def _inline(text: str, index: citations.DocIndex = _NO_DB, context: str = "") -> str:
+    """One line with its citations as links. ``context`` is the whole of what the
+    line belongs to, when the words a citation rests on may stand on another."""
+    return _marks(*citations.read(text, index, context))
+
+
+def _marks(text: str, cites: list) -> str:
     """Escape one line, then apply the inline marks.
 
     Order matters: escaping first means a ``<`` in the answer can never open a
     tag, and every mark added after it is ours. Code spans are pulled out before
     the emphasis passes so that ``**`` inside backticks stays literal, and web
-    links before everything, so neither the emphasis passes nor the document-code
-    linker can rewrite anything inside an ``href``.
+    links before everything, so the emphasis passes cannot rewrite anything
+    inside an ``href``. The citations were taken out before all of it
+    (citations.read) and go back in last: an answer writes a document code in
+    backticks far more often than bare, and it has to be a link there too.
     """
     spans: list[str] = []
     links: list[tuple[str, str]] = []
@@ -133,46 +147,33 @@ def _inline(text: str, doc_codes: frozenset[str] = frozenset()) -> str:
     # so ``a*b`` and a stray asterisk are left alone.
     out = re.sub(r"(?<![\*\w])\*([^*\n]+?)\*(?!\*)", r"<i>\1</i>", out)
 
-    if doc_codes:
-        out = _link_doc_codes(out, doc_codes)
-
     for i, code in enumerate(spans):
-        # The code spans get their own link pass. Answers write a document code
-        # as ``VP1-C-L1-M-HFC-50016`` far more often than bare, so a linker that
-        # only saw the text outside backticks left almost every citation dead.
-        body = _esc(code)
-        if doc_codes:
-            body = _link_doc_codes(body, doc_codes)
         out = out.replace(
             f"\x00{i}\x00",
             f'<span style="background:{_CODE_BG};color:{_CODE_TEXT}">'
-            f"&nbsp;{body}&nbsp;</span>",
+            f"&nbsp;{_esc(code)}&nbsp;</span>",
         )
 
     for i, (label, url) in enumerate(links):
         out = out.replace(f"\x01{i}\x01", _web_link_html(label, url))
+    for i, (shown, cite) in enumerate(cites):
+        out = out.replace(f"\x02{i}\x02", _doc_link_html(shown, cite))
     return out
 
 
-def _link_doc_codes(text: str, doc_codes: frozenset[str]) -> str:
-    """Turn the codes this DB actually holds into links, and only those.
+def _doc_link_html(shown: str, cite: citations.Cite | None) -> str:
+    """A citation as a link to its page; one to no document of this DB as text."""
+    if cite is None:
+        return _esc(shown)
+    return (f'<a href="{html.escape(citations.href(cite), quote=True)}" '
+            f'style="color:{_DOC_LINK};text-decoration:none">{_esc(shown)}</a>')
 
-    The caller passes the codes it already resolved to a real file, so a code
-    that leads nowhere -- an external standard, a typo, a part number that looks
-    like one -- is left as plain text rather than offered as a dead link.
-    """
-    pattern = re.compile(
-        r"(?<![\w-])(" + "|".join(re.escape(c) for c in sorted(doc_codes, key=len, reverse=True)) + r")(?![\w-])"
-    )
 
-    def _repl(match: re.Match) -> str:
-        code = match.group(1)
-        return (
-            f'<a href="{DOC_LINK_SCHEME}{code}" '
-            f'style="color:{_DOC_LINK};text-decoration:none">{code}</a>'
-        )
-
-    return pattern.sub(_repl, text)
+def _link_doc_codes(text: str, index: citations.DocIndex) -> str:
+    """The document codes in a code block as links -- the ones this DB holds."""
+    return citations.CODE_RE.sub(
+        lambda m: _doc_link_html(m.group(1), citations.Cite(m.group(1)))
+        if index.find(m.group(1)) else m.group(0), text)
 
 
 def _split_row(line: str) -> list[str]:
@@ -183,23 +184,35 @@ def _is_separator(cells: list[str]) -> bool:
     return bool(cells) and all(_SEP_CELL_RE.match(c) for c in cells)
 
 
-def _render_table(rows: list[str], doc_codes: frozenset[str]) -> str:
+def _render_table(rows: list[str], index: citations.DocIndex) -> str:
     """A pipe table as a real bordered table.
 
     The header row is whatever precedes the ``|---|`` separator; a table without
     one is rendered as all body, which is what a reader would take it for.
     """
-    parsed = [_split_row(r) for r in rows]
+    # A row's citations are read before it is split: the page and the revision of
+    # a document often stand in cells of their own, and so do the words that say
+    # what to look for there.
+    read = [citations.read(r, index) for r in rows]
+    parsed = [_split_row(text) for text, _cites in read]
+    cites = [c for _text, c in read]
     head: list[str] = []
     if len(parsed) >= 2 and _is_separator(parsed[1]):
-        head, body = parsed[0], parsed[2:]
+        head, body, head_cites, cites = parsed[0], parsed[2:], cites[0], cites[2:]
     else:
-        body = [r for r in parsed if not _is_separator(r)]
+        kept = [i for i, r in enumerate(parsed) if not _is_separator(r)]
+        body, cites, head_cites = [parsed[i] for i in kept], [cites[i] for i in kept], []
     if not head and not body:
         return ""
+    page_col = next((i for i, c in enumerate(head) if _PAGE_HEAD_RE.match(c.strip("*_ "))), -1)
+    if page_col >= 0:
+        cites = [_on_page(c, row[page_col]) if page_col < len(row) else c
+                 for c, row in zip(cites, body)]
 
+    # Not 100%: Qt rounds the columns up, and the one pixel too many puts a
+    # scroll bar under the whole chat.
     out = [
-        f'<table width="100%" cellspacing="0" cellpadding="7" '
+        f'<table width="99.8%" cellspacing="0" cellpadding="7" '
         f'style="border:1px solid {_TABLE_BORDER}">'
     ]
     # Every cell states its colour. Qt inherits the character format from
@@ -209,7 +222,7 @@ def _render_table(rows: list[str], doc_codes: frozenset[str]) -> str:
         out.append(f'<tr bgcolor="{_TABLE_HEAD_BG}">')
         out += [
             f'<td style="border-bottom:1px solid {_TABLE_BORDER};color:{_STRONG}">'
-            f"<b>{_inline(c, doc_codes)}</b></td>"
+            f"<b>{_marks(c, head_cites)}</b></td>"
             for c in head
         ]
         out.append("</tr>")
@@ -217,7 +230,7 @@ def _render_table(rows: list[str], doc_codes: frozenset[str]) -> str:
         out.append(f'<tr bgcolor="{_TABLE_ALT_BG if i % 2 else _TABLE_ROW_BG}">')
         out += [
             f'<td style="border-bottom:1px solid {_TABLE_BORDER};color:{_TEXT}">'
-            f"{_inline(c, doc_codes)}</td>"
+            f"{_marks(c, cites[i])}</td>"
             for c in row
         ]
         out.append("</tr>")
@@ -225,13 +238,24 @@ def _render_table(rows: list[str], doc_codes: frozenset[str]) -> str:
     return "".join(out)
 
 
-def _render_quote(lines: list[str], doc_codes: frozenset[str]) -> str:
+def _on_page(cites: list, cell: str) -> list:
+    """A row's citations, those with no page of their own on the one its Page
+    column names."""
+    m = re.search(r"\d{1,5}", cell)
+    if not m:
+        return cites
+    return [(shown, c._replace(page=int(m.group(0))) if c and not c.page else c)
+            for shown, c in cites]
+
+
+def _render_quote(lines: list[str], index: citations.DocIndex) -> str:
     """A block quote as a tinted panel with a coloured left rule.
 
     Answers use quotes to name the document they rest on, so this is the most
     load-bearing block on the page after the tables.
     """
-    body = "<br>".join(_inline(ln, doc_codes) for ln in lines)
+    whole = "\n".join(lines)
+    body = "<br>".join(_inline(ln, index, whole) for ln in lines)
     return (
         f'<table width="100%" cellspacing="0" cellpadding="8" '
         f'bgcolor="{_QUOTE_BG}"><tr>'
@@ -256,7 +280,7 @@ def _rule_html() -> str:
 
 
 def _render_code_block(lines: list[str],
-                       doc_codes: frozenset[str] = frozenset()) -> str:
+                       index: citations.DocIndex = _NO_DB) -> str:
     """A fenced block, with its document codes still clickable.
 
     The fenced blocks in these answers are the SQL that produced them, and the
@@ -265,8 +289,7 @@ def _render_code_block(lines: list[str],
     would substitute inside the anchor's own attributes and break the tag.
     """
     body = "<br>".join(_esc(ln).replace(" ", "&nbsp;") for ln in lines)
-    if doc_codes:
-        body = _link_doc_codes(body, doc_codes)
+    body = _link_doc_codes(body, index)
     return (
         f'<table width="100%" cellspacing="0" cellpadding="8" '
         f'bgcolor="{_CODE_BG}"><tr><td>'
@@ -276,7 +299,7 @@ def _render_code_block(lines: list[str],
 
 
 def _render_list(items: list[tuple[int, str]], ordered: bool,
-                 doc_codes: frozenset[str]) -> str:
+                 index: citations.DocIndex) -> str:
     """A list, nested by the indent each item was written with.
 
     Qt renders ``<ul>``/``<ol>`` but ignores CSS list nesting, so depth is built
@@ -296,13 +319,13 @@ def _render_list(items: list[tuple[int, str]], ordered: bool,
             depth -= 1
         out.append(
             f'<li style="margin-bottom:3px;color:{_TEXT}">'
-            f"{_inline(text, doc_codes)}</li>"
+            f"{_inline(text, index)}</li>"
         )
     out += [f"</{tag}>"] * depth
     return "".join(out)
 
 
-def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset(),
+def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
                      code_block=None) -> str:
     """Markdown as Claude writes it → HTML as Qt renders it.
 
@@ -330,7 +353,7 @@ def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset(),
                 i += 1
             i += 1  # closing fence, or the end of the text
             drawn = code_block(block) if code_block is not None else None
-            parts.append(drawn or _render_code_block(block, doc_codes))
+            parts.append(drawn or _render_code_block(block, index))
             continue
 
         if line.lstrip().startswith("|"):
@@ -338,7 +361,7 @@ def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset(),
             while i < len(lines) and lines[i].lstrip().startswith("|"):
                 block.append(lines[i])
                 i += 1
-            parts.append(_render_table(block, doc_codes))
+            parts.append(_render_table(block, index))
             continue
 
         if line.startswith(">"):
@@ -346,7 +369,7 @@ def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset(),
             while i < len(lines) and lines[i].startswith(">"):
                 block.append(lines[i].lstrip(">").strip())
                 i += 1
-            parts.append(_render_quote(block, doc_codes))
+            parts.append(_render_quote(block, index))
             continue
 
         if _RULE_RE.match(line):
@@ -359,7 +382,7 @@ def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset(),
             size, color = _HEADINGS.get(len(heading.group(1)), _HEADINGS[4])
             parts.append(
                 f'<p style="font-size:{size};color:{color};font-weight:700;'
-                f'margin:15px 0 5px 0">{_inline(heading.group(2), doc_codes)}</p>'
+                f'margin:15px 0 5px 0">{_inline(heading.group(2), index)}</p>'
             )
             i += 1
             continue
@@ -376,13 +399,13 @@ def markdown_to_html(md: str, doc_codes: frozenset[str] = frozenset(),
                     break
                 items.append((len(m.group(1)), m.group(2)))
                 i += 1
-            parts.append(_render_list(items, is_ordered, doc_codes))
+            parts.append(_render_list(items, is_ordered, index))
             continue
 
         if line.strip():
             parts.append(
                 f'<p style="color:{_TEXT};margin:6px 0;line-height:145%">'
-                f"{_inline(line, doc_codes)}</p>"
+                f"{_inline(line, index)}</p>"
             )
         i += 1
 
@@ -409,8 +432,8 @@ def user_turn_html(message: str, attached=()) -> str:
     )
 
 
-def tool_chip_html(counts: dict[str, int]) -> str:
-    """One chip for the whole answer's tool use, e.g. ``⚙ 8 DB queries``.
+def tool_chip_html(counts: dict[str, int], seconds: float = 0) -> str:
+    """One chip for the whole answer's tool use, e.g. ``⚙ 8 lookups · 1:23``.
 
     Tool events used to be appended into the answer's own paragraph as they
     arrived, which put ``⚙ Bash`` eight times in front of the first word. The
@@ -419,17 +442,28 @@ def tool_chip_html(counts: dict[str, int]) -> str:
     if not counts:
         return ""
     total = sum(counts.values())
-    if set(counts) == {"Bash"}:
-        label = f"{total} DB quer{'y' if total == 1 else 'ies'}"
+    if set(counts) <= {"Bash", "Read"}:
+        label = f"{total} lookup{'' if total == 1 else 's'}"
     else:
         label = " · ".join(
             f"{name} ×{n}" if n > 1 else name for name, n in counts.items()
         )
+    if seconds:
+        label += f" · {clock(seconds)}"
     return (
         f'<table cellspacing="0" cellpadding="4" bgcolor="{_TOOL_BG}"><tr><td>'
         f'<span style="color:{_TOOL_TEXT};font-size:11px">'
         f"&nbsp;⚙ {_esc(label)}&nbsp;</span></td></tr></table>"
     )
+
+
+def clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def step_html(text: str) -> str:
+    """One thing being looked up, shown while the answer is made."""
+    return f'<span style="color:{_TOOL_TEXT};font-size:11px">⚙ {_esc(text)}</span>'
 
 
 def spacer_html(px: int = 12) -> str:

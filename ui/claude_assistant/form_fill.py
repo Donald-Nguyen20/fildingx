@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 import paths
+from ui.claude_assistant import citations
 
 KINDS = {".docx": "docx", ".xlsx": "xlsx", ".xlsm": "xlsx", ".pdf": "pdf"}
 FILE_FILTER = "Forms (*.docx *.xlsx *.xlsm *.pdf)"
@@ -601,9 +602,10 @@ def extract_spec(text: str, keys: tuple = _SPEC_KEYS) -> Optional[dict]:
 
     Found by its fences rather than by one regex over the braces: the block is
     nested JSON, often thousands of lines, and a summary above it may quote
-    another block.
+    another block. A citation link in it, which the prompt forbids, would break
+    it with its quotes: those are taken out first.
     """
-    text = text or ""
+    text = citations.plain(text)
     starts = [m.end() for m in re.finditer(r"```json[ \t]*\r?\n?", text)]
     for start in reversed(starts):
         for end in re.finditer(r"\s*```", text[start:]):

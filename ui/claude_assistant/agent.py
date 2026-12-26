@@ -28,6 +28,11 @@ _READ_DENIED = (
 # exceeded maximum buffer size", and a dense page picture was not far off.
 _MAX_MESSAGE = 64 * 1024 * 1024
 
+# The agent works in the foreground only. A question ends at its first result:
+# a query left running in the background would be cut off there, its answer
+# never read. A command that takes over two minutes is ended and the agent told.
+_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+
 # The system prompt travels on the CLI's command line, and Windows starts no
 # program with more than 32,767 characters there. It says "file not found" then,
 # which the SDK reports as "Claude Code not found". DATABRAIN.md alone is 23,000,
@@ -89,6 +94,7 @@ def make_options(
         cwd=cwd or APP_DIR,
         max_turns=max_turns,
         max_buffer_size=_MAX_MESSAGE,
+        env=dict(_ENV),
         # The same CLI the Login button signs in with; None lets the SDK
         # search for itself and raise its own "not found" explanation.
         cli_path=find_claude_cli() or None,
