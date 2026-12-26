@@ -37,8 +37,8 @@ pyinstaller --noconfirm --clean --onedir --windowed --name "Finding9.7.4" "Findi
   --collect-all markdown_it --collect-all pygments `
   --hidden-import=win32com.client --hidden-import=win32api `
   --hidden-import=rapidfuzz --hidden-import=bs4 `
-  --hidden-import=docx --hidden-import=pptx --hidden-import=fitz `
-  --hidden-import=openpyxl --hidden-import=requests `
+  --collect-submodules docx --collect-submodules pptx --hidden-import=fitz `
+  --collect-submodules openpyxl --hidden-import=requests `
   --hidden-import=pytesseract --hidden-import=PIL `
   --add-data "DATABRAIN.md;." `
   --add-data "ui/dcs_logic/*.json;ui/dcs_logic"
@@ -56,9 +56,9 @@ the --add-data copy above is only a fallback inside the bundle, and the one
 outside can be edited without rebuilding. A Nuitka build needs no copying:
 
 DATABRAIN.md ships inside _internal\, which is the folder holding its .exe.
-db_query.py, logic_query.py, page_image.py and tag_card.py need no copying
-either -- the exe runs them itself (--db-query and so on). Check any packaged build with
-"<exe> --selftest" (imports and resolved paths, one JSON line).
+db_query.py, logic_query.py, page_image.py, tag_card.py, work_script.py and file_pages.py
+need no copying either -- the exe runs them itself (--db-query and so on). Check any
+packaged build with "<exe> --selftest" (imports and resolved paths, one JSON line).
 
 Create DB (the Tools panel) runs core/create_index_v3.py, which OCRs
 scanned PDFs through pytesseract. pytesseract is only a wrapper: it calls
@@ -89,11 +89,12 @@ recogniser, and Create DB says so.
 import os
 import sys
 
+from paths import HELPERS
+
 # ── Playwright browser path in a packaged build ──────────────────
 # PyInstaller unpacks data under _MEIPASS; Nuitka puts it beside the exe, which
 # __compiled__.process_exe names (containing_dir is one level too high -- see
-# paths._nuitka_exe). Inline rather than importing paths, so the CLI helper
-# branch below stays light.
+# paths._nuitka_exe).
 if getattr(sys, "frozen", False) or "__compiled__" in globals():
     _internal = getattr(sys, "_MEIPASS", None)
     if _internal is None:                       # Nuitka
@@ -107,26 +108,27 @@ if getattr(sys, "frozen", False) or "__compiled__" in globals():
 # ── Helper CLI mode: the exe is its own interpreter ───────────────
 # The Data Brain agent reads the databases by running db_query.py and
 # logic_query.py through Bash and looks at a document page with page_image.py.
-# tag_card.py, the app's own reading of a KKS tag, is dispatched the same way,
-# though no prompt has given it to the agent since Create PPT was removed.
+# tag_card.py is the app's own reading of a KKS tag; work_script.py runs a script
+# the agent wrote, locked to its work folder, and file_pages.py shows it the file.
 # A packaged build has no python.exe beside it, so the agent calls this exe with
-# --db-query / --logic-query / --page-image / --tag-card instead and the
-# arguments go straight to the matching script. The imports are spelt out rather than
-# resolved through importlib because that is also what makes PyInstaller bundle
-# the modules. Placed above the PySide6 import so a query never loads Qt, and
-# sys.argv is rewritten rather than the scripts changed, so each still runs on
-# its own from source.
-_HELPER_FLAGS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py",
-                 "--page-image": "page_image.py", "--tag-card": "tag_card.py"}
-
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in _HELPER_FLAGS:
-    _helper_name = _HELPER_FLAGS[sys.argv[1]]
+# --db-query, --page-image and so on instead (paths.HELPERS), and the arguments go
+# straight to the matching script. The
+# imports are spelt out rather than resolved through importlib because that is
+# also what makes PyInstaller bundle the modules. Placed above the PySide6 import
+# so a query never loads Qt, and sys.argv is rewritten rather than the scripts
+# changed, so each still runs on its own from source.
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in HELPERS:
+    _helper_name = HELPERS[sys.argv[1]]
     if sys.argv[1] == "--db-query":
         import db_query as _helper
     elif sys.argv[1] == "--page-image":
         import page_image as _helper
     elif sys.argv[1] == "--tag-card":
         import tag_card as _helper
+    elif sys.argv[1] == "--work-script":
+        import work_script as _helper
+    elif sys.argv[1] == "--file-pages":
+        import file_pages as _helper
     else:
         import logic_query as _helper
     sys.argv = [_helper_name, *sys.argv[2:]]   # each helper reads sys.argv directly
@@ -143,7 +145,8 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
     import json, importlib
     _report = {}
     for _m in ("fitz", "pymupdf", "fastembed", "onnxruntime", "rapidocr_onnxruntime",
-               "pdfplumber", "pytesseract", "PIL", "docx", "pptx", "win32com.client",
+               "pdfplumber", "pytesseract", "PIL", "docx", "docx.enum.section",
+               "pptx", "pptx.chart.data", "win32com.client",      # work_script.py's too
                "bs4", "rapidfuzz", "markdown_it", "pygments", "playwright",
                "notebooklm", "requests", "openpyxl"):
         try:

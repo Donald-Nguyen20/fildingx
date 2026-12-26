@@ -109,6 +109,10 @@ DATABRAIN_HISTORY = os.path.join(DATA_DIR, "databrain_history.db")
 # (ui/claude_assistant/agent.py).
 DATABRAIN_SCRATCH = os.path.join(tempfile.gettempdir(), "fildingx_databrain")
 
+# The one folder a script the agent writes can write to (work_script.py), and
+# where it writes the script itself.
+DATABRAIN_WORK = os.path.join(DATABRAIN_SCRATCH, "work")
+
 # The forms Data Brain's Create File fills: the user's own Word, Excel and PDF
 # templates, with templates.json holding the description each is found by.
 # Plant forms, so gitignored like reports/.
@@ -195,6 +199,13 @@ def ocr_model(which):
 # Finding9.py). Prompts must take the command from here instead of spelling it
 # out, so the source and packaged forms cannot drift apart.
 
+# How the packaged exe is told to run each helper, and the script it is from
+# source. Data Brain's shell runs these and nothing else (shell_gate.py).
+HELPERS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py",
+           "--page-image": "page_image.py", "--tag-card": "tag_card.py",
+           "--work-script": "work_script.py", "--file-pages": "file_pages.py"}
+
+
 def program_exe() -> str:
     """The running program: the packaged .exe when frozen, else the python
     interpreter. Not sys.executable alone, which Nuitka points at a
@@ -234,3 +245,19 @@ def tag_card_cmd() -> str:
     if is_frozen():
         return f'"{program_exe()}" --tag-card'
     return f'"{sys.executable}" tag_card.py'
+
+
+def work_script_cmd() -> str:
+    """Command prefix that runs a script the agent wrote (work_script.py), which
+    needs what the app itself has: python-docx, python-pptx, PyMuPDF."""
+    if is_frozen():
+        return f'"{program_exe()}" --work-script'
+    return f'"{sys.executable}" work_script.py'
+
+
+def file_pages_cmd() -> str:
+    """Command prefix that shows the agent a file it made, as pictures
+    (file_pages.py). It needs PyMuPDF, Pillow and win32com."""
+    if is_frozen():
+        return f'"{program_exe()}" --file-pages'
+    return f'"{sys.executable}" file_pages.py'

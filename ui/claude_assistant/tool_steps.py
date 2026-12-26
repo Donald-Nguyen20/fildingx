@@ -126,6 +126,10 @@ def _bash(command: str, index, said: str = "") -> str:
         rest = _after(_args(command), "tag_card.py", "--tag-card")
         return (f"Reading the settings and supply of {rest[1]}" if len(rest) >= 2
                 else "Reading an equipment card")
+    if "work_script" in command or "--work-script" in command:
+        return "Making the file"
+    if "file_pages" in command or "--file-pages" in command:
+        return "Looking at how the file came out"
     return said or "Running " + _short(command, 80)
 
 
@@ -161,7 +165,11 @@ def describe(name: str, args: dict, index: citations.DocIndex | None = None) -> 
         if m:
             doc = _document("id=" + m.group(1), index)
             return f"Looking at {doc or 'the document'}, page {m.group(2)}"
+        if os.path.basename(path).startswith("made_"):      # file_pages.py's
+            return "Looking at the pages of the file"
         return "Reading " + _short(os.path.basename(path), 60)
+    if name in ("Write", "Edit"):
+        return "Preparing the file"
     if name == "WebSearch":
         return f"Searching the web for “{_short(str(args.get('query') or ''), 80)}”"
     if name == "WebFetch":

@@ -78,7 +78,7 @@ class Attachment:
         return self.read_paths != [self.source]
 
 
-def _folder_for(source: str) -> str:
+def folder_for(source: str) -> str:
     """A scratch folder of its own for one source file's converted copies.
 
     Named after the path and its modification time, so attaching the same file
@@ -92,6 +92,12 @@ def _folder_for(source: str) -> str:
     folder = os.path.join(paths.DATABRAIN_SCRATCH, "attachments", key)
     os.makedirs(folder, exist_ok=True)
     return folder
+
+
+def changed(att: Attachment) -> bool:
+    """The file was saved again since it was attached, and its copy is old."""
+    return (att.converted and os.path.isfile(att.source)
+            and os.path.dirname(att.read_paths[-1]) != folder_for(att.source))
 
 
 def pasted_picture_path() -> str:
@@ -111,9 +117,9 @@ def pasted_picture_path() -> str:
 
 
 def prune_scratch() -> None:
-    """Drop converted copies, pasted pictures, rendered pages and long prompts
-    more than a day old."""
-    for sub in ("attachments", "pages", "prompts"):
+    """Drop converted copies, pasted pictures, rendered pages, long prompts and the
+    agent's scripts more than a day old."""
+    for sub in ("attachments", "pages", "prompts", "work"):
         root = os.path.join(paths.DATABRAIN_SCRATCH, sub)
         if not os.path.isdir(root):
             continue
@@ -202,7 +208,7 @@ def _prepare_pdf(source: str) -> Attachment:
 
 def _scan_to_png(source: str) -> list:
     from PIL import Image
-    folder = _folder_for(source)
+    folder = folder_for(source)
     stem = os.path.splitext(os.path.basename(source))[0]
     out = []
     try:
@@ -232,7 +238,7 @@ def _write_text(source: str, text: str) -> str:
         text = (text[:MAX_TEXT_CHARS]
                 + "\n\n[... cut here: the rest of this file is longer than %s "
                   "characters and was not converted]" % f"{MAX_TEXT_CHARS:,}")
-    path = os.path.join(_folder_for(source), os.path.basename(source) + ".txt")
+    path = os.path.join(folder_for(source), os.path.basename(source) + ".txt")
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     return path
@@ -327,7 +333,8 @@ def read_paths(items: list[Attachment]) -> list[str]:
 
 
 def prompt_block(items: list[Attachment], zoom: bool = False,
-                 given: set[str] | frozenset[str] = frozenset()) -> str:
+                 given: set[str] | frozenset[str] = frozenset(), scripts: bool = False,
+                 made: set[str] | frozenset[str] = frozenset()) -> str:
     """What the agent is told about the attachments, appended to the question.
 
     given -- the sources already handed over earlier in this conversation: the
@@ -337,6 +344,12 @@ def prompt_block(items: list[Attachment], zoom: bool = False,
     see a page larger or in pieces. Without that command it read a drawing whole,
     where the print is lost, and then wrote render scripts of its own, a turn
     each, until the question ran out of turns.
+
+    scripts -- it may also write a script to make a file (new_files.py), which
+    opens the Office file itself, not the text made from it.
+
+    made -- the sources Data Brain made itself, attached for changes to them: an
+    answer that cited one would be quoting an earlier answer.
     """
     if not items:
         return ""
@@ -356,6 +369,8 @@ def prompt_block(items: list[Attachment], zoom: bool = False,
                  else a.name)
         lines.append('  %d. %s  (%s) -- read it at:' % (i, shown, what))
         lines += ['       "%s"' % p for p in a.read_paths]
+        if scripts and ext in WORD + EXCEL + SLIDES:
+            lines.append('       (for a script, the file itself: "%s")' % a.source)
     before = [i for i, a in enumerate(items, 1) if a.source in given]
     if before:
         lines.append(
@@ -365,6 +380,12 @@ def prompt_block(items: list[Attachment], zoom: bool = False,
                else "This one was" if len(items) == 1
                else "Number " + ", ".join(map(str, before)) + (
                    " was" if len(before) == 1 else " were")))
+    own = [str(i) for i, a in enumerate(items, 1) if a.source in made]
+    if own:
+        lines.append(
+            "- Number %s %s made in this conversation, and stays attached for the changes "
+            "the user may ask for. It is not a source: never answer from it or cite it."
+            % (", ".join(own), "was" if len(own) == 1 else "were"))
     pdfs = [a for a in items if _ext(a.source) in PDF]
     if pdfs and shutil.which("pdftoppm"):
         lines.append(

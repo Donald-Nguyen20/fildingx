@@ -9,6 +9,11 @@ A question carries on from the one before by resuming its Claude Code session
 (options.resume). When that session is no longer on this PC -- Claude Code
 clears them after a month, and another machine never had it -- the worker asks
 again without it, with `lost_prompt`, which holds the earlier turns as text.
+
+The answer comes twice: letter by letter as it is written (text_delta), then each
+piece whole (text_chunk). The whole piece is the one that counts. The letters are
+there to be read meanwhile, and are wrong when Claude Code drops a broken-off
+piece and asks for it again.
 """
 from __future__ import annotations
 
@@ -21,7 +26,9 @@ from contextlib import suppress
 import claude_agent_sdk
 from PySide6.QtCore import QThread, Signal
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ProcessError
-from claude_agent_sdk.types import AssistantMessage, ResultMessage, SystemMessage
+from claude_agent_sdk.types import (
+    AssistantMessage, ResultMessage, StreamEvent, SystemMessage,
+)
 
 from ui.claude_assistant.sdk_win_patch import apply_no_console_patch
 
@@ -86,7 +93,8 @@ def _result_error(result: ResultMessage) -> str:
 
 
 class AgentWorker(QThread):
-    text_chunk = Signal(str)   # text streaming từng đoạn
+    text_delta = Signal(str)   # a few letters more of the piece being written
+    text_chunk = Signal(str)   # that piece, whole
     # A tool and its arguments: what the chat says is being looked up, and what
     # web research audits the answer's sources against.
     tool_call  = Signal(str, dict)
@@ -191,6 +199,10 @@ class AgentWorker(QThread):
                             held.append(message)
                         else:
                             self._hand_on(message)
+                    elif isinstance(message, StreamEvent):
+                        delta = message.event.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            self.text_delta.emit(delta["text"])
                     elif isinstance(message, SystemMessage) and message.subtype == "init":
                         self.session.emit(str(message.data.get("session_id") or ""))
                     elif isinstance(message, ResultMessage):

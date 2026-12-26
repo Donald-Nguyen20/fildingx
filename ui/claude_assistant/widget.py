@@ -1,29 +1,32 @@
 """ui/claude_assistant/widget.py — Chat UI dùng claude_agent_sdk (Claude Code session)."""
 from __future__ import annotations
 
+import dataclasses
 import glob
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime
 from typing import NamedTuple
 
 import paths
-from core import cited_place
+from core import cited_place, llm_config
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QButtonGroup,
-    QPushButton, QToolButton, QLabel, QLineEdit, QFileDialog,
+    QPushButton, QToolButton, QLabel, QLineEdit, QFileDialog, QMenu,
     QDialog, QMessageBox, QSizePolicy, QTextBrowser, QApplication,
 )
 from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QThread, QUrl, Signal
 from PySide6.QtGui import (
-    QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QTextCursor,
+    QActionGroup, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence,
+    QTextBlockFormat, QTextCharFormat, QTextCursor,
 )
 
 from ui import icons
@@ -34,10 +37,11 @@ from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
 from ui.claude_assistant import (attachments, chat_render, citations, copilot,
-                                 form_fill, history, tool_steps, trend_chart,
-                                 web_research)
+                                 file_edit, form_fill, history, new_files, tool_steps,
+                                 trend_chart, web_research)
 from ui.claude_assistant.conversation import Conversation
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
+from ui.claude_assistant.edit_dialog import EditDialog
 from ui.claude_assistant.page_viewer import PageViewer
 from ui.claude_assistant.trend_dialog import TrendDataDialog
 from ui.claude_assistant import logic_diagram
@@ -62,27 +66,26 @@ def _is_attachable(mime) -> bool:
     return bool(_local_files(mime)) or _is_picture(mime)
 
 
-def _load_saved_paths() -> dict:
-    """Đọc các đường dẫn đã lưu, bỏ đường dẫn không còn tồn tại."""
+def _load_saved() -> dict:
+    """What was chosen in the tab: the DB, the DCS folder, the model and its effort."""
     try:
         with open(paths.CLAUDE_DB_FILE, "r", encoding="utf-8") as f:
-            saved = json.load(f) or {}
+            saved = json.load(f)
     except Exception:
         return {}
-    return {k: v for k, v in saved.items() if v and os.path.exists(v)}
+    return saved if isinstance(saved, dict) else {}
 
 
-def _save_path(key: str, path: str):
-    """Lưu MỘT đường dẫn, giữ nguyên các key khác trong file.
+def _load_saved_paths() -> dict:
+    """Đọc các đường dẫn đã lưu, bỏ đường dẫn không còn tồn tại."""
+    return {k: v for k, v in _load_saved().items()
+            if v and isinstance(v, str) and os.path.exists(v)}
 
-    Ghi đè cả file sẽ làm mất đường dẫn kia: hai ô chọn dùng chung một file.
-    """
-    try:
-        with open(paths.CLAUDE_DB_FILE, "r", encoding="utf-8") as f:
-            saved = json.load(f) or {}
-    except Exception:
-        saved = {}
-    saved[key] = path
+
+def _save_choice(key: str, value: str):
+    """Keep ONE choice, and every other one in the file as it is."""
+    saved = _load_saved()
+    saved[key] = value
     try:
         with open(paths.CLAUDE_DB_FILE, "w", encoding="utf-8") as f:
             json.dump(saved, f, ensure_ascii=False, indent=2)
@@ -183,6 +186,7 @@ _PANEL_JSON = {
     "quickcard":   copilot.extract_quickcard_json,
     "workpackage": copilot.extract_workpackage_json,
     "form":        form_fill.extract_spec,
+    "chat":        file_edit.extract,       # changes to an attached file (EditDialog)
 }
 
 # Saved turns that "Ask again" can repeat from the question alone. A report is
@@ -269,6 +273,36 @@ _HEADER_BTN_STYLE = """
     QToolButton:hover   { background: #eef2ff; border-color: #c7d2fe; }
     QToolButton:checked { background: #e0e7ff; border-color: #a5b4fc; }
 """
+
+# The model button: words, and the arrow of a button that opens a menu.
+_MODEL_BTN_STYLE = """
+    QToolButton { background: transparent; border: 1px solid transparent;
+                  border-radius: 6px; padding: 0 18px 0 8px;
+                  color: #475569; font-size: 11px; }
+    QToolButton:hover { background: #eef2ff; border-color: #c7d2fe; }
+    QToolButton::menu-indicator { subcontrol-position: right center;
+                                  subcontrol-origin: padding; right: 6px; }
+"""
+# Its menu says its colours itself: the theme's stylesheet reaches a menu that
+# belongs to the tab, and five of the themes are dark.
+_MENU_STYLE = """
+    QMenu { background: #ffffff; color: #1e293b; border: 1px solid #cbd5e1;
+            padding: 4px; font-size: 12px; }
+    QMenu::item { padding: 5px 18px 5px 26px; border-radius: 4px; }
+    QMenu::item:selected { background: #eef2ff; color: #3730a3; }
+    QMenu::item:disabled { color: #94a3b8; font-size: 11px; }
+    QMenu::separator { height: 1px; background: #e2e8f0; margin: 4px 6px; }
+"""
+
+# How often the piece being written is drawn again. A long one takes longer to
+# draw, and is then drawn less often (_draw_live).
+_LIVE_MS = 120
+# Within this many pixels of its end the chat follows what is being written;
+# further up somebody is reading, and it stays where it is.
+_NEAR_END = 60
+
+# What Claude Code says of a model it is too old for, or the account has not got.
+_MODEL_TROUBLE = ("does not support this model", "issue with the selected model")
 
 # The square buttons beside the input: attach, history, clear.
 _COMPOSER_BTN_STYLE = """
@@ -498,6 +532,11 @@ class ClaudeAssistantWidget(QWidget):
         # typed next goes on with it, in its own mode, rather than being taken
         # for a new symptom or the name of an equipment.
         self._cut_off = False
+        # Changes to a file worked out and not saved, by the link that shows them.
+        self._edits: dict[str, tuple] = {}
+        self._edit_count = 0
+        self._edit_retried = False
+        self._made: set[str] = set()      # attached files that were made here
         self._pieces: list[str] = []      # what the answer wrote, cut at each lookup
         self._resp_buffer: str = ""       # the answer, once complete (_finalize_answer)
         self._diag_retried: bool = False  # đã thử retry JSON 1 lần chưa
@@ -509,9 +548,17 @@ class ClaudeAssistantWidget(QWidget):
         attachments.prune_scratch()
 
         # Where in the chat document the answer being streamed begins, so that
-        # the plain text shown while it arrives can be swapped for the rendered
-        # markdown once it is complete. -1 means no answer is open.
+        # its remarks, lookups and text can be swapped for the finished answer
+        # once it is complete. -1 means no answer is open.
         self._ans_start: int = -1
+        # The piece being written, letter by letter, and where in the chat it
+        # stands: drawn over again as it grows, and once more when it is whole.
+        self._live = ""
+        self._live_start = -1
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(_LIVE_MS)
+        self._live_timer.timeout.connect(self._draw_live)
         # Every tool call of this answer, with its arguments. Web research needs
         # them: which URLs WebFetch really opened is the only way to tell a page
         # the answer read from one it merely credited.
@@ -540,6 +587,15 @@ class ClaudeAssistantWidget(QWidget):
         self._clock = QTimer(self)
         self._clock.setInterval(1000)
         self._clock.timeout.connect(self._sync_hint)
+
+        # A model this version does not offer any more gives way to the default.
+        chosen = _load_saved()
+        self._model = chosen.get("model")
+        if self._model not in [m[0] for m in llm_config.CLAUDE_MODELS]:
+            self._model = llm_config.DEFAULT_CLAUDE_MODEL
+        self._effort = chosen.get("effort")
+        if self._effort not in [e[0] for e in llm_config.CLAUDE_EFFORTS]:
+            self._effort = llm_config.DEFAULT_CLAUDE_EFFORT
 
         self._build_ui()
 
@@ -621,6 +677,7 @@ class ClaudeAssistantWidget(QWidget):
         hdr.addWidget(self._pulse)
         hdr.addWidget(lbl_title)
         hdr.addStretch()
+        hdr.addWidget(self._build_model_button())
         hdr.addWidget(self._btn_system)
         hdr.addWidget(self._btn_login)
         hdr.addWidget(self._lbl_status)
@@ -674,6 +731,9 @@ class ClaudeAssistantWidget(QWidget):
         self._chat.setOpenExternalLinks(False)
         self._chat.anchorClicked.connect(self._on_chat_anchor)
         self._chat.setReadOnly(True)
+        # Nothing here is ever undone, and each redrawing of a piece being
+        # written would be kept for it.
+        self._chat.setUndoRedoEnabled(False)
         self._chat.setFont(QFont("Segoe UI", 12))
         self._chat.setStyleSheet("""
             QTextBrowser {
@@ -785,6 +845,49 @@ class ClaudeAssistantWidget(QWidget):
             splitter.setStretchFactor(i, stretch)
         splitter.setSizes([_MODES_COL_W, _CHAT_COL_W, 0])
         root.addWidget(splitter, 1)
+
+    def _build_model_button(self) -> QToolButton:
+        """Which model answers and how long it thinks, from the next question on."""
+        self._btn_model = QToolButton()
+        self._btn_model.setFixedHeight(28)
+        self._btn_model.setCursor(Qt.PointingHandCursor)
+        self._btn_model.setStyleSheet(_MODEL_BTN_STYLE)
+        self._btn_model.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._btn_model.setToolTip(
+            "The model that answers, and how much it thinks and looks up.\n"
+            "Counts from the next question; the conversation goes on.")
+        menu = QMenu(self._btn_model)
+        menu.setStyleSheet(_MENU_STYLE)
+        for title, key, rows in (
+                ("Model", "model", [(i, f"{name}  –  {what}")
+                                    for i, name, what in llm_config.CLAUDE_MODELS]),
+                ("Thinking", "effort", [
+                    (i, name + ("  –  usual" if i == llm_config.DEFAULT_CLAUDE_EFFORT else ""))
+                    for i, name in llm_config.CLAUDE_EFFORTS])):
+            if not menu.isEmpty():
+                menu.addSeparator()
+            menu.addAction(title).setEnabled(False)
+            group = QActionGroup(menu)
+            for value, text in rows:
+                action = menu.addAction(text)
+                action.setCheckable(True)
+                action.setChecked(value == getattr(self, "_" + key))
+                action.triggered.connect(
+                    lambda _checked=False, k=key, v=value: self._choose(k, v))
+                group.addAction(action)
+        self._btn_model.setMenu(menu)
+        self._sync_model_button()
+        return self._btn_model
+
+    def _choose(self, key: str, value: str) -> None:
+        """Take a model or an effort from the menu, and keep it for the next run."""
+        setattr(self, "_" + key, value)
+        _save_choice(key, value)
+        self._sync_model_button()
+
+    def _sync_model_button(self) -> None:
+        name = next(m[1] for m in llm_config.CLAUDE_MODELS if m[0] == self._model)
+        self._btn_model.setText(f"{name} · {dict(llm_config.CLAUDE_EFFORTS)[self._effort]}")
 
     def _build_modes_column(self) -> QWidget:
         """The source and the modes, in the rail at the left.
@@ -1107,7 +1210,7 @@ class ClaudeAssistantWidget(QWidget):
         self._db_path = used
         self._show_db_status(path, snap)
         if persist:
-            _save_path("db_path", path)
+            _save_choice("db_path", path)
         self._base_path = snap.base_path
         self._index = citations.DocIndex(
             snap.files, lambda ids, db=path: _file_sizes(db, ids))
@@ -1198,7 +1301,7 @@ class ClaudeAssistantWidget(QWidget):
         self._dcs_folder = path if count else ""
         self._show_dcs_status(path, count)
         if persist:
-            _save_path("dcs_folder", path)
+            _save_choice("dcs_folder", path)
 
     def _show_dcs_status(self, path: str, count: int) -> None:
         if not path:
@@ -1231,12 +1334,13 @@ class ClaudeAssistantWidget(QWidget):
         self._apply_dcs_folder("")
 
     # ── Answer sources (provenance) ─────────────────────────────────────
-    def _as_html(self, text: str, mode: str) -> str:
+    def _as_html(self, text: str, mode: str, draw: bool = True) -> str:
         """An answer's markdown as the chat shows it. A web answer rests on pages,
         not on this plant's drawings: linking the codes in it would claim they had
-        something to do with it."""
+        something to do with it. draw=False leaves a logic tree as text."""
         index = citations.DocIndex() if mode == "web" else self._index
-        return chat_render.markdown_to_html(text, index, code_block=self._logic_block)
+        return chat_render.markdown_to_html(
+            text, index, code_block=self._logic_block if draw else None)
 
     def _on_chat_anchor(self, url) -> None:
         """Click a link in an answer → open what it points at.
@@ -1250,6 +1354,10 @@ class ClaudeAssistantWidget(QWidget):
             return
         if text.startswith("hist:"):         # the links under a saved answer
             self._on_history_link(text)
+            return
+        if text.startswith("edit:"):         # changes that were not saved the first time
+            if text in self._edits:
+                self._review_edit(text)
             return
         if text.startswith("file:"):         # the .docx a saved report made
             QDesktopServices.openUrl(QUrl(text))
@@ -1386,6 +1494,32 @@ class ClaudeAssistantWidget(QWidget):
         self._refresh_attach_bar()
         self._report_attach_problems(problems)
 
+    def _attach_made(self, files: list[str]) -> None:
+        """Attach the files just made, so that what the user does not like in them is
+        said in the next message. They take the place of those made before, and of
+        the file one of them is a changed version of."""
+        files = [f for f in files if f.lower().endswith(
+            attachments.WORD + attachments.EXCEL + attachments.SLIDES)]
+        if not files:
+            return
+        names = {file_edit.copy_name(f) for f in files}
+        self._attachments = [a for a in self._attachments if a.source not in self._made
+                             and file_edit.copy_name(a.source) not in names]
+        self._made = set(files)
+        self._add_attachments(files)
+        self._note("📎 Attached for your next message: say what to change. If you change it "
+                   "yourself first, save it before you ask.")
+
+    def _reread_changed(self) -> None:
+        """Read again the attached files that were saved since they were attached."""
+        for i, a in enumerate(self._attachments):
+            if attachments.changed(a):
+                try:
+                    self._attachments[i] = attachments.prepare(a.source)
+                    self._talks["db"].files.discard(a.source)       # no longer as it was read
+                except attachments.AttachmentError as exc:
+                    self._report_attach_problems([str(exc)])
+
     def _report_attach_problems(self, problems: list[str]) -> None:
         if problems:
             self._append(
@@ -1503,21 +1637,57 @@ class ClaudeAssistantWidget(QWidget):
                 return True
         return super().eventFilter(obj, event)
 
-    def _new_line(self) -> None:
-        """Begin a new line at the end of the chat, unless it is on one: insertHtml
-        runs the first paragraph of what it is given on from the last."""
-        self._chat.moveCursor(QTextCursor.End)
-        cursor = self._chat.textCursor()
-        if cursor.block().text():
-            cursor.insertBlock()
-
     def _append(self, html: str):
         self._chat.moveCursor(QTextCursor.End)
         self._chat.insertHtml(html)
         self._chat.moveCursor(QTextCursor.End)
 
+    def _end(self) -> QTextCursor:
+        """The end of the chat. A cursor of its own: moving the chat's scrolls it,
+        and drops what the user has selected there."""
+        cursor = QTextCursor(self._chat.document())
+        cursor.movePosition(QTextCursor.End)
+        return cursor
+
+    def _new_line(self) -> None:
+        """Start a paragraph of its own, out of a list: insertHtml runs the first
+        one it is given on from the last line of the chat."""
+        cursor = self._end()
+        if cursor.block().text().strip():
+            cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
+
+    def _cut_from(self, start: int) -> QTextCursor:
+        """Take away the chat from `start` on; what follows goes in at the cursor."""
+        cursor = self._end()
+        cursor.setPosition(start, QTextCursor.KeepAnchor)
+        cursor.removeSelectedText()
+        # The line left behind keeps the list or the indent of what stood there.
+        if cursor.currentList() is not None:
+            cursor.currentList().remove(cursor.block())
+        cursor.setBlockFormat(QTextBlockFormat())
+        cursor.setCharFormat(QTextCharFormat())
+        return cursor
+
+    @contextmanager
+    def _view_kept(self):
+        """Change the answer while it may be being read: the chat follows its end
+        only for a reader who is there and has nothing selected."""
+        bar = self._chat.verticalScrollBar()
+        at = bar.value()
+        follow = at >= bar.maximum() - _NEAR_END and not self._chat.textCursor().hasSelection()
+        self._chat.setUpdatesEnabled(False)
+        try:
+            yield
+        finally:
+            if follow:
+                self._chat.moveCursor(QTextCursor.End)
+            else:
+                bar.setValue(at)
+            self._chat.setUpdatesEnabled(True)
+
     def _note(self, text: str, colour: str = "#64748b") -> None:
         """A small line of the app's own, between the answers."""
+        self._new_line()
         self._append(f'<p style="color:{colour};font-size:11px;margin:4px 0">'
                      f'{_esc_html(text)}</p>' + chat_render.spacer_html(10))
 
@@ -1540,7 +1710,7 @@ class ClaudeAssistantWidget(QWidget):
         behind, the next answer would be written from a stale one.
         """
         self._chat.clear()
-        self._ans_start = -1
+        self._ans_start = self._live_start = -1
 
     def _set_busy(self, busy: bool):
         self._working = busy
@@ -1670,7 +1840,11 @@ class ClaudeAssistantWidget(QWidget):
         self._inp_msg.clear()
         # Web Ask answers from pages it can cite, and its tool set is the two
         # web tools only: an attached file has no place in it.
-        attached = [] if mode == "web" else list(self._attachments)
+        # A file made here stays attached for changes to it, which are asked for in
+        # Ask; it is no evidence for a diagnosis or a card.
+        self._reread_changed()
+        attached = [] if mode == "web" else [
+            a for a in self._attachments if mode == "chat" or a.source not in self._made]
         self._open_turn(msg, msg, mode, attached)
         if mode == "web" and self._attachments:
             self._note("📎 Attached files are not used in Web Ask — they stay attached "
@@ -1688,6 +1862,8 @@ class ClaudeAssistantWidget(QWidget):
             self._web_retried = False
             if not self._cut_off:
                 self._web_question = msg
+        elif mode == "chat":
+            self._edit_retried = False
         self._ask(mode, prompt, attached)
         # Find Docs and Make Report only put words in front of an Ask.
         self._sync_mode_tiles()
@@ -1742,7 +1918,8 @@ class ClaudeAssistantWidget(QWidget):
                 f' FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid'
                 f' JOIN files f ON f.id=c.file_id'
                 f" WHERE chunks_fts MATCH 'IDF*' ORDER BY rank LIMIT 8\"\n\n"
-                f'CHỈ dùng câu lệnh SELECT. Không chạy lệnh shell khác.\n'
+                f'Với DB chỉ dùng câu lệnh SELECT. Không chạy lệnh shell nào ngoài '
+                f'các lệnh nêu trong hướng dẫn này: lệnh khác bị chặn.\n'
             )
             domain_md = self._load_domain_md()
             if domain_md:
@@ -1762,7 +1939,8 @@ class ClaudeAssistantWidget(QWidget):
             if mode == "form" and form_fill.kind_of(self._form_template) == "pdf":
                 read.append(self._form_template)
             options = make_options(system_prompt=system, db_path=self._db_path,
-                                   dcs_folder=self._dcs_folder, read_paths=read)
+                                   dcs_folder=self._dcs_folder, read_paths=read,
+                                   new_files=mode == "chat")
         self._cut_off = False
         talk = self._talks["web" if mode == "web" else "db"]
         self._turn["talk"] = talk
@@ -1771,11 +1949,14 @@ class ClaudeAssistantWidget(QWidget):
         zoom = bool(self._db_path or self._dcs_folder)
         # Two wordings: one for the session that already holds the conversation,
         # one that carries it as text, for when that session is gone.
-        whole = talk.lead(False) + prompt + attachments.prompt_block(attached, zoom)
+        edits = file_edit.prompt_block(attached) if mode == "chat" else ""
+        scripts = zoom and mode == "chat"
+        whole = talk.lead(False) + prompt + attachments.prompt_block(
+            attached, zoom, scripts=scripts, made=self._made) + edits
         if talk.session:
             options.resume = talk.session
             prompt = talk.lead(True) + prompt + attachments.prompt_block(
-                attached, zoom, talk.files)
+                attached, zoom, talk.files, scripts, self._made) + edits
         else:
             prompt = whole
         talk.files.update(a.source for a in attached)
@@ -1806,6 +1987,8 @@ class ClaudeAssistantWidget(QWidget):
                   copilot.build_page_block(self._db_path)]
         if mode in ("chat", "diagnose", "trend"):       # the others answer in JSON
             blocks.append(copilot.build_cite_block(self._db_path))
+        if mode == "chat" and (self._db_path or self._dcs_folder):      # it has the shell
+            blocks.append(new_files.prompt_block())
         return "\n".join([system, *filter(None, blocks)]).strip()
 
     def _run_trend_diagnosis(self, symptom: str, data_text: str, computed: str = "",
@@ -1918,38 +2101,43 @@ class ClaudeAssistantWidget(QWidget):
     def _echo_user(self, msg: str, attached: list[str] | None = None):
         """Print the question as its own block and open a turn for the answer.
 
-        Nothing is opened for the answer here: it is streamed as plain text and
-        replaced by the rendered document in _finalize_answer, so the turn's
-        start is recorded at the first thing that actually arrives.
+        Nothing is opened for the answer here: what arrives is replaced by the
+        finished answer in _finalize_answer, so the turn's start is recorded at
+        the first thing that does.
         """
         self._asked = time.monotonic()
         self._set_busy(True)
-        self._pieces = []
-        self._resp_buffer = ""
-        self._tool_calls = []
-        self._last_step = ""
+        self._forget_attempt()
         self._ans_start = -1
         self._append(chat_render.user_turn_html(msg, attached or ())
                      + chat_render.spacer_html(8))
 
-    def _again(self, why: str) -> None:
-        """Clear what one attempt at an answer left, for a second one."""
-        self._set_busy(True)
-        self._append('<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
-                     f'↻ {_esc_html(why)}</p>')
-        # The calls belong to the attempt being replaced: the source audit must
-        # see only the pages the next one opens, and the chip above its answer
-        # must not count the first one's a second time.
+    def _forget_attempt(self) -> None:
         self._pieces = []
         self._resp_buffer = ""
         self._tool_calls = []
         self._last_step = ""
+        self._live = ""
+        self._live_start = -1
+
+    def _again(self, why: str) -> None:
+        """Clear what one attempt at an answer left, for a second one."""
+        self._set_busy(True)
+        self._new_line()
+        self._append('<p style="color:#94a3b8;margin:6px 0;font-size:11px">'
+                     f'↻ {_esc_html(why)}</p>' + chat_render.spacer_html(4))
+        # The calls belong to the attempt being replaced: the source audit must
+        # see only the pages the next one opens, and the chip above its answer
+        # must not count the first one's a second time.
+        self._forget_attempt()
 
     def _run_agent(self, prompt: str, options, lost_prompt: str = "",
                    talk: Conversation | None = None):
         """Start the agent. talk is the conversation the question belongs to; an
         attempt to reformat an answer, or a report, belongs to none."""
+        options = dataclasses.replace(options, model=self._model, effort=self._effort)
         self._worker = AgentWorker(prompt, options, lost_prompt)
+        self._worker.text_delta.connect(self._on_text_delta)
         self._worker.text_chunk.connect(self._on_text_chunk)
         self._worker.tool_call.connect(self._on_tool_call)
         if talk is not None:
@@ -1967,25 +2155,54 @@ class ClaudeAssistantWidget(QWidget):
         instead of overwriting the answer above it.
         """
         if self._ans_start < 0:
-            self._chat.moveCursor(QTextCursor.End)
-            self._ans_start = self._chat.textCursor().position()
+            self._ans_start = self._end().position()
 
-    def _on_text_chunk(self, text: str):
+    def _on_text_delta(self, text: str) -> None:
+        self._live += text
+        if not self._live_timer.isActive():
+            self._live_timer.start()
+
+    def _draw_live(self) -> None:
+        """Show the piece being written, as far as it has got."""
+        if not self._live:
+            return
+        began = time.monotonic()
+        self._show_piece(self._live)
+        # At most about a sixth of the time goes into drawing.
+        self._live_timer.setInterval(max(_LIVE_MS, int(6000 * (time.monotonic() - began))))
+
+    def _show_piece(self, text: str) -> None:
+        """Draw a piece of the answer where it stands, over what it was before."""
+        block = ""
+        if self._mode in _PANEL_JSON:
+            # The block the panel draws, or the list of changes: long, and for the
+            # program to read. _finalize_answer shows it if it turns out unusable.
+            text, block, _rest = text.partition("```json")
+        with self._view_kept():
+            if self._live_start < 0:
+                self._mark_answer_start()
+                self._new_line()
+                self._live_start = self._end().position()
+            self._cut_from(self._live_start).insertHtml(
+                self._as_html(chat_render.half_written(text), self._mode, draw=False)
+                + (chat_render.step_html("Writing out the result") if block else ""))
+
+    def _take_piece(self, text: str) -> None:
         # What is written after a lookup is a piece of its own: a heading run on
         # from the line before it is no heading.
         if self._last_step or not self._pieces:
             self._pieces.append(text)
         else:
             self._pieces[-1] += text
-        # Streamed as plain text on purpose: markdown cannot be rendered from a
-        # half-arrived table or heading. _finalize_answer replaces this whole
-        # region with the rendered document once the answer is complete.
-        self._mark_answer_start()
-        if self._last_step:
-            self._last_step = ""
-            self._new_line()
-        safe = _esc_html(citations.plain(text)).replace("\n", "<br>")
-        self._append(f'<span style="color:#1e293b">{safe}</span>')
+        self._last_step = ""
+        self._live = ""
+
+    def _on_text_chunk(self, text: str):
+        """A piece of the answer is complete: this, not its letters, is kept."""
+        self._live_timer.stop()
+        self._show_piece(text)
+        self._live_start = -1
+        self._take_piece(text)
 
     def _on_tool_call(self, name: str, args: dict):
         """Say what is being looked up, on a line of its own, and keep the call.
@@ -2002,17 +2219,22 @@ class ClaudeAssistantWidget(QWidget):
         step = tool_steps.describe(name, args, self._index)
         if step != self._last_step:         # several calls on one page read as one
             self._last_step = step
-            self._mark_answer_start()
-            self._new_line()
-            self._append(chat_render.step_html(step))
+            with self._view_kept():
+                self._mark_answer_start()
+                self._new_line()
+                self._end().insertHtml(chat_render.step_html(step))
 
     def _finalize_answer(self):
-        """Swap the streamed plain text for the rendered document.
-
-        One replacement over the region the answer occupies: the markdown is
-        only complete now, and re-rendering per chunk would reflow the pane on
-        every keystroke of output.
-        """
+        """Swap what was shown while it was worked on -- remarks, lookups, the text
+        as it came -- for the finished answer, its logic trees drawn."""
+        self._live_timer.stop()
+        if self._live:                  # ended in the middle of a piece
+            text = self._live
+            if self._mode in _PANEL_JSON:
+                text = text.partition("```json")[0]        # half a block is of no use
+            self._mark_answer_start()                      # it may not have been drawn yet
+            self._take_piece(text)
+        self._live_start = -1
         self._resp_buffer = tool_steps.answer(self._pieces, not self._last_step)
         # Each attempt at the turn ends here exactly once (done or error), so
         # this is where its text joins the turn -- including an attempt a retry
@@ -2041,23 +2263,20 @@ class ClaudeAssistantWidget(QWidget):
             # The reformat retry answers with the block and nothing else, so
             # there is no prose left once it goes. Say where the result went
             # rather than leave the turn looking like it failed.
-            body = ('<p style="color:#94a3b8;margin:4px 0;font-size:11px">'
-                    'Result rendered in the panel.</p>')
+            where = ("The changes are listed for review." if self._mode == "chat"
+                     else "Result rendered in the panel.")
+            body = f'<p style="color:#94a3b8;margin:4px 0;font-size:11px">{where}</p>'
         if not body and not self._tool_calls:
             self._ans_start = -1
             return
-        cursor = self._chat.textCursor()
-        cursor.setPosition(self._ans_start)
-        cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
-        cursor.removeSelectedText()
-        cursor.insertHtml(
-            chat_render.tool_chip_html(Counter(name for name, _a in self._tool_calls),
-                                       time.monotonic() - self._asked)
-            + body
-            + chat_render.spacer_html(14)
-        )
+        with self._view_kept():
+            self._cut_from(self._ans_start).insertHtml(
+                chat_render.tool_chip_html(Counter(name for name, _a in self._tool_calls),
+                                           time.monotonic() - self._asked)
+                + body
+                + chat_render.spacer_html(14)
+            )
         self._ans_start = -1
-        self._chat.moveCursor(QTextCursor.End)
 
     def _on_done(self):
         self._set_busy(False)
@@ -2085,27 +2304,143 @@ class ClaudeAssistantWidget(QWidget):
             self._end_turn(extra={"diagnosis": data} if data else None)
         elif self._mode == "report":
             self._mode = "chat"
-            self._end_turn(output_path=self._render_report_from_buffer())
+            self._end_made(self._render_report_from_buffer())
         elif self._mode == "quickcard":
             self._mode = "chat"
-            self._end_turn(output_path=self._render_quickcard_from_buffer())
+            self._end_made(self._render_quickcard_from_buffer())
         elif self._mode == "workpackage":
             self._mode = "chat"
-            self._end_turn(output_path=self._render_workpackage_from_buffer())
+            self._end_made(self._render_workpackage_from_buffer())
         elif self._mode == "form":
             if form_fill.extract_spec(self._resp_buffer) is None and not self._form_retried:
                 self._form_retried = True
                 self._retry_form_json()
                 return
             self._mode = "chat"
-            self._end_turn(output_path=self._render_form_from_buffer())
+            self._end_made(self._render_form_from_buffer())
         elif self._mode == "web":
             # Stays in web mode: unlike a report or a card, a web question is
             # something people ask several of in a row. Ends the turn itself,
             # unless it is asking again for sources.
             self._finish_web_answer()
         else:
-            self._end_turn()
+            self._finish_chat()
+
+    # ── Files: changes to an attached one, and new ones ───────────────
+    def _end_made(self, path: str) -> None:
+        """End a turn that made a Word or Excel file, "" when it could not."""
+        self._attach_made([path] if path else [])
+        self._end_turn(output_path=path)
+
+    def _finish_chat(self) -> None:
+        """An answer may bring changes to an attached file, which the user allows
+        or not, or files made for them."""
+        spec = file_edit.extract(self._resp_buffer)
+        if spec is None and file_edit.tried(self._resp_buffer) and not self._edit_retried:
+            self._edit_retried = True
+            prompt = file_edit.RETRY + self._resp_buffer[-60_000:]
+            self._again("The list of changes could not be read — asking for it again…")
+            self._run_agent(prompt, make_options(
+                system_prompt="You return exact JSON and nothing else."))
+            return
+        made = []
+        try:
+            made = new_files.take(self._turn["asked_at"]) if self._turn else []
+        except OSError as exc:
+            self._note(f"⚠ A file was made but could not be copied to the reports: {exc}")
+        for path in made:
+            self._append_created("File created", path, [])
+        self._attach_made(made)
+        if len(made) == 1:
+            self._open_file(made[0])
+        if spec is not None:
+            made += filter(None, [self._offer_edit(spec)])
+        elif file_edit.tried(self._resp_buffer):
+            self._note("⚠ The list of changes still could not be read. Nothing was written: "
+                       "ask for the change again.")
+        self._end_turn(output_path=made[0] if made else "",
+                       extra={"made": made} if len(made) > 1 else None)
+
+    def _offer_edit(self, spec: dict) -> str:
+        """Work the changes into a copy in the scratch folder and show what they
+        do. Returns where the copy was saved, "" when it was not."""
+        given = (self._turn or {}).get("extra", {}).get("attached_files") or []
+        source = file_edit.target(spec, given)
+        if not source:
+            self._note(f"⚠ The changes are for “{spec.get('edit_file')}”, which is not among "
+                       "the attached Word and Excel files. Attach it with 📎 and ask again. "
+                       "Nothing was written.")
+            return ""
+        self._edit_count += 1
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            changed = os.path.join(attachments.folder_for(source),
+                                   f"changed_{self._edit_count}{os.path.splitext(source)[1]}")
+            left_out = file_edit.apply(source, spec, changed)
+            changes = file_edit.changes(source, changed)
+        except Exception as exc:                        # noqa: BLE001 -- shown, not raised
+            self._note(f"⚠ The changes to {os.path.basename(source)} could not be worked "
+                       f"out: {exc}. Nothing was written.")
+            return ""
+        finally:
+            QApplication.restoreOverrideCursor()
+        asked = spec.get("notes")
+        notes = left_out + [str(n) for n in (asked if isinstance(asked, list) else [])
+                            if str(n).strip()]
+        if not changes:
+            self._note("⚠ The answer changes nothing in "
+                       f"{os.path.basename(source)}. " + " ".join(notes))
+            return ""
+        link = f"edit:{self._edit_count}"
+        self._edits[link] = (source, changed, changes, notes)
+        return self._review_edit(link)
+
+    def _review_edit(self, link: str) -> str:
+        """Ask the user about the changes, and save the copy if they agree. This is
+        the one place a changed file is written where they keep theirs."""
+        source, changed, changes, notes = self._edits[link]
+        name = os.path.basename(source)
+        # A child of the main window, or the theme's stylesheet repaints it.
+        dlg = EditDialog(self.window(), source, changes, notes)
+        agreed = dlg.exec() == QDialog.Accepted
+        dlg.deleteLater()
+        if not agreed:
+            self._new_line()
+            self._append('<p style="color:#64748b;font-size:12px;margin:4px 0">'
+                         f'Not saved: {_esc_html(name)} is as it was. '
+                         f'<a href="{link}" style="color:#2563eb">Review the changes again'
+                         '</a></p>')
+            return ""
+        try:
+            path = new_files.reports_path(file_edit.copy_name(source))
+            shutil.copyfile(changed, path)
+        except OSError as exc:
+            self._note(f"⚠ The changed copy could not be saved: {exc}")
+            return ""
+        del self._edits[link]
+        n = len(changes)
+        self._append_created(f"Changed copy of {name} saved, {n} change{'' if n == 1 else 's'}. "
+                             "The original is as it was", path, notes)
+        # A next change goes on from this copy, not from the original again.
+        try:
+            copy = attachments.prepare(path)
+        except attachments.AttachmentError:
+            copy = None
+        if copy is not None and any(a.source == source for a in self._attachments):
+            self._attachments = [copy if a.source == source else a for a in self._attachments]
+            if source in self._made:
+                self._made.add(path)
+            self._refresh_attach_bar()
+            self._note("📎 The copy is attached in its place, for a next change.")
+        self._open_file(path)
+        return path
+
+    @staticmethod
+    def _open_file(path: str) -> None:
+        try:
+            os.startfile(path)  # type: ignore[attr-defined]
+        except OSError:
+            pass
 
     # ── Web research ──────────────────────────────────────────────────
     def _finish_web_answer(self) -> None:
@@ -2265,6 +2600,10 @@ class ClaudeAssistantWidget(QWidget):
             self._append(
                 f'<p style="color:#dc2626;margin:4px 0"><b>Error:</b> {safe}</p>'
                 + chat_render.spacer_html(10))
+            if any(words in msg for words in _MODEL_TROUBLE):
+                self._note(f"Choose another model with the {self._btn_model.text()} button "
+                           "at the top right of this tab, and send the question again.",
+                           "#b45309")
         self._unfinished("error", "⚠ This diagnosis was cut off." if cut else
                          "⚠ The diagnosis ended with an error — see the chat.", msg, cut)
 
@@ -2441,8 +2780,7 @@ class ClaudeAssistantWidget(QWidget):
                 '<p style="color:#b45309;font-size:11px;margin:2px 0">'
                 f'⚠ This answer ended with an error: {_esc_html(rec.get("error") or "")}</p>')
 
-        out = rec.get("output_path") or ""
-        if out:
+        for out in extra.get("made") or filter(None, [rec.get("output_path")]):
             if os.path.exists(out):
                 href = QUrl.fromLocalFile(out).toString()
                 notes.append(

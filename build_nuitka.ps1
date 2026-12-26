@@ -123,9 +123,11 @@ $nuitkaArgs = @(
   '--include-module=win32api'
   '--include-module=rapidfuzz'
   '--include-module=bs4'
-  '--include-module=docx'
-  '--include-module=pptx'
-  '--include-module=openpyxl'
+  # Whole packages: a script Data Brain writes for a file (work_script.py) may use
+  # any part of them, and only the parts the app imports would be compiled in.
+  '--include-package=docx'
+  '--include-package=pptx'
+  '--include-package=openpyxl'
   '--include-module=requests'
   '--include-module=pytesseract'
   '--include-module=PIL'
@@ -133,6 +135,8 @@ $nuitkaArgs = @(
   '--include-module=logic_query'
   '--include-module=page_image'
   '--include-module=tag_card'
+  '--include-module=work_script'
+  '--include-module=file_pages'
   # nofollow: pymupdf/fitz (xem đầu file), sympy (chỉ onnxruntime-gpu dùng, app không),
   # và các thư viện app không dùng để exe gọn.
   '--nofollow-import-to=sympy'

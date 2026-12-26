@@ -20,6 +20,23 @@ DEFAULT_GEMINI_MODEL     = "gemini-3.6-flash"
 DEFAULT_VISION_GEMINI_MODEL     = "gemini-3.6-flash"
 DEFAULT_VISION_OPENROUTER_MODEL = "google/gemma-4-31b-it:free"
 
+# Data Brain asks Claude through Claude Code, on the user's Claude account. The
+# model is named here, not left to Claude Code: its own word "opus" means the
+# newest Opus that version of the program knew, and the one inside
+# claude_agent_sdk 2.1.175 still answered with Opus 4.8 long after 5.6 was out.
+# Fable 5.2 is left out: that same version refuses it (2.1.290 or newer needed).
+CLAUDE_MODELS = (                       # id, name, what to choose it for
+    ("claude-opus-5-6", "Opus 5.6", "looks up the most, best for plant questions"),
+    ("claude-sonnet-5-6", "Sonnet 5.6", "uses less of the account's limit"),
+    ("claude-haiku-5-5", "Haiku 5.5", "uses the least, for simple questions"),
+)
+DEFAULT_CLAUDE_MODEL = CLAUDE_MODELS[0][0]
+CLAUDE_EFFORTS = (                      # as Claude Code takes them, all three models
+    ("low", "Low"), ("medium", "Medium"), ("high", "High"),
+    ("xhigh", "Extra high"), ("max", "Max"),
+)
+DEFAULT_CLAUDE_EFFORT = "medium"        # the models' own default
+
 LEGACY_MODEL_REPLACEMENTS = {
     "groq_model": {
         "llama-3.3-70b-versatile": DEFAULT_GROQ_MODEL,

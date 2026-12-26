@@ -412,6 +412,34 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
     return "".join(parts)
 
 
+# A link whose target is still being written: "](", then anything but the closing
+# bracket, which may stand inside the quoted words of a citation.
+_HALF_LINK_RE = re.compile(r'\]\((?:[^()"\n]|"[^"\n]*"?)*$')
+
+
+def half_written(md: str) -> str:
+    """Markdown that ends wherever the writing has got to, made fit to show: a link
+    by its label until its target is whole, bold and code closed, a table row once
+    it is complete and a table from its second line."""
+    lines = md.split("\n")
+    if sum(1 for ln in lines if _FENCE_RE.match(ln)) % 2:
+        return md                                   # inside a code block: as it is
+    last = lines.pop()
+    if last.lstrip().startswith("|"):
+        if lines and lines[-1].lstrip().startswith("|") and not (
+                len(lines) > 1 and lines[-2].lstrip().startswith("|")):
+            lines.pop()                             # the head alone is no table yet
+        return "\n".join(lines)
+    link = _HALF_LINK_RE.search(last)
+    if link:
+        at = last.rfind("[", 0, link.start())
+        last = last[:max(at, 0)] + last[at + 1:link.start()]
+    for mark in ("`", "**"):
+        if last.count(mark) % 2:
+            last = last[:-len(mark)] if last.endswith(mark) else last.rstrip("*") + mark
+    return "\n".join([*lines, last])
+
+
 def user_turn_html(message: str, attached=()) -> str:
     """The question, as a tinted block that reads as the start of a turn.
 
@@ -442,7 +470,7 @@ def tool_chip_html(counts: dict[str, int], seconds: float = 0) -> str:
     if not counts:
         return ""
     total = sum(counts.values())
-    if set(counts) <= {"Bash", "Read"}:
+    if set(counts) <= {"Bash", "Read", "Write", "Edit"}:
         label = f"{total} lookup{'' if total == 1 else 's'}"
     else:
         label = " · ".join(

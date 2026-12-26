@@ -6,6 +6,12 @@ without being asked. Every mode here runs with bypassPermissions, under which
 nothing is ever asked -- so a list in allowed_tools alone restricted nothing,
 and every mode used to carry every built-in tool, Write and Edit included. The
 mode's list now goes into both.
+
+Neither list touches the tools of the account's connectors. Claude Code brings in
+every one the user has on claude.ai -- Google Docs, Sheets, BigQuery, a search
+engine -- and here they could write, or carry plant data out, with nobody asked.
+strict_mcp_config leaves them out, and tools_gate refuses whatever is not on the
+mode's list, wherever it came from.
 """
 from __future__ import annotations
 
@@ -16,11 +22,23 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
+from ui.claude_assistant import shell_gate
 from ui.claude_assistant.cli_locator import find_claude_cli
 
 _READ_DENIED = (
     "Read is limited here to the files attached to the question and the page "
     "pictures page_image prints. Take document text from the DB query instead.")
+
+_BASH_DENIED = (
+    "Not run: %s. This shell runs only the app's own commands given in your "
+    "instructions (%s), with echo, and head, tail, grep, cut, wc, tr, sort or uniq "
+    "behind a pipe. Their JSON is short: read it as it is. Nothing is written from "
+    "here.")
+_TOOL_DENIED = "%s is not used here. The tools of this answer are: %s."
+_WRITE_DENIED = (
+    "Write works only in the work folder %s, for the script that makes a file the "
+    "user asked for. Nothing else on this PC is written to, the document library "
+    "least of all.")
 
 # What the SDK will take in one message from the CLI. A Read result comes back
 # base64-encoded inside one, so its 1 MB default meant any attached PDF over
@@ -31,12 +49,18 @@ _MAX_MESSAGE = 64 * 1024 * 1024
 # The agent works in the foreground only. A question ends at its first result:
 # a query left running in the background would be cut off there, its answer
 # never read. A command that takes over two minutes is ended and the agent told.
-_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+#
+# No auto memory: what Claude Code remembers about the folder the app stands in
+# is a programmer's notes on this code, and every question carried them.
+_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
 # Steps one answer may take, in every mode. At 30 one question in five was cut
-# off, and a form took about forty lookups by hand. It costs a short answer
-# nothing: the agent ends when it has what it needs, and Stop ends a long one.
-MAX_TURNS = 60
+# off, a form took about forty lookups by hand, and Opus 5.6, which looks up more
+# than the one before it, took 59 for the trips of one pump. It costs a short
+# answer nothing: the agent ends when it has what it needs, and Stop ends a long
+# one.
+MAX_TURNS = 100
 
 # The system prompt travels on the CLI's command line, and Windows starts no
 # program with more than 32,767 characters there. It says "file not found" then,
@@ -66,8 +90,11 @@ def make_options(
     db_path: str = "",
     dcs_folder: str = "",
     read_paths: list[str] | tuple = (),
+    new_files: bool = False,
 ) -> ClaudeAgentOptions:
-    from paths import APP_DIR, DATABRAIN_SCRATCH
+    """new_files -- the agent may write a script in the work folder and run it
+    there (new_files.py). Without it, it can write nothing at all."""
+    from paths import APP_DIR, DATABRAIN_SCRATCH, DATABRAIN_WORK
     if db_path or dcs_folder:
         # DB mode: dùng Bash để chạy db_query.py / logic_query.py, bỏ file-browsing
         # tools. Folder logic cũng cần Bash — không có thì công cụ tra logic vô dụng.
@@ -81,20 +108,32 @@ def make_options(
     # for its queries is not also handed a file browser. An explicit
     # allowed_tools is taken as written -- that is how Web Ask stays on the two
     # web tools whatever else is loaded.
-    hooks: Any = None
+    gates: list[Any] = [HookMatcher(hooks=[tools_gate(tools)])]     # `tools` as it ends up
+    if "Bash" in tools:
+        gates.append(HookMatcher(matcher="Bash", hooks=[bash_gate()]))
     if (allowed_tools is None and (db_path or dcs_folder or read_paths)
             and "Read" not in tools):
         tools.append("Read")
-        hooks = {"PreToolUse": [HookMatcher(
-            matcher="Read", hooks=[read_gate(list(read_paths), [DATABRAIN_SCRATCH])])]}
+        gates.append(HookMatcher(
+            matcher="Read", hooks=[read_gate(list(read_paths), [DATABRAIN_SCRATCH])]))
+    if new_files and "Bash" in tools:
+        os.makedirs(DATABRAIN_WORK, exist_ok=True)
+        tools += ["Write", "Edit"]
+        gates.append(HookMatcher(matcher="Write|Edit", hooks=[write_gate(DATABRAIN_WORK)]))
 
     return ClaudeAgentOptions(
         system_prompt=_system_prompt(
             system_prompt or "Bạn là trợ lý thông minh, trả lời bằng tiếng Việt."),
         tools=tools,
         allowed_tools=tools,
-        hooks=hooks,
+        hooks={"PreToolUse": gates},
         permission_mode="bypassPermissions",
+        strict_mcp_config=True,          # none of the account's connectors
+        # The user's own Claude Code settings may hold the proxy or the sign-in it
+        # works through. The project's are this code's: its CLAUDE.md, 13,000 tokens
+        # for programmers, went out with every question asked from source.
+        setting_sources=["user"],
+        include_partial_messages=True,   # the text as it is written (worker.py)
         cwd=cwd or APP_DIR,
         max_turns=MAX_TURNS,
         max_buffer_size=_MAX_MESSAGE,
@@ -111,6 +150,50 @@ def _norm(path: str) -> str:
 
 def _inside(path: str, folder: str) -> bool:
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _denied(reason: str) -> Any:
+    return {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}
+
+
+def tools_gate(tools: list[str]):
+    """A PreToolUse hook that refuses every tool not in `tools`."""
+    async def gate(input_data: Any, _tool_use_id: Any, _context: Any) -> Any:
+        name = str(input_data.get("tool_name") or "")
+        return {} if name in tools else _denied(_TOOL_DENIED % (name, ", ".join(tools)))
+
+    return gate
+
+
+def bash_gate():
+    """A PreToolUse hook that lets Bash run the app's helpers and nothing else."""
+    from paths import HELPERS
+    known = ", ".join(sorted(s[:-3] for s in HELPERS.values()))
+
+    async def gate(input_data: Any, _tool_use_id: Any, _context: Any) -> Any:
+        why = shell_gate.refusal(str((input_data.get("tool_input") or {}).get("command") or ""))
+        return _denied(_BASH_DENIED % (why, known)) if why else {}
+
+    return gate
+
+
+def write_gate(folder: str):
+    """A PreToolUse hook that lets Write and Edit change files in one folder."""
+    root = _norm(folder)
+
+    async def gate(input_data: Any, _tool_use_id: Any, _context: Any) -> Any:
+        raw = str((input_data.get("tool_input") or {}).get("file_path") or "")
+        # "x.py:stream" names a hidden part of a file; a drive's colon is the only one.
+        plain = raw and os.path.isabs(raw) and ":" not in os.path.splitdrive(raw)[1]
+        if plain and _inside(_norm(raw), root):
+            return {}
+        return _denied(_WRITE_DENIED % folder)
+
+    return gate
 
 
 def read_gate(files: list[str], folders: list[str]):
@@ -140,10 +223,6 @@ def read_gate(files: list[str], folders: list[str]):
         if (_inside(path, projects) and "tool-results" in parts
                 and (not session or session in parts)):
             return {}
-        return {"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": _READ_DENIED,
-        }}
+        return _denied(_READ_DENIED)
 
     return gate
