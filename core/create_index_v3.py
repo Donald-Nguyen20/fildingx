@@ -20,9 +20,10 @@ import os, re, sys, io, sqlite3, json, csv, warnings, unicodedata, collections
 from datetime import datetime
 
 try:
-    from core import build_files, doc_naming, doc_source, fts_search, kks, text_layer
+    from core import (build_files, doc_naming, doc_source, fts_search, kks, picture_pages,
+                      text_layer)
 except ImportError:                  # run as a script from inside core/
-    import build_files, doc_naming, doc_source, fts_search, kks, text_layer
+    import build_files, doc_naming, doc_source, fts_search, kks, picture_pages, text_layer
 
 # Which files and pages a build reads, kept in build_files so the library
 # report says the same; here under the names this file has always used.
@@ -259,6 +260,17 @@ SCHEMA_LAYER_CHECKS = ("""
 CREATE TABLE IF NOT EXISTS layer_checks (
     file_id INTEGER PRIMARY KEY,
     rules   INTEGER
+)
+""",)
+# The picture_pages.RULES a PDF was last looked through under for pages that are a
+# picture of a page beside a little text, by itself for the same reason, and the
+# numbers of those read by OCR for it, as JSON: nothing else tells them from a page
+# of text (reread_scans).
+SCHEMA_PICTURE_CHECKS = ("""
+CREATE TABLE IF NOT EXISTS picture_checks (
+    file_id INTEGER PRIMARY KEY,
+    rules   INTEGER,
+    pages   TEXT
 )
 """,)
 # The reader (ocr_engine.generation) a file's pages were last read by OCR with,
@@ -1187,6 +1199,21 @@ def _large(page):
     return max(page.rect.width, page.rect.height) >= SHEET_MIN_SIDE
 
 
+def _pictured(pdf, layers, drawing_name, dpi, on_page=None):
+    """{page no: 'page' or 'scan'} for the pages of layers, {page no: text layer},
+    that are a picture of a page (picture_pages): 'scan' for one to read as a drawing
+    sheet at dpi, as _sheet_kind would were there no text beside it."""
+    tick = None if on_page is None else (
+        lambda done, of: on_page(done, of, 'looking for scans, page'))
+    return {no: _picture_kind(pdf, no, drawing_name, dpi)
+            for no in picture_pages.find(pdf, layers, tick)}
+
+
+def _picture_kind(pdf, no, drawing_name, dpi):
+    """How _pictured has a page read: 'scan', a drawing sheet, or 'page'."""
+    return (dpi and _sheet_kind(pdf, pdf[no - 1], '', drawing_name)) or 'page'
+
+
 def _layer_pages(pdf, on_page=None):
     """([(page no, text)], text_layer.Layer or None): the text layer of every
     page, a damaged one decoded where it can be. The Layer says which pages were,
@@ -1245,12 +1272,16 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
     'sheet_rules' when a PDF's sheets were looked for and none failed, for
     sheet_checks, 'ocr_left' -- the page numbers -- when the OCR cap left pages
     unread, for the skip log, 'layer_rules' when a PDF's text layer was checked
-    for damage and nothing of it is left to read, for layer_checks, and 'layer',
-    the pages of a damaged one that were (decoded, read by OCR).
+    for damage and nothing of it is left to read, for layer_checks, 'layer', the
+    pages of a damaged one that were (decoded, read by OCR), and 'pictures', the
+    page numbers, when it was looked through for pictures of a page (picture_pages),
+    for picture_checks, or 'pictures_error' when that failed.
 
     A page whose text layer is a font's glyph numbers instead of text is decoded
     where that can be proved right, and read by OCR where it cannot
-    (text_layer); with OCR off it keeps the layer as it is.
+    (text_layer); with OCR off it keeps the layer as it is. A page that is a
+    picture with a little text beside it (picture_pages) is read by OCR as a
+    scanned one is, and keeps that text before what OCR reads.
 
     drawing_dpi, when set (the "OCR drawings" tick), also OCRs whole drawing
     sheets at that resolution -- pages _sheet_kind recognises, including AutoCAD
@@ -1278,7 +1309,7 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
     if ext == '.pdf':
         try:
             import fitz
-            sheets, lost, decoded = {}, {}, {}
+            sheets, lost, decoded, pictured = {}, {}, {}, {}
             with fitz.open(file_path) as pdf:
                 page_count = len(pdf)
                 pages, layer = _layer_pages(pdf, on_page)
@@ -1294,10 +1325,21 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                 thin = scanned_pages(pages)
                 if lost:
                     pages = [(no, lost.get(no, t)) for no, t in pages]
+                drawing_name = _is_drawing_file(os.path.basename(file_path))
+                if use_ocr and (drawing_dpi or not drawing_name) and _paddle_ready():
+                    # With "OCR drawings" off a drawing keeps to its title block.
+                    skip = set(thin) | set(lost)
+                    info = {} if info is None else info
+                    try:
+                        pictured = _pictured(
+                            pdf, {no: t for no, t in pages if no not in skip},
+                            drawing_name, drawing_dpi, on_page)
+                        info['pictures'] = sorted(pictured)
+                    except Exception as e:       # the text there is stays, and is indexed
+                        info['pictures_error'] = f'{type(e).__name__}: {e}'
                 if drawing_dpi and use_ocr and _paddle_ready():
                     if info is not None:
                         info['sheet_rules'] = SHEET_RULES    # until a sheet fails
-                    drawing_name = _is_drawing_file(os.path.basename(file_path))
                     for no, t in pages:
                         kind = _sheet_kind(pdf, pdf[no - 1], t, drawing_name)
                         if no in lost:
@@ -1316,7 +1358,7 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
             # typed page was the cover went un-OCR'd and was indexed as 680
             # characters -- seven such files, 1,375 pages, in a single folder.
             scanned = 1 if mostly_scanned(len(thin), page_count) else 0
-            if not thin and not sheets and not lost:
+            if not thin and not sheets and not lost and not pictured:
                 return text, 0, 0, page_count, pages        # text layer throughout
             if not use_ocr:
                 return text, scanned, 0, page_count, pages  # scans left un-OCR'd
@@ -1329,14 +1371,18 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
             # A mostly-text PDF whose scanned pages fail keeps its text layer.
             try:
                 rest = set(thin) | set(lost)
-                if not sheets and _is_drawing_file(os.path.basename(file_path)):
+                if not sheets and drawing_name:
                     # A drawing with no sheet large enough for _sheet_kind to
                     # catch -- an A4 schematic, a small scanned diagram. Its
                     # tags are drawn on the sheet, not in a text layer.
                     if not scanned:
-                        if not lost:
-                            return text, 0, 0, page_count, pages
-                        rest = set(lost)
+                        # Its few scanned pages are read as pages. They used to be
+                        # passed over: 27 of the 122 of "Technical Data Sheet for MV
+                        # Busduct", a drawing by the "duct" in its name.
+                        if not drawing_dpi:
+                            if not lost:
+                                return text, 0, 0, page_count, pages
+                            rest = set(lost)
                     elif not drawing_dpi:
                         # "OCR drawings" off: a drawing keeps only its title block.
                         tb = _ocr_titleblock(file_path)
@@ -1347,6 +1393,11 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                         # "OCR drawings" on: OCR every page as a sheet, at the chosen
                         # resolution capped per page to its own scan dpi.
                         sheets = {no: 'scan' for no, _ in pages}
+                for no, kind in pictured.items():
+                    if kind == 'page':
+                        rest.add(no)
+                    else:                    # a drawn sheet is then read without the probe
+                        sheets[no] = 'lost' if sheets.get(no) == 'vector' else kind
                 by_page = {}
                 rest -= set(sheets)
                 if rest:
@@ -1587,27 +1638,28 @@ def init_db(db_file, wait=5):
     cur.execute(SCHEMA_SEMANTIC_META)
     cur.execute(SCHEMA_VECTORS_TRIGGER_D)
     for stmt in (SCHEMA_FILES_IDX + SCHEMA_DOC_REVISIONS + SCHEMA_KKS + SCHEMA_TAG_BOXES
-                 + SCHEMA_SHEET_CHECKS + SCHEMA_LAYER_CHECKS + SCHEMA_OCR_CHECKS
-                 + SCHEMA_INTERRUPTED):
+                 + SCHEMA_SHEET_CHECKS + SCHEMA_LAYER_CHECKS + SCHEMA_PICTURE_CHECKS
+                 + SCHEMA_OCR_CHECKS + SCHEMA_INTERRUPTED):
         cur.execute(stmt)
     conn.commit()
     return conn
 
 def get_indexed_state(conn):
     """path -> (file_size_kb, indexed_date, drawing_dpi, id, pages read by OCR,
-    sheet rules, page count, layer rules, OCR reader) for everything already
-    indexed. A file read under sheet rules 1 by the probe that compares whole tags
+    sheet rules, page count, layer rules, OCR reader, picture rules) for everything
+    already indexed. A file read under sheet rules 1 by the probe that compares whole tags
     counts as read under 2."""
     cur = conn.cursor()
     cur.execute("SELECT path, file_size_kb, indexed_date, drawing_dpi, id, ocr, "
                 "CASE WHEN s.rules = 1 AND indexed_date >= ? THEN 2 ELSE s.rules END, "
-                "page_count, l.rules, o.reader FROM files "
+                "page_count, l.rules, o.reader, p.rules FROM files "
                 "LEFT JOIN sheet_checks s ON s.file_id = id "
                 "LEFT JOIN layer_checks l ON l.file_id = id "
-                "LEFT JOIN ocr_checks o ON o.file_id = id",
+                "LEFT JOIN ocr_checks o ON o.file_id = id "
+                "LEFT JOIN picture_checks p ON p.file_id = id",
                 (WHOLE_TAG_PROBE,))
     return {row[0]: (row[1], row[2], row[3] or 0, row[4], row[5] or 0, row[6] or 0,
-                     row[7] or 0, row[8] or 0, row[9] or 0)
+                     row[7] or 0, row[8] or 0, row[9] or 0, row[10] or 0)
             for row in cur.fetchall()}
 
 
@@ -1621,6 +1673,13 @@ def mark_layer(conn, file_id, rules):
     """Record the LAYER_RULES a PDF's text layer was checked under; 0 = not."""
     conn.execute("INSERT OR REPLACE INTO layer_checks (file_id, rules) VALUES (?, ?)",
                  (file_id, rules))
+
+
+def mark_pictures(conn, file_id, rules, pages=()):
+    """Record the picture_pages.RULES a PDF was looked through under, 0 = not, and
+    the pages read by OCR for it."""
+    conn.execute("INSERT OR REPLACE INTO picture_checks (file_id, rules, pages) "
+                 "VALUES (?, ?, ?)", (file_id, rules, json.dumps(sorted(pages))))
 
 
 def mark_reader(conn, file_id, reader):
@@ -1803,6 +1862,30 @@ def _damaged_layer(conn, full_path, state):
     return False
 
 
+def _maybe_pictures(conn, full_path, state, use_ocr, dpi):
+    """The pages of an indexed, unchanged PDF not yet looked through under
+    picture_pages.RULES that may be pictures of a page, for add_pictures to look
+    at: those the index holds little text of. A PDF with none is marked as looked
+    through without being opened. Needs PaddleOCR, which finds the lines, and for
+    a drawing "OCR drawings" at no lower resolution than it was read at."""
+    if (not use_ocr or state[9] >= picture_pages.RULES
+            or not full_path.lower().endswith('.pdf') or not _paddle_ready()):
+        return []
+    was = UNRECORDED_DRAWING_DPI if state[2] < 0 else state[2]
+    if dpi < was or not dpi and _is_drawing_file(os.path.basename(full_path)):
+        return []
+    held = collections.Counter()
+    for no, n in conn.execute(
+            "SELECT page_start, SUM(LENGTH(content)) FROM chunks WHERE file_id = ? "
+            "AND page_start = page_end GROUP BY page_start", (state[3],)):
+        held[no] = n
+    # A page in a chunk with others is a page of a few words.
+    look = [no for no in range(1, state[6] + 1) if held[no] < 2 * picture_pages.TEXT_MAX]
+    if not look:
+        mark_pictures(conn, state[3], picture_pages.RULES)
+    return look
+
+
 def _old_scans(conn, full_path, state, reader):
     """What "Read old scans again" does with an indexed, unchanged file whose
     pages an older reader than this one read by OCR: True, to read its scanned
@@ -1958,7 +2041,7 @@ def _forget(conn, rel_path):
     row = conn.execute("SELECT id FROM files WHERE path = ?", (rel_path,)).fetchone()
     if row:
         for table in ('kks_tags', 'tag_boxes', 'chunks', 'doc_revisions', 'sheet_checks',
-                      'layer_checks', 'ocr_checks', 'reread_pages'):
+                      'layer_checks', 'picture_checks', 'ocr_checks', 'reread_pages'):
             conn.execute(f"DELETE FROM {table} WHERE file_id = ?", row)
         conn.execute("DELETE FROM files WHERE id = ?", row)
     conn.execute("DELETE FROM interrupted_reads WHERE path = ?", (rel_path,))
@@ -2521,19 +2604,28 @@ def add_sheets(conn, file_id, full_path, nos, dpi, on_page=None):
     return len({r[1] for r in rows} | {no for no, _ in pages})
 
 
-def add_scanned_pages(conn, file_id, full_path, nos, on_page=None):
+def add_scanned_pages(conn, file_id, full_path, nos, on_page=None, sheets=(), dpi=0):
     """OCR the scanned pages nos of an indexed, unchanged PDF -- ones a lower OCR
-    cap left unread (_ocr_left) -- and add them to what the index holds of it,
-    as add_sheets adds sheets: their chunks after the file's own, their tags and
-    tag places, their text at the end of files.content, their count in
-    files.ocr. The few characters of text layer such a page had stay where they
-    are. Nothing is written until every page is read, so a stop leaves the file
-    as it was. Returns how many pages OCR read; committing is the caller's."""
-    places = {}
-    read, error = _ocr_pages(_fs_path(full_path), max_pages=len(nos), only=set(nos),
-                             on_page=on_page, places=places)
-    if error:
-        raise RuntimeError(error)
+    cap left unread (_ocr_left), or a picture beside a little text (add_pictures)
+    -- and add them to what the index holds of it, as add_sheets adds sheets:
+    their chunks after the file's own, their tags and tag places, their text at
+    the end of files.content, their count in files.ocr. sheets, of nos, are read
+    as drawing sheets at dpi. The few characters of text layer such a page had
+    stay where they are. Nothing is written until every page is read, so a stop
+    leaves the file as it was. Returns how many pages OCR read; committing is the
+    caller's."""
+    places, read = {}, []
+    path, plain = _fs_path(full_path), set(nos) - set(sheets)
+    if plain:
+        read, error = _ocr_pages(path, max_pages=len(plain), only=plain,
+                                 on_page=on_page, places=places)
+        if error:
+            raise RuntimeError(error)
+    if sheets:
+        read = sorted([*read, *_ocr_sheets(path, dict.fromkeys(sheets, 'scan'), dpi,
+                                           on_page, places).items()])
+        if all(text.startswith('[OCR failed') for _, text in read):
+            raise RuntimeError(read[0][1])
     pages = [(no, text) for no, text in read if text.strip()]
     conn.executemany("INSERT INTO tag_boxes (file_id, page, tag_norm, x0, y0, x1, y1) "
                      "VALUES (?,?,?,?,?,?,?)",
@@ -2549,10 +2641,48 @@ def add_scanned_pages(conn, file_id, full_path, nos, on_page=None):
         conn.execute("UPDATE files SET content = COALESCE(content, '') || ?, "
                      "ocr = COALESCE(ocr, 0) + ? WHERE id = ?",
                      ('\n' + text if pages else '', n_ocr, file_id))
+    if any(no in sheets and not text.startswith('[OCR failed') for no, text in read):
+        conn.execute("UPDATE files SET drawing_dpi = ? WHERE id = ? "
+                     "AND COALESCE(drawing_dpi, 0) = 0", (dpi, file_id))
     add_placed_tags(conn, file_id)
     return n_ocr
 
 
+def add_pictures(conn, file_id, full_path, look, dpi, on_page=None):
+    """Look through the pages look (_maybe_pictures) of an indexed, unchanged PDF
+    for pictures of a page that were never read (picture_pages), and add what OCR
+    reads of them to what the index holds (add_scanned_pages). Also the scanned
+    pages of a file its name takes for a drawing, which were passed over when most
+    of it was text (extract_pages). A page OCR has read before is left alone. The
+    file is marked as looked through. Returns how many pages OCR read; committing
+    is the caller's."""
+    import fitz
+    drawing_name = _is_drawing_file(os.path.basename(full_path))
+    chunks = collections.defaultdict(list)       # of one page: what is held of it alone
+    for no, text in conn.execute(
+            "SELECT page_start, content FROM chunks WHERE file_id = ? "
+            "AND page_start = page_end ORDER BY chunk_index, id", (file_id,)):
+        chunks[no].append(('', text))
+    sheets_read = conn.execute("SELECT COALESCE(drawing_dpi, 0) FROM files WHERE id = ?",
+                               (file_id,)).fetchone()[0]
+    with fitz.open(_fs_path(full_path)) as pdf:
+        thin, layers = [], {}
+        for no in look:
+            t = pdf[no - 1].get_text('text')
+            if len(t.strip()) < PAGE_TEXT_MIN:
+                thin.append(no)
+            elif len(t.strip()) < picture_pages.TEXT_MAX and _after_layer(chunks[no], t) == '':
+                layers[no] = t
+        if (not drawing_name or sheets_read or mostly_scanned(len(thin), len(pdf))
+                or any(len(_stored_text(chunks[no]).strip()) >= PAGE_TEXT_MIN for no in thin)):
+            thin = []                            # read, or to a title block alone
+        kinds = _pictured(pdf, layers, drawing_name, dpi, on_page)
+    kinds.update(dict.fromkeys(thin, 'page'))
+    n = add_scanned_pages(conn, file_id, full_path, sorted(kinds), on_page,
+                          sorted(no for no, kind in kinds.items() if kind == 'scan'),
+                          dpi) if kinds else 0
+    mark_pictures(conn, file_id, picture_pages.RULES, set(kinds) - set(thin))
+    return n
 
 
 def _put_pages(conn, file_id, texts, is_drawing):
@@ -2803,9 +2933,16 @@ def reread_scans(conn, file_id, full_path, dpi, reader, on_page=None):
         sheets = {no for no, t in pages
                   if _sheet_kind(pdf, pdf[no - 1], t, is_drawing)} if dpi else set()
         todo = [no for no in scanned_pages(pages) if no not in sheets]
-        if is_drawing and not sheets:
+        if is_drawing and not sheets and mostly_scanned(len(todo), len(pages)):
             todo = []                    # only its title block was read, or each page as a sheet
-        todo = todo[:build_files.ocr_cap(True)]
+        row = conn.execute("SELECT pages FROM picture_checks WHERE file_id = ?",
+                           (file_id,)).fetchone()
+        for no in json.loads(row[0] or '[]') if row else ():
+            if _picture_kind(pdf, no, is_drawing, dpi) == 'page':
+                todo.append(no)          # a scan beside a little text (picture_pages)
+            else:
+                sheets.add(no)
+        todo = sorted(set(todo) - sheets)[:build_files.ocr_cap(True)]
         pages, _spots = _with_layer_tags(pdf, pages, layer)
 
     done = {no: (text, places) for no, text, places in conn.execute(
@@ -3138,6 +3275,7 @@ class IndexWorker(QThread):
             layers   = _LayerCount()   # pages with a damaged text layer, read after all
             reader   = 0       # "Read old scans again": the reader to do it with
             again    = [0, 0, 0, 0]   # files to look at, looked at, read again; pages
+            pictures = [0, 0]  # scanned pages with a little text beside: files, pages
             dirty    = 0       # documents written since the last commit
             import time
             last_preview = 0.0  # throttle the Detail preview so it never slows indexing
@@ -3224,6 +3362,7 @@ class IndexWorker(QThread):
                 left = None          # scanned pages an older OCR cap left unread, to add
                 damaged = False      # pages stored as a font's glyph numbers, to read again
                 scans = False        # scanned pages an older reader read, to read again
+                look = []            # pages that may be a scan with a little text beside
                 if self.incremental and _is_unchanged(full_path, state):
                     finer = _finer_drawings(full_path, state, self.drawing_dpi)
                     missed = (None if finer
@@ -3232,8 +3371,10 @@ class IndexWorker(QThread):
                         left = _ocr_left(full_path, state, self.use_ocr)
                         damaged = _damaged_layer(conn, full_path, state)
                         scans = bool(reader) and _old_scans(conn, full_path, state, reader)
+                        look = _maybe_pictures(conn, full_path, state, self.use_ocr,
+                                               self.drawing_dpi)
                     if (not finer and missed is None and left is None and not damaged
-                            and not scans):
+                            and not scans and not look):
                         skipped += 1
                         if live_semantic:
                             _mark(marker, started=started, file=rel_path, phase='semantic',
@@ -3255,7 +3396,8 @@ class IndexWorker(QThread):
                                 if left else []) + (
                                 ["Checking a damaged text layer"] if damaged else []) + (
                                 [f"Old scans, file {again[1] + 1:,} of {again[0]:,}"]
-                                if scans else [])
+                                if scans else []) + (
+                                ["Looking for scanned pages passed over"] if look else [])
                     self.progress.emit(idx + 1, total, f"{', '.join(what)} · {name}")
 
                 # A file the app quit on CRASHES_TO_SKIP times is left out until
@@ -3277,7 +3419,8 @@ class IndexWorker(QThread):
                 _mark(marker, started=started, file=rel_path, phase='read',
                       n=idx + 1, total=total)
 
-                if scans != 'all' and (isinstance(missed, list) or left or damaged or scans):
+                if scans != 'all' and (isinstance(missed, list) or left or damaged or scans
+                                       or look):
                     # Only those sheets and pages, added to the file or put in
                     # place of what it holds of them. What the
                     # batch holds is committed first, so a failure takes back this
@@ -3314,6 +3457,10 @@ class IndexWorker(QThread):
                                 failures.append((full_path, (
                                     f"{len(unread)} scanned page(s) not read again, the first "
                                     f"page {unread[0]}: they keep their old text")))
+                        n_pictures = add_pictures(conn, state[3], full_path, look,
+                                                  self.drawing_dpi, on_page) if look else 0
+                        pictures[0] += n_pictures > 0
+                        pictures[1] += n_pictures
                         if rel_path in suspects:     # read through this time
                             cur.execute("DELETE FROM interrupted_reads WHERE path = ?",
                                         (rel_path,))
@@ -3321,7 +3468,8 @@ class IndexWorker(QThread):
                             _mark(marker, started=started, file=rel_path, phase='semantic',
                                   n=idx + 1, total=total)
                             embed(state[3], idx + 1, name)
-                        if isinstance(missed, list) or left or n_dec or n_read or n_again:
+                        if (isinstance(missed, list) or left or n_dec or n_read or n_again
+                                or n_pictures):
                             added += 1
                         else:
                             skipped += 1             # looked at, and nothing to repair
@@ -3383,6 +3531,17 @@ class IndexWorker(QThread):
                         if ext == '.pdf':
                             mark_layer(conn, file_id, info.get('layer_rules', 0))
                             layers.add(info.get('layer', (0, 0)))
+                            if info.get('pictures_error'):
+                                failures.append((full_path, (
+                                    f"indexed, but not looked through for scanned pages with "
+                                    f"a little text on them; the next build with Incremental "
+                                    f"does: {info['pictures_error']}")))
+                            found = info.get('pictures')
+                            mark_pictures(conn, file_id,
+                                          0 if found is None else picture_pages.RULES,
+                                          found or ())
+                            pictures[0] += bool(found)
+                            pictures[1] += len(found or ())
                         mark_reader(conn, file_id, _ocr_reader() if ocr else 0)
                         if scans == 'all':
                             again[1] += 1
@@ -3478,6 +3637,10 @@ class IndexWorker(QThread):
                 build_notes.append(self.semantic_note)
             if layers.files:
                 build_notes.append(str(layers))
+            if pictures[0]:
+                build_notes.append(
+                    f"Scanned pages with a stamp, a title or a page number beside the picture, "
+                    f"read by OCR: {pictures[1]:,} page(s) in {pictures[0]:,} document(s).")
             if again[0]:
                 to_go = again[0] - again[1]
                 build_notes.append(

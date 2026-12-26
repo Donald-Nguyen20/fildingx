@@ -336,6 +336,14 @@ def _read(img) -> list:
     return out
 
 
+def find_lines(img) -> list:
+    """Where lines of text stand in an RGB array, [(x0, y0, x1, y1), ...], without
+    reading them: 0.05 s for a page 1,200 px long."""
+    boxes, _ = _get_rapid()(img, use_det=True, use_cls=False, use_rec=False)
+    return [(min(p[0] for p in box), min(p[1] for p in box),
+             max(p[0] for p in box), max(p[1] for p in box)) for box in boxes or []]
+
+
 def read_regions(width, height, render, on_tile=None) -> list:
     """OCR a width x height px area in overlapping tiles, drawing each with
     render(x0, y0, x1, y1) -> RGB array -- so a sheet rendered at 600 dpi (an

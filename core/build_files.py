@@ -116,7 +116,8 @@ def walk(folder, db_file=None):
 # OCR'd. Measured over the 25,518 pages of the commissioning folder: scanned
 # pages carry 0-9 characters (52% of all pages), or 10-49 when a stamp or a
 # reviewer's note sits on top ("Add this page", "For Review"); pages of real
-# text start around 50 (a revision-record table page holds 50-99).
+# text start around 50 (a revision-record table page holds 50-99). A scan whose
+# stamp says more than that is told by picture_pages.
 PAGE_TEXT_MIN = 50
 
 
