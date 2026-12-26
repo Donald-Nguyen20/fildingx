@@ -394,6 +394,7 @@ def _tree(db: str, sheet: int, net: str, paths: dict):
                                           depth=4, cpu_paths=paths)
                 except Exception:
                     continue
+                logic_query._annotate(sub, child["in_nets"][0])
                 sub["neg"] = bool(sub.get("neg")) != bool(child.get("neg"))
                 node["children"][i] = child = sub
             if child.get("type") == "cmp" and child.get("in_nets"):

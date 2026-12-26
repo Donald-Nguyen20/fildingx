@@ -285,8 +285,17 @@ def _delays(producers: dict, params: dict, net: str, count: int) -> list:
     return out
 
 
+# The digital switch, DSW: "the output is ON or OFF which is selected by parameter"
+# (Toshiba 6F6S0280, 4018H). Parameter 1 is its number, 2 the side it is set to.
+_SWITCH = "4018"
+
+
 def _annotate(node: dict, pin_net=None) -> None:
-    """Attach settings to a built tree, in place, before it is rendered."""
+    """Attach settings to a built tree, in place, before it is rendered.
+
+    A digital switch gets its value here too. logic_sem.json has one value for
+    every block of a code, 0 for this one, while 221 of Unit 1's 479 switches are
+    set to 1: a trip in service, ANDed with its switch, read as switched off."""
     db, sheet = node.get("db"), node.get("sheet")
     if not db or sheet is None:
         return
@@ -298,6 +307,10 @@ def _annotate(node: dict, pin_net=None) -> None:
     if node.get("via") and pin_net:
         node["_delays"] = _delays(producers, params, pin_net, len(node["via"]))
     own = producers.get(node.get("net")) or {}
+    if node.get("type") == "const" and (own.get("code") or "").upper() == _SWITCH:
+        slots = params.get(own.get("bid")) or {}
+        node["val"] = int(slots.get("2") == "1")
+        node["label"] = "switch %s, set to %d" % (slots.get("1") or "DSW", node["val"])
     if node.get("type") == "cmp":
         setting = _threshold(own, params)
         if setting:
