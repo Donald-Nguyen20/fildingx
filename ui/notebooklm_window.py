@@ -2,6 +2,7 @@
 ui/notebooklm_window.py — NotebookLM integration window.
 """
 import asyncio
+import logging
 import subprocess
 import sys
 import os
@@ -215,44 +216,25 @@ async def _nlm_ask(client, notebook_id: str, question: str, **kwargs):
 
 
 def _patch_notebooklm_infographic():
-    """Patch notebooklm library to fix infographic URL parsing.
+    """Add a fallback to how notebooklm-py finds an infographic's image URL.
 
-    The library reads an infographic's image URL from one hard-coded position
-    in the artifact row, which may not match the current API response
-    structure: wait_for_completion then times out, and download_infographic
-    fails, even when the server marks the artifact as COMPLETED.
+    The library reads the URL from fixed positions in the artifact row, which
+    may not match the current API response: wait_for_completion then times out
+    and download_infographic fails, even when the server marks the artifact as
+    COMPLETED. ArtifactRow.infographic_url is the one property the waiting, the
+    list and the download all read it through, so a recursive search added
+    there covers the three.
 
-    Fixes, applied separately so a library change that removes one hook does
-    not take the other down with it:
-    1. _is_media_ready → trusts COMPLETED status for infographic (no URL check).
-    2. ArtifactRow.infographic_url → adds a recursive fallback URL search.
-       Since notebooklm-py 0.8 the readiness check and download_infographic
-       both read the URL through this one property, so the library's own
-       download picks the fallback up and needs no replacing.
+    The class is private to the library and has moved before (0.8.6 no longer
+    had it where 0.8.0 did, and the patch stopped applying without a word), so
+    a failure is logged: check this import whenever the library is upgraded.
     """
     try:
-        from notebooklm._artifacts import ArtifactsAPI, ArtifactTypeCode
+        from notebooklm._web.rows.artifacts import ArtifactRow
 
-        # ── Patch 1: trust COMPLETED for infographic ──────────────────────
-        _orig_media_ready = ArtifactsAPI._is_media_ready
-
-        def _patched_is_media_ready(self, art, artifact_type):
-            if artifact_type == ArtifactTypeCode.INFOGRAPHIC.value:
-                return True  # trust API status code; URL may parse later
-            return _orig_media_ready(self, art, artifact_type)
-
-        ArtifactsAPI._is_media_ready = _patched_is_media_ready
-
-    except Exception:
-        pass  # silent – never break the app
-
-    try:
-        from notebooklm._row_adapters.artifacts import ArtifactRow
-
-        # ── Patch 2: robust recursive URL search ──────────────────────────
         _orig_url = ArtifactRow.infographic_url
         if not isinstance(_orig_url, property):
-            return
+            raise TypeError("ArtifactRow.infographic_url is no longer a property")
 
         def _deep_find_url(obj, depth=0):
             """Recursively search for an image-like http URL."""
@@ -285,8 +267,9 @@ def _patch_notebooklm_infographic():
 
         ArtifactRow.infographic_url = property(_infographic_url_with_fallback)
 
-    except Exception:
-        pass  # silent – never break the app
+    except Exception as e:  # never break the app over it
+        logging.getLogger(__name__).warning(
+            "Infographic URL fallback not applied to notebooklm-py: %s", e)
 
 
 _patch_notebooklm_infographic()
@@ -2330,6 +2313,17 @@ class ListArtifactsWorker(QThread):
             self.error.emit(str(e))
 
 
+# gRPC INVALID_ARGUMENT: how Google answers a Studio item it will not create.
+_RPC_INVALID_ARGUMENT = 3
+
+
+def _is_studio_refusal(exc: Exception) -> bool:
+    """True when NotebookLM turned down creating a Studio item, so none was started."""
+    from notebooklm.exceptions import ArtifactFeatureUnavailableError
+    return (isinstance(exc, ArtifactFeatureUnavailableError)
+            or str(getattr(exc, "rpc_code", None)) == str(_RPC_INVALID_ARGUMENT))
+
+
 class GenerateArtifactWorker(QThread):
     """Generic worker: calls generate_fn(), polls until done, emits artifact id."""
     done    = Signal(str)   # artifact / task id
@@ -2357,7 +2351,7 @@ class GenerateArtifactWorker(QThread):
                     if k == "mind_map":
                         result = await client.artifacts.generate_mind_map(
                             self.notebook_id, source_ids=sid)
-                        return result.get("note_id", "") or ""
+                        return result.note_id or ""
                     elif k in ("briefing_doc", "study_guide", "blog_post"):
                         from notebooklm.rpc.types import ReportFormat
                         fmt_map = {
@@ -2384,11 +2378,23 @@ class GenerateArtifactWorker(QThread):
                             source_ids=sid,
                         )
                     elif k == "data_table":
-                        st = await client.artifacts.generate_data_table(
-                            self.notebook_id, language=self.lang,
-                            instructions=self.instructions or None,
-                            source_ids=sid,
-                        )
+                        try:
+                            st = await client.artifacts.generate_data_table(
+                                self.notebook_id, language=self.lang,
+                                instructions=self.instructions or None,
+                                source_ids=sid,
+                            )
+                        except Exception as e:
+                            if not _is_studio_refusal(e):
+                                raise
+                            # Seen since November 2026 on notebooks whose Studio
+                            # has no Data Table tile; the chat still makes one.
+                            raise RuntimeError(
+                                "NotebookLM would not create a Data Table for this "
+                                "notebook. Google seems to have withdrawn it from Studio "
+                                "on some accounts. Ask for it in the chat instead, for "
+                                "example: \"List the design data as a CSV table\". "
+                                f"(NotebookLM said: {e})") from e
                     elif k == "infographic":
                         st = await client.artifacts.generate_infographic(
                             self.notebook_id, language=self.lang,
@@ -4786,7 +4792,10 @@ class NotebookLMWidget(QWidget):
     }
 
     def _parse_artifact_kind(self, a) -> str:
-        raw = getattr(a, "artifact_type", None) or getattr(a, "type", None)
+        # `kind` is the library's name for it; the other two are what older
+        # versions had, and reading only those made every item "unknown".
+        raw = (getattr(a, "kind", None) or getattr(a, "artifact_type", None)
+               or getattr(a, "type", None))
         if raw is None:
             return "unknown"
         # Enum with .value attribute

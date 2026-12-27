@@ -15,7 +15,7 @@ python Finding9.py                    # run the app; no CLI arguments; Ctrl+C is
 
 `requirements.txt` does **not** list `claude_agent_sdk`, which `ui/claude_assistant/agent.py` imports. Install it separately if the Data Brain tab fails to load.
 
-`notebooklm-py` is pinned `>=0.8.6,<1.0`. NotebookLM moved to `notebook.google.com` in July 2026; older versions still fetch their tokens from the old host, lose the cookies on its redirect and fail with "CSRF token not found", which the NotebookLM tab shows as "Auth expired". 1.0 drops the `async with await NotebookLMClient.from_storage()` form the tab uses throughout.
+`notebooklm-py` is pinned `>=0.8.7,<1.0`. NotebookLM moved to `notebook.google.com` in July 2026; versions before 0.8.6 still fetch their tokens from the old host, lose the cookies on its redirect and fail with "CSRF token not found", which the NotebookLM tab shows as "Auth expired". 1.0 drops the `async with await NotebookLMClient.from_storage()` form the tab uses throughout. After any upgrade check two things no signature shows: `_patch_notebooklm_infographic` reaches into a private module (`notebooklm._web.rows.artifacts`; it logs a warning when it no longer applies), and the fields the tab reads off the results (`Artifact.kind`, `MindMapResult.note_id`).
 
 **Building a release** (PyInstaller or Nuitka): load the `build-release` skill (`.claude/skills/build-release/SKILL.md`) first — it holds the commands, the release layout, what has to be copied beside the exe by hand, and the traps of the frozen paths. Check any packaged build with `<exe> --selftest`.
 
