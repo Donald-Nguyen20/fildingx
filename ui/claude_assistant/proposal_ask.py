@@ -1,0 +1,147 @@
+"""ui/claude_assistant/proposal_ask.py -- an operating proposal in the user's own words.
+
+The user says what they want to do; the agent writes it as a case
+(core/proposal_case.py), runs it with proposal_check.py and tells what came out. Its
+part is the reading and the telling: what the DCS does is worked out by running the
+logic, and the prompt says so.
+
+What the agent understood has to be easy to check, so every case it ran is linked
+under its answer. A link carries the whole case and opens the window that shows it as
+fields and runs it again, second by second (proposal_dialog.py).
+
+Qt-free: what the helper printed in, a prompt or HTML out.
+"""
+from __future__ import annotations
+
+import json
+import re
+from html import escape
+from urllib.parse import quote, unquote
+
+import paths
+from core import feed_pumps
+from core import proposal_case as pc
+
+LINK_SCHEME = "case:"
+_TEXT = r'"(?:[^"\\]|\\.)*"'
+# A case that was tried, in the JSON of proposal_check.py. Read this way and not whole,
+# since the agent may have asked for the first lines only.
+_RAN = re.compile(rf'"case": ({_TEXT}),\s+"before": ({_TEXT}),\s+"steps": (\[\s*{_TEXT}(?:,\s*{_TEXT})*\s*\])')
+_NO_FOLDER = """
+A PROPOSAL about running, starting, stopping or losing the feedwater pumps is tried on the DCS
+logic before it is answered. No DCS folder is set, so this one cannot be: say that first, and that
+the button "Select logic" in this tab sets it. What the documents say comes after it, as that and no more.
+"""
+
+
+# ── the prompt ───────────────────────────────────────────────────────────────
+
+def _steps_text() -> str:
+    """The steps a case may have, one a line. T-BFP B takes the same as T-BFP A."""
+    rows = []
+    for action in feed_pumps.ACTIONS:
+        if not action.key.startswith("b."):
+            takes = f" <{action.unit}>" if action.unit else " <ref>" if action.signal else ""
+            lasts = " [for <s>]" if action.lasting else ""
+            rows.append((action.key + takes + lasts, f"{action.group}: {action.text}"))
+    wide = max(len(step) for step, _text in rows) + 2
+    return "\n".join(f"    {step:<{wide}}{text}" for step, text in rows)
+
+
+def prompt_block(dcs_folder: str) -> str:
+    """How to try a proposal on the logic, for the mode that answers freely."""
+    if not dcs_folder:
+        return _NO_FOLDER
+    usual = feed_pumps.State()
+    return f"""
+TRYING A PROPOSAL ON THE LOGIC (feedwater pumps)
+For "can we", "what if", "what happens when" about running, starting, stopping or losing
+the feedwater pumps (T-BFP A and B, turbine driven; M-BFP, motor driven), in whatever
+words: this command carries the steps out on the logic of all controllers together, in
+time, and says what the DCS does. It comes before `tree` and `uses` there.
+
+  {paths.proposal_check_cmd()} "{dcs_folder}" "<case>" ["<case>" ...]
+
+Up to 8 cases in a call. Give the call a timeout of 300000: the first one on a folder
+takes a minute or more. A case is the plant before it, then the steps, one line:
+
+  "running A,B,M; load 600; 0 a.trip; 300 b.trip"
+
+  running  the pumps running before the first step (left out: A,B)
+  load     MW; full load is 660 (left out: {usual.load:g})
+  speed    rpm of a running T-BFP (left out: {usual.speed:g})
+  travel   seconds an outlet valve takes end to end (left out: {usual.travel:g}, a guess)
+  steps    "<second> <step> [value] [for <seconds>]", {pc.MAX_STEPS} at most:
+{_steps_text()}
+  T-BFP B takes the steps of T-BFP A: b.close, b.trip and so on. <ref> is the `ref` of a
+  signal as `find` gives it. After "for" things are put back: a valve closed "for 300"
+  opens again at 300 s.
+
+- WRITING THE CASE IS YOUR WORK. Take what the user said, leave out what they did not
+  say, and do not send them to a form or a list of questions. Where their words can be
+  read two ways, try both. Ask only when no case can be written.
+- What they describe is often a state, not a step: "run all three pumps" is `running
+  A,B; 0 m.start`, and then what can happen in it, `running A,B,M` with a pump lost.
+  Where the load decides, try a high one and one about half.
+- THE RUN DECIDES, NOT YOU. Report its `verdict`, `findings` and times as they are,
+  never one you expect or remember. When a case gives an `error`, put the case right
+  and run it again.
+- "clear" says only that the DCS does nothing against it by itself. It is not "safe" or
+  "allowed": do not write either. Flows and levels are not followed (`not_looked_at`):
+  whether the pumps can carry the load, and what they are designed for, you look up in
+  the documents (design duty, operation manual, set points) and cite.
+- `then_lost` says what follows when a pump still running is lost too; where the order
+  of two losses matters, it gives each. A pump lost at
+  high load with no runback means nothing brings the load down: say it, it is what an
+  operator would not expect, and give what the pumps left can deliver.
+- ANSWER in the user's language, short, the verdict and the largest risk first. Then one
+  line on how you understood the proposal, with the values assumed; what the DCS does, in
+  order, each with its time and sheet, causes in plain words; what the documents say;
+  what is left to confirm and with whom. A time marked "(assumed time)" is given as
+  assumed. No timeline copied out, no case line, no step code: the app puts a link to
+  each run under your answer.
+- Any other system is not described there. Read it with `tree` and `uses`, and say that
+  the logic was read and not run.
+"""
+
+
+# ── the runs behind an answer ────────────────────────────────────────────────
+
+def runs_in(name: str, args: dict, printed: str) -> list:
+    """The cases one tool call tried, each {"case": its line, "said": the case in words},
+    from what the helper printed: one it refused is not there, whatever the call asked."""
+    command = str(args.get("command") or "") if name == "Bash" else ""
+    if "proposal_check" not in command and "--proposal-check" not in command:
+        return []
+    runs = []
+    for m in _RAN.finditer(printed):
+        line, before, steps = (json.loads(part) for part in m.groups())
+        travel = pc.parse(line).state.travel
+        if travel != feed_pumps.State().travel:
+            before += f", valve travel {travel:g} s"
+        runs.append({"case": line, "said": f"{before} → " + "; ".join(" ".join(s.split()) for s in steps)})
+    return runs
+
+
+def with_runs(runs: list, more: list) -> list:
+    """`runs` and those of `more` it does not hold yet."""
+    known = {run["case"] for run in runs}
+    return [*runs, *(run for run in more if run["case"] not in known)]
+
+
+def links_html(runs) -> str:
+    """A link for each case the answer rests on; "" when it ran none."""
+    if not runs:
+        return ""
+    rows = "".join(f'<br>▸ <a href="{LINK_SCHEME}{quote(run["case"], safe="")}" '
+                   f'style="color:#1d66b8">{escape(run["said"])}</a>' for run in runs)
+    return ('<p style="color:#64748b;font-size:12px;margin:4px 0">Tried on the DCS logic. '
+            f'Open a run to see it second by second, or to change it:{rows}</p>')
+
+
+def case_of(link: str) -> pc.Case | None:
+    """The case a link carries, or None when it does not hold one any more."""
+    try:
+        return pc.parse(unquote(link.removeprefix(LINK_SCHEME)))
+    except pc.CaseError:
+        return None

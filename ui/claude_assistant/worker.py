@@ -27,7 +27,8 @@ import claude_agent_sdk
 from PySide6.QtCore import QThread, Signal
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ProcessError
 from claude_agent_sdk.types import (
-    AssistantMessage, ResultMessage, StreamEvent, SystemMessage,
+    AssistantMessage, ResultMessage, StreamEvent, SystemMessage, ToolResultBlock,
+    UserMessage,
 )
 
 from ui.claude_assistant.sdk_win_patch import apply_no_console_patch
@@ -98,6 +99,7 @@ class AgentWorker(QThread):
     # A tool and its arguments: what the chat says is being looked up, and what
     # web research audits the answer's sources against.
     tool_call  = Signal(str, dict)
+    tool_result = Signal(str, dict, str)   # the same call, once it has worked, and what it gave
     session    = Signal(str)   # the Claude Code session this question runs in
     # Exactly one of these ends every question.
     done       = Signal()
@@ -113,6 +115,7 @@ class AgentWorker(QThread):
         self._stop: asyncio.Event | None = None
         self._stopping = False
         self._client: ClaudeSDKClient | None = None
+        self._calls: dict[str, tuple] = {}          # tool use id -> (tool, arguments)
 
     def launch(self) -> None:
         """start(), kept alive until the thread ends."""
@@ -199,6 +202,8 @@ class AgentWorker(QThread):
                             held.append(message)
                         else:
                             self._hand_on(message)
+                    elif isinstance(message, UserMessage):
+                        self._hand_back(message)
                     elif isinstance(message, StreamEvent):
                         delta = message.event.get("delta") or {}
                         if delta.get("type") == "text_delta" and delta.get("text"):
@@ -220,4 +225,14 @@ class AgentWorker(QThread):
                 self.text_chunk.emit(block.text)
             elif hasattr(block, "name"):
                 args = getattr(block, "input", None)
-                self.tool_call.emit(block.name, args if isinstance(args, dict) else {})
+                args = args if isinstance(args, dict) else {}
+                self._calls[getattr(block, "id", "")] = block.name, args
+                self.tool_call.emit(block.name, args)
+
+    def _hand_back(self, message: UserMessage) -> None:
+        """What the calls gave; one that was refused or failed gave nothing."""
+        for block in message.content if isinstance(message.content, list) else ():
+            if isinstance(block, ToolResultBlock) and not block.is_error and block.tool_use_id in self._calls:
+                parts = block.content if isinstance(block.content, list) else [{"text": block.content}]
+                text = "\n".join(str(part.get("text") or "") for part in parts if isinstance(part, dict))
+                self.tool_result.emit(*self._calls[block.tool_use_id], text)

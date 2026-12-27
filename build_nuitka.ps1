@@ -138,6 +138,7 @@ $nuitkaArgs = @(
   '--include-module=work_script'
   '--include-module=file_pages'
   '--include-module=logic_image'
+  '--include-module=proposal_check'
   # nofollow: pymupdf/fitz (xem đầu file), sympy (chỉ onnxruntime-gpu dùng, app không),
   # và các thư viện app không dùng để exe gọn.
   '--nofollow-import-to=sympy'

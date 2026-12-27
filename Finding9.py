@@ -56,8 +56,8 @@ the --add-data copy above is only a fallback inside the bundle, and the one
 outside can be edited without rebuilding. A Nuitka build needs no copying:
 
 DATABRAIN.md ships inside _internal\, which is the folder holding its .exe.
-db_query.py, logic_query.py, page_image.py, tag_card.py, work_script.py, file_pages.py and
-logic_image.py need no copying either -- the exe runs them itself (--db-query and so on). Check any
+db_query.py, logic_query.py, page_image.py, tag_card.py, work_script.py, file_pages.py,
+logic_image.py and proposal_check.py need no copying either -- the exe runs them itself (--db-query and so on). Check any
 packaged build with "<exe> --selftest" (imports and resolved paths, one JSON line).
 
 Create DB (the Tools panel) runs core/create_index_v3.py, which OCRs
@@ -110,7 +110,8 @@ if getattr(sys, "frozen", False) or "__compiled__" in globals():
 # logic_query.py through Bash and looks at a document page with page_image.py.
 # tag_card.py is the app's own reading of a KKS tag; work_script.py runs a script
 # the agent wrote, locked to its work folder, file_pages.py shows it the file and
-# logic_image.py draws a signal's logic for it.
+# logic_image.py draws a signal's logic for it. proposal_check.py tries an
+# operating proposal on the DCS logic.
 # A packaged build has no python.exe beside it, so the agent calls this exe with
 # --db-query, --page-image and so on instead (paths.HELPERS), and the arguments go
 # straight to the matching script. The
@@ -132,6 +133,8 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in HELPERS:
         import file_pages as _helper
     elif sys.argv[1] == "--logic-image":
         import logic_image as _helper
+    elif sys.argv[1] == "--proposal-check":
+        import proposal_check as _helper
     else:
         import logic_query as _helper
     sys.argv = [_helper_name, *sys.argv[2:]]   # each helper reads sys.argv directly

@@ -204,7 +204,7 @@ def ocr_model(which):
 HELPERS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py",
            "--page-image": "page_image.py", "--tag-card": "tag_card.py",
            "--work-script": "work_script.py", "--file-pages": "file_pages.py",
-           "--logic-image": "logic_image.py"}
+           "--logic-image": "logic_image.py", "--proposal-check": "proposal_check.py"}
 
 
 def program_exe() -> str:
@@ -270,3 +270,11 @@ def logic_image_cmd() -> str:
     if is_frozen():
         return f'"{program_exe()}" --logic-image'
     return f'"{sys.executable}" logic_image.py'
+
+
+def proposal_check_cmd() -> str:
+    """Command prefix that tries an operating proposal on the DCS logic
+    (proposal_check.py)."""
+    if is_frozen():
+        return f'"{program_exe()}" --proposal-check'
+    return f'"{sys.executable}" proposal_check.py'

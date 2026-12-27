@@ -37,12 +37,13 @@ from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
 from ui.claude_assistant import (answer_check, attachments, chat_render, citations,
-                                 copilot, file_edit, form_fill, history, new_files, tool_steps,
-                                 trend_chart, web_research)
+                                 copilot, file_edit, form_fill, history, new_files,
+                                 proposal_ask, tool_steps, trend_chart, web_research)
 from ui.claude_assistant.conversation import Conversation
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
 from ui.claude_assistant.edit_dialog import EditDialog
 from ui.claude_assistant.page_viewer import PageViewer
+from ui.claude_assistant.proposal_dialog import ProposalDialog
 from ui.claude_assistant.trend_dialog import TrendDataDialog
 from ui.claude_assistant import logic_diagram
 
@@ -134,6 +135,10 @@ _ACTIONS = [
     # of the user's own (form_fill.py), picked in a dialog of its own.
     ("📄", "file-plus",      "Create File", "",                                "form"),
     ("📈", "trending-up",    "Trend Data",  "",                                "trend"),
+    # An Ask as well: the steps are said in the user's own words, and the agent tries
+    # them on the DCS logic (proposal_ask.py).
+    ("☑", "list-checks",     "Check Proposal",
+     "Check this proposal against the DCS logic: ",                            "chat"),
     # The one mode that does not read this plant's documents at all: it answers
     # from the live web and has to show where each sentence came from. Last in
     # the list on purpose, so it sits apart from the modes that read the DB.
@@ -141,7 +146,7 @@ _ACTIONS = [
 ]
 
 # What each mode is for, and the hint in the empty input box while its tile is
-# lit. The two that start from a dialog have no hint of their own.
+# lit. Those that start from a dialog have no hint of their own.
 _MODE_HELP = {
     "Find Docs":   ("List the documents about a subject",
                     "Find documents about… (Enter to send)"),
@@ -160,13 +165,17 @@ _MODE_HELP = {
     "Create File": ("Fill in a form of your own from the documents", ""),
     "Trend Data":  ("Draw exported trends with their alarm and trip levels, and "
                     "have them analysed", ""),
+    "Check Proposal": ("Say in your own words what you want to do. It is tried on the DCS "
+                       "logic: what trips, runs back or is refused (feedwater pumps)",
+                       "Describe the proposal… e.g. run all three feed pumps at 600 MW "
+                       "(Enter to send)"),
     "Web Ask":     ("Answers from the internet, not from the document DB, each with "
                     "its source", "Ask the internet… answers come back with sources (Enter to send)"),
 }
 
-# The tile each mode lights. Find Docs and Make Report put words in front of an
-# Ask, so once their question has gone it is Ask that is lit; a KV-OP report is
-# made from a diagnosis, under Diagnose.
+# The tile each mode lights. Find Docs, Make Report and Check Proposal put words
+# in front of an Ask, so once their question has gone it is Ask that is lit; a
+# KV-OP report is made from a diagnosis, under Diagnose.
 _MODE_TILE = {"chat": "Ask", "diagnose": "Diagnose", "report": "Diagnose",
               "quickcard": "Quick Card", "workpackage": "Work Pack",
               "form": "Create File", "trend": "Trend Data",
@@ -900,9 +909,9 @@ class ClaudeAssistantWidget(QWidget):
 
         The tiles keep the order they have in _ACTIONS, which fills the grid the
         way E has it -- Find Docs beside Make Report, Diagnose beside Quick
-        Card -- then Work Pack beside Create File and Trend Data beside Web
-        Ask. Should the count turn odd, the last tile takes the whole last row
-        rather than leave a hole beside it.
+        Card -- then Work Pack beside Create File and Trend Data beside Check
+        Proposal. With an odd count the last tile, Web Ask, takes the whole last
+        row rather than leave a hole beside it.
         """
         col = QWidget()
         # One step darker than the chat's ground, so the white tiles
@@ -1135,6 +1144,10 @@ class ClaudeAssistantWidget(QWidget):
         self._mode = mode
         self._sync_mode_tiles(label)
 
+        if label == "Check Proposal" and not self._dcs_folder:
+            self._append(
+                '<p style="color:#dc2626;margin:4px 0">'
+                '⚠️ Please select the DCS logic folder first: the proposal is tried on it.</p>')
         if mode != "web" and mode != "chat" and not self._db_path:
             self._append(
                 '<p style="color:#dc2626;margin:4px 0">'
@@ -1378,9 +1391,26 @@ class ClaudeAssistantWidget(QWidget):
                     "This chart is no longer held in memory. Open Trend Data and "
                     "import the file again to draw it.")
             return
-        if text.startswith(chat_render.DOC_LINK_SCHEME):
-            # As it was written: toString() has undone part of the encoding.
-            self._show_cite(citations.parse_href(bytes(url.toEncoded()).decode("ascii")))
+        # As it was written: toString() has undone part of the encoding.
+        written = bytes(url.toEncoded()).decode("ascii")
+        if text.startswith(proposal_ask.LINK_SCHEME):    # a proposal tried on the DCS logic
+            self._show_run(written)
+        elif text.startswith(chat_render.DOC_LINK_SCHEME):
+            self._show_cite(citations.parse_href(written))
+
+    def _show_run(self, link: str) -> None:
+        """A proposal the answer tried, as fields, with what the DCS does second by
+        second. It is run again on the DCS logic loaded now, without the model."""
+        case = proposal_ask.case_of(link)
+        if case is None or not self._dcs_folder:
+            QMessageBox.information(
+                self, "Check Proposal",
+                "Please select the DCS logic folder first: the proposal is tried on it."
+                if case else "This proposal can no longer be read. Ask for it again.")
+            return
+        dlg = ProposalDialog(self, self._dcs_folder, case)
+        dlg.exec()
+        dlg.deleteLater()
 
     def _show_cite(self, cite: citations.Cite) -> None:
         """The page a citation names, with its words framed. A Word or Excel file
@@ -1867,7 +1897,7 @@ class ClaudeAssistantWidget(QWidget):
         elif mode == "chat":
             self._edit_retried = False
         self._ask(mode, prompt, attached)
-        # Find Docs and Make Report only put words in front of an Ask.
+        # Find Docs, Make Report and Check Proposal only put words in front of an Ask.
         self._sync_mode_tiles()
 
     def _open_turn(self, shown: str, question: str, mode: str, attached: list, **extra) -> None:
@@ -1992,6 +2022,7 @@ class ClaudeAssistantWidget(QWidget):
             blocks.append(copilot.build_cite_block(self._db_path))
         if mode == "chat" and (self._db_path or self._dcs_folder):      # it has the shell
             blocks.append(copilot.build_request_block(self._dcs_folder))
+            blocks.append(proposal_ask.prompt_block(self._dcs_folder))
             blocks.append(new_files.prompt_block(self._dcs_folder))
         return "\n".join([system, *filter(None, blocks)]).strip()
 
@@ -2144,6 +2175,7 @@ class ClaudeAssistantWidget(QWidget):
         self._worker.text_delta.connect(self._on_text_delta)
         self._worker.text_chunk.connect(self._on_text_chunk)
         self._worker.tool_call.connect(self._on_tool_call)
+        self._worker.tool_result.connect(self._on_tool_result)
         if talk is not None:
             self._worker.session.connect(talk.began)
         self._worker.done.connect(self._on_done)
@@ -2227,6 +2259,13 @@ class ClaudeAssistantWidget(QWidget):
                 self._mark_answer_start()
                 self._new_line()
                 self._end().insertHtml(chat_render.step_html(step))
+
+    def _on_tool_result(self, name: str, args: dict, printed: str):
+        """Keep the proposals a call tried on the DCS logic: they are linked under the answer."""
+        runs = proposal_ask.runs_in(name, args, printed)
+        if runs and self._turn is not None:
+            extra = self._turn["extra"]
+            extra["runs"] = proposal_ask.with_runs(extra.get("runs") or [], runs)
 
     def _finalize_answer(self):
         """Swap what was shown while it was worked on -- remarks, lookups, the text
@@ -2366,6 +2405,10 @@ class ClaudeAssistantWidget(QWidget):
             self._run_agent(prompt, make_options(
                 system_prompt="You return exact JSON and nothing else."))
             return
+        runs = proposal_ask.links_html(self._turn["extra"].get("runs") if self._turn else [])
+        if runs:
+            self._new_line()
+            self._append(runs + chat_render.spacer_html(8))
         made = []
         try:
             made = new_files.take(self._turn["asked_at"]) if self._turn else []
@@ -2803,6 +2846,7 @@ class ClaudeAssistantWidget(QWidget):
                 '<p style="color:#b45309;font-size:11px;margin:2px 0">'
                 f'⚠ This answer ended with an error: {_esc_html(rec.get("error") or "")}</p>')
 
+        notes.extend(filter(None, [proposal_ask.links_html(extra.get("runs"))]))
         for out in extra.get("made") or filter(None, [rec.get("output_path")]):
             if os.path.exists(out):
                 href = QUrl.fromLocalFile(out).toString()

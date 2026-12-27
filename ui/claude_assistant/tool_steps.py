@@ -123,6 +123,8 @@ def _bash(command: str, index, said: str = "") -> str:
         return ("Drawing the DCS logic of “%s”" % _short(rest[1], 60)
                 if len(rest) >= 2 and rest[0] != "--outline" and "|" not in rest[1]
                 else "Drawing the logic")
+    if "proposal_check" in command or "--proposal-check" in command:
+        return "Trying the proposal on the DCS logic"
     if "page_image" in command or "--page-image" in command:
         rest = _after(_args(command), "page_image.py", "--page-image")
         if len(rest) >= 3:
