@@ -30,6 +30,8 @@ _NORMAL_LEVEL = 0.0                  # deaerator level, mm from its normal level
 _FLOW = 900.0                        # inlet flow of a running pump, t/h: above every limit
 _OIL = 0.25                          # bearing oil of a running turbine, MPag: above every limit
 _RELAY = 0.1                         # s, the MFT relay panel
+_RUNBACK, _RUNBACK_FROM = "HA111B-11", "HA001T-34"     # the runback for a feed pump, and the load it needs
+_EDGE = 7.0                          # MW, 1 % of full load: that near, the load's own swing decides
 _MFT_POINTS = ((UCS, "DI4013"), (TSQ, "DI2527"), ("11 TSQ A.db", "DI4588"))      # the MFT, where it comes in
 
 
@@ -107,6 +109,15 @@ class State:
     travel: float = 90.0             # s, an outlet valve from end to end
 
 
+def _controller(tag: str) -> str:
+    """Whose databases a tag is of: the mills' are shared by two (A and D; B, C and E)."""
+    if tag.startswith(("HA", "01")):
+        return UCS
+    if tag.startswith("BN"):
+        return "04 BSM B.db" if tag[2] in "BCE" else "03 BSM_A.db"
+    return TSQ
+
+
 class _Address:
     """Signals by their address, each looked up once."""
 
@@ -116,7 +127,7 @@ class _Address:
     def __call__(self, address: str) -> int:
         if address not in self.known:
             signal = (self.net.by_ref(address) if "|" in address else
-                      self.net.by_tag(UCS if address.startswith("HA") else TSQ, address))
+                      self.net.by_tag(_controller(address), address))
             if signal is None:
                 raise ModelError(f"The logic folder has no signal {address}: this check was made for "
                                  "the Unit 1 databases of 17/07/2024.")
@@ -265,6 +276,11 @@ def _unit_watches(at, target) -> tuple:
             Watch(at("HA111C-21"), f"UNIT RUNBACK on loss of a feed pump{load}", "Runback reset", kind=pr.RUNBACK),
             Watch(at(f"{BPS}|300|05"), "LOSS OF ALL BFP", kind=pr.CAUSE),
             Watch(at(_MFT), "MFT: the boiler trips", "MFT reset", kind=pr.TRIP))
+
+
+def watches(at, start) -> tuple:
+    return (*_turbine_watches(at, A), *_turbine_watches(at, B), *_motor_watches(at),
+            *_unit_watches(at, start.values[at("HA001Q-a3")]))
 
 
 # ── the steps to choose from ─────────────────────────────────────────────────
@@ -416,19 +432,38 @@ _LIMITS = ("Flow, pressure and speed do not follow what happens: give them as st
            "Protections outside the DCS (electrical relays, the turbine's own mechanical trips) are not in it")
 
 
-def _remarks(at, state: State):
-    """What the loss of a pump means here, where the absence of a runback needs telling."""
-    def remarks(run) -> list:
+def remarks(at, state: State):
+    """What the loss of a pump means here, where the absence of a runback needs telling,
+    or that the load was only just high enough for one."""
+    def said(run) -> list:
         came = {c.signal for c in run.changes if c.new == 1}
         ran = [(name, at(ref)) for name, ref, on in ((A.name, A.run, state.a), (B.name, B.run, state.b),
                                                      ("M-BFP", _M_RUN, state.m)) if on or at(ref) in came]
         lost = [name for name, signal in ran if run.values[signal] == 0]
-        acted = {at("HA111C-21"), at(_MFT)}
+        acted = {at(_RUNBACK), at(_MFT)}           # the runback for a feed pump, not for a mill
         if not lost or any(c.signal in acted and c.new != 0 for c in run.changes):     # None: not known
-            return []
+            return _on_the_edge(run, at)
         left = [name for name, _s in ran if name not in lost]
         return [pr.Finding(pr.NOTE, f"{', '.join(lost)} lost and no unit runback: {_why_none(run, at, came, ran, left)}")]
-    return remarks
+    return said
+
+
+def _least_load(run, at) -> float:
+    """The load from which the unit control takes the runback for a feed pump, MW."""
+    return float(run.net.blocks[run.net.maker[at(_RUNBACK_FROM)]].par["2"])
+
+
+def _on_the_edge(run, at) -> list:
+    came = next((i for i, c in enumerate(run.changes) if c.signal == at(_RUNBACK) and c.new == 1), None)
+    if came is None:
+        return []
+    mwd, least = at(_LOADS[0]), _least_load(run, at)
+    load = next((c.new for c in reversed(run.changes[:came]) if c.signal == mwd), run.start.values[mwd])
+    if load is None or not least <= load < least + _EDGE:
+        return []
+    return [pr.Finding(pr.NOTE, f"At {load:.0f} MW the load is on the edge of the runback for a feed pump: the unit "
+                       f"control takes it from {least:g} MW up, and just below that there is none",
+                       run.changes[came].at, at(_RUNBACK_FROM))]
 
 
 def _why_none(run, at, came: set, ran: list, left: list) -> str:
@@ -441,8 +476,9 @@ def _why_none(run, at, came: set, ran: list, left: list) -> str:
     if at(_ASKS) not in came and "M-BFP" in (name for name, _s in ran) and off:
         return ("for a T-BFP running with M-BFP it is switched off in the design "
                 f"({', '.join(off)} = 0 on TSQ_B sheet TM990)")
-    if run.values[at("HA001T-34")] == 0:
-        return f"at {run.values[at('HA001G-11')]:g} MW the unit control does not take it (above 358 MW only)"
+    if run.values[at(_RUNBACK_FROM)] == 0:
+        return (f"at {run.values[at(_LOADS[0])]:.0f} MW the unit control does not take it "
+                f"(from {_least_load(run, at):g} MW up only)")
     return "the unit control did not take it"
 
 
@@ -455,7 +491,5 @@ def model(net, state: State, place=None) -> pr.Model:
     if at(_NO_TURBINE) in {signal for signal, _kept, _got in start.clashes}:
         raise ModelError(f"The M-BFP cannot run alone at {state.load:g} MW: the logic holds an MFT "
                          f"({net.name(at(_NO_TURBINE))}, {net.sheet_label(at(_NO_TURBINE))}).")
-    watches = (*_turbine_watches(at, A), *_turbine_watches(at, B), *_motor_watches(at),
-               *_unit_watches(at, start.values[at("HA001Q-a3")]))
-    return pr.Model(net, place or logic_sim.order(net), start, _rules(at, state), watches,
-                    _assumed(state), _LIMITS, _remarks(at, state))
+    return pr.Model(net, place or logic_sim.order(net), start, _rules(at, state), watches(at, start),
+                    _assumed(state), _LIMITS, remarks(at, state))

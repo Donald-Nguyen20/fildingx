@@ -1,13 +1,15 @@
 """ui/claude_assistant/proposal_steps.py -- the steps of an operating proposal.
 
-One row per step: when, on which pump, what, how much and for how long. What can
-be chosen is core/feed_pumps.ACTIONS; a step that makes no sense with the pumps
-ticked as running is greyed in the list. Whether the steps fit together is for
+One row per step: when, on what, which step, how much and for how long. What can be
+chosen are the ACTIONS of the system the plant is run with (core/feed_pumps.py, or
+core/mills.py with the mills); a step that makes no sense with the pumps ticked as
+running is greyed in the list. Whether the steps fit together is for
 proposal_case.problem, which sees them all.
 """
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
@@ -15,11 +17,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
                                QListWidgetItem, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from core import feed_pumps
-from core.proposal_case import LONGEST, NAMES, RANGE, Pick
+from core.proposal_case import BY_KEY, LONGEST, NAMES, RANGE, Pick, system
 from ui.claude_assistant import trend_chart
 
-_GROUPS = tuple(dict.fromkeys(a.group for a in feed_pumps.ACTIONS))
-_STEP = {"MPag": 0.01, "mm": 50.0}
+_STEP = {"MPag": 0.01, "mm": 50.0, "°C": 5.0}
 _INDEX = threading.Lock()               # two searches at once would both build a missing index
 
 
@@ -106,6 +107,7 @@ class SignalPicker(QDialog):
 class StepRow(QWidget):
     """One step of the proposal."""
     removed = Signal(object)
+    changed = Signal()                      # another action was chosen
 
     def __init__(self, folder: str, state, key: str = "a.close", at: float = 0.0):
         super().__init__()
@@ -115,8 +117,9 @@ class StepRow(QWidget):
         self.spin_at.setSuffix(" s")
         self.spin_at.setValue(int(at))
         self.cmb_group, self.cmb_action = QComboBox(), QComboBox()
-        self.cmb_group.addItems(_GROUPS)
-        self.cmb_action.setMinimumWidth(250)
+        self.cmb_group.addItems(self._groups())
+        self.cmb_group.setMinimumWidth(90)
+        self.cmb_action.setMinimumWidth(290)
         self.spin_value = QDoubleSpinBox()
         self.lbl_for = QLabel("for")
         self.spin_lasts = QSpinBox()
@@ -130,9 +133,7 @@ class StepRow(QWidget):
         self._place()
         self.cmb_group.currentIndexChanged.connect(lambda _i: self._fill())
         self.cmb_action.currentIndexChanged.connect(lambda _i: self._sync())
-        action = feed_pumps.BY_KEY[key]
-        self.cmb_group.setCurrentText(action.group)
-        self._fill(key)
+        self._choose_action(key)
 
     def _place(self) -> None:
         btn_remove = QPushButton("✕")
@@ -154,13 +155,24 @@ class StepRow(QWidget):
     # ── the choice ───────────────────────────────────────────────────────────
 
     def action(self):
-        return feed_pumps.BY_KEY.get(self.cmb_action.currentData())
+        return BY_KEY.get(self.cmb_action.currentData())
+
+    def needs_mills(self) -> bool:
+        """Whether the pumps alone do not have this step."""
+        return self.cmb_action.currentData() not in feed_pumps.BY_KEY
+
+    def _groups(self) -> list:
+        return list(dict.fromkeys(a.group for a in system(self._state).ACTIONS))
+
+    def _choose_action(self, key: str) -> None:
+        self.cmb_group.setCurrentText(BY_KEY[key].group)
+        self._fill(key)
 
     def _fill(self, key: str = "") -> None:
-        """The actions on the pump chosen, those it cannot do now greyed."""
+        """The actions on the pump or mill chosen, those it cannot do now greyed."""
         self.cmb_action.blockSignals(True)
         self.cmb_action.clear()
-        for action in feed_pumps.ACTIONS:
+        for action in system(self._state).ACTIONS:
             if action.group == self.cmb_group.currentText():
                 self.cmb_action.addItem(action.text, action.key)
         self._grey()
@@ -171,17 +183,29 @@ class StepRow(QWidget):
         self._sync()
 
     def _fits(self, index: int) -> bool:
-        return feed_pumps.fits(feed_pumps.BY_KEY[self.cmb_action.itemData(index)], self._state)
+        return system(self._state).fits(BY_KEY[self.cmb_action.itemData(index)], self._state)
 
     def _grey(self) -> None:
-        """The M-BFP is left alone: a step before this one may start or stop it."""
-        moves = self.cmb_group.currentText() == NAMES["m"]
+        """The M-BFP and the mills are left alone: a step before this one, or the DCS
+        itself, may start or stop them."""
+        moves = self.cmb_group.currentText().startswith((NAMES["m"], "Mill"))
         for i in range(self.cmb_action.count()):
             self.cmb_action.model().item(i).setEnabled(moves or self._fits(i))
 
     def set_state(self, state) -> None:
+        """Another plant before the first step. With the mills come other steps: the load,
+        which the pumps alone take as given, is then a target. The window takes the mills
+        away only when no step needs them."""
+        pick, other = self.pick(), system(state) is not system(self._state)
         self._state = state
-        self._grey()
+        if not other:
+            self._grey()
+            return
+        self.cmb_group.blockSignals(True)
+        self.cmb_group.clear()
+        self.cmb_group.addItems(self._groups())
+        self.cmb_group.blockSignals(False)
+        self.load(replace(pick, key="u.target") if pick.key not in system(state).BY_KEY else pick)
 
     def _sync(self) -> None:
         """Shows the fields the action takes."""
@@ -199,6 +223,7 @@ class StepRow(QWidget):
         self.btn_signal.setVisible(action.signal)
         self.lbl_for.setVisible(action.lasting)
         self.spin_lasts.setVisible(action.lasting)
+        self.changed.emit()
 
     def _choose(self) -> None:
         dlg = SignalPicker(self, self._folder)
@@ -215,12 +240,12 @@ class StepRow(QWidget):
 
     def load(self, pick: Pick) -> None:
         """Shows a step written elsewhere."""
-        self.cmb_group.setCurrentText(feed_pumps.BY_KEY[pick.key].group)
-        self._fill(pick.key)
+        self._choose_action(pick.key)
         self.spin_at.setValue(int(pick.at))
         self.spin_value.setValue(pick.value)
         self.spin_lasts.setValue(int(pick.lasts))
-        self.set_signal(pick.ref, "")
+        if pick.ref != self._ref:
+            self.set_signal(pick.ref, "")
 
     def pick(self) -> Pick:
         action = self.action()

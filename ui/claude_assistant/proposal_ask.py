@@ -19,7 +19,7 @@ from html import escape
 from urllib.parse import quote, unquote
 
 import paths
-from core import feed_pumps
+from core import feed_pumps, mills
 from core import proposal_case as pc
 
 LINK_SCHEME = "case:"
@@ -28,7 +28,7 @@ _TEXT = r'"(?:[^"\\]|\\.)*"'
 # since the agent may have asked for the first lines only.
 _RAN = re.compile(rf'"case": ({_TEXT}),\s+"before": ({_TEXT}),\s+"steps": (\[\s*{_TEXT}(?:,\s*{_TEXT})*\s*\])')
 _NO_FOLDER = """
-A PROPOSAL about running, starting, stopping or losing the feedwater pumps is tried on the DCS
+A PROPOSAL about the feedwater pumps, the mills, the Hold button or a load change is tried on the DCS
 logic before it is answered. No DCS folder is set, so this one cannot be: say that first, and that
 the button "Select logic" in this tab sets it. What the documents say comes after it, as that and no more.
 """
@@ -37,13 +37,15 @@ the button "Select logic" in this tab sets it. What the documents say comes afte
 # ── the prompt ───────────────────────────────────────────────────────────────
 
 def _steps_text() -> str:
-    """The steps a case may have, one a line. T-BFP B takes the same as T-BFP A."""
+    """The steps a case may have, one a line. T-BFP B takes the same as T-BFP A, and
+    mills B to E the same as mill A."""
     rows = []
-    for action in feed_pumps.ACTIONS:
-        if not action.key.startswith("b."):
+    for action in pc.BY_KEY.values():
+        if action.key.split(".")[0] not in ("b", "pb", "pc", "pd", "pe"):
             takes = f" <{action.unit}>" if action.unit else " <ref>" if action.signal else ""
             lasts = " [for <s>]" if action.lasting else ""
-            rows.append((action.key + takes + lasts, f"{action.group}: {action.text}"))
+            alone = " (pumps only; with the mills use u.target)" if action.key not in mills.BY_KEY else ""
+            rows.append((action.key + takes + lasts, f"{action.group}: {action.text}{alone}"))
     wide = max(len(step) for step, _text in rows) + 2
     return "\n".join(f"    {step:<{wide}}{text}" for step, text in rows)
 
@@ -54,28 +56,40 @@ def prompt_block(dcs_folder: str) -> str:
         return _NO_FOLDER
     usual = feed_pumps.State()
     return f"""
-TRYING A PROPOSAL ON THE LOGIC (feedwater pumps)
+TRYING A PROPOSAL ON THE LOGIC (feedwater pumps, mills, Hold button, load changes)
 For "can we", "what if", "what happens when" about running, starting, stopping or losing
-the feedwater pumps (T-BFP A and B, turbine driven; M-BFP, motor driven), in whatever
-words: this command carries the steps out on the logic of all controllers together, in
-time, and says what the DCS does. It comes before `tree` and `uses` there.
+the feedwater pumps (T-BFP A and B, turbine driven; M-BFP, motor driven) or the mills
+(pulverisers A to E), about the Hold button (10CJA10EE071), the pulveriser executive (PES,
+which starts and stops mills by the load) or a load change, in whatever words: this
+command carries the steps out on the logic of all controllers together, in time, and says
+what the DCS does. It comes before `tree` and `uses` there.
 
   {paths.proposal_check_cmd()} "{dcs_folder}" "<case>" ["<case>" ...]
 
-Up to 8 cases in a call. Give the call a timeout of 300000: the first one on a folder
-takes a minute or more. A case is the plant before it, then the steps, one line:
+Give the call a timeout of 300000: the first one on a folder takes a minute or more. Up to
+8 cases in a call; of those with mills 4, each takes up to a minute. A case is the plant
+before it, then the steps, one line:
 
   "running A,B,M; load 600; 0 a.trip; 300 b.trip"
+  "mills A,B,D,E; load 480 net; hold on; 0 u.target 330 net"
 
   running  the pumps running before the first step (left out: A,B)
-  load     MW; full load is 660 (left out: {usual.load:g})
+  load     MW GROSS, as the DCS counts: full load, 660 net, is 716 (left out: {usual.load:g}).
+           Operators and flow charts mostly speak of net: write "net" after such a figure,
+           here and in u.target, and it is turned into gross
   speed    rpm of a running T-BFP (left out: {usual.speed:g})
   travel   seconds an outlet valve takes end to end (left out: {usual.travel:g}, a guess)
+  mills    the mills in service (left out: as many as the load takes)
+  hold     on or off, the Hold button (left out: on)
+  pes      on or off, whether the PES is in progress (left out: on)
   steps    "<second> <step> [value] [for <seconds>]", {pc.MAX_STEPS} at most:
 {_steps_text()}
-  T-BFP B takes the steps of T-BFP A: b.close, b.trip and so on. <ref> is the `ref` of a
-  signal as `find` gives it. After "for" things are put back: a valve closed "for 300"
-  opens again at 300 s.
+  T-BFP B takes the steps of T-BFP A: b.close, b.trip and so on; mill B those of mill A:
+  pb.start, pb.trip. <ref> is the `ref` of a signal as `find` gives it. After "for" things
+  are put back: a valve closed "for 300" opens again at 300 s.
+  A case with one of the words mills, hold, pes, or with a step of the mills or the load
+  target, is run with the mills and followed for two hours; any other with the pumps alone,
+  which is quicker. Leave the mills out when the question is about pumps only.
 
 - WRITING THE CASE IS YOUR WORK. Take what the user said, leave out what they did not
   say, and do not send them to a form or a list of questions. Where their words can be
@@ -83,6 +97,9 @@ takes a minute or more. A case is the plant before it, then the steps, one line:
 - What they describe is often a state, not a step: "run all three pumps" is `running
   A,B; 0 m.start`, and then what can happen in it, `running A,B,M` with a pump lost.
   Where the load decides, try a high one and one about half.
+- A LOAD CHANGE is `u.target` alone: how fast the load moves, and when a mill is started
+  or stopped on the way, the run works out. Where Hold matters, try it on and off. To put a
+  step in the middle ("Hold off while the load is held"), read the time in a first run.
 - THE RUN DECIDES, NOT YOU. Report its `verdict`, `findings` and times as they are,
   never one you expect or remember. When a case gives an `error`, put the case right
   and run it again.
@@ -90,18 +107,27 @@ takes a minute or more. A case is the plant before it, then the steps, one line:
   "allowed": do not write either. Flows and levels are not followed (`not_looked_at`):
   whether the pumps can carry the load, and what they are designed for, you look up in
   the documents (design duty, operation manual, set points) and cite.
-- `then_lost` says what follows when a pump still running is lost too; where the order
-  of two losses matters, it gives each. A pump lost at
-  high load with no runback means nothing brings the load down: say it, it is what an
-  operator would not expect, and give what the pumps left can deliver.
+- `then_lost` says what follows when a pump or a mill still running is lost too; where the
+  order of two losses matters, it gives each. A pump lost at high load with no runback
+  means nothing brings the load down: say it, it is what an operator would not expect, and
+  give what the pumps left can deliver.
+- "auto" findings are what the DCS moves by itself without a trip: a mill the PES starts or
+  stops, the load held by Hold, the PES dropping out. Say where the proposal expects
+  something else. Once the PES has dropped out no mill is started or stopped for the load
+  and Hold holds nothing: tell it whenever it happens.
+- LOGIC COMES FROM THE LOGIC: a threshold, a delay, a rate or a runback target is the run's,
+  or what `tree` reads, with its sheet. A document that gives another figure is told beside
+  it, as a difference to confirm, never in its place.
+- A figure in MW is gross in what the run says. Give it as gross and, when the user spoke
+  of net, the net beside it (gross × 660/716).
 - ANSWER in the user's language, short, the verdict and the largest risk first. Then one
   line on how you understood the proposal, with the values assumed; what the DCS does, in
   order, each with its time and sheet, causes in plain words; what the documents say;
   what is left to confirm and with whom. A time marked "(assumed time)" is given as
   assumed. No timeline copied out, no case line, no step code: the app puts a link to
   each run under your answer.
-- Any other system is not described there. Read it with `tree` and `uses`, and say that
-  the logic was read and not run.
+- Any other system (condensate, air and gas, turbine, AGC) is not described there. Read it
+  with `tree` and `uses`, and say that the logic was read and not run.
 """
 
 

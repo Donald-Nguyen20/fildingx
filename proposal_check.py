@@ -1,4 +1,4 @@
-"""proposal_check.py -- tries an operating proposal for the feedwater pumps on the DCS logic, as JSON.
+"""proposal_check.py -- tries an operating proposal for the feedwater pumps and the mills on the DCS logic, as JSON.
 
 Companion to logic_query.py. That one says what makes a signal; this one runs the
 logic of every controller together, in time, and says what the DCS does when the
@@ -11,6 +11,7 @@ Usage:
 
     case  the plant before it, then the steps, as core/proposal_case.py reads them:
           "running A,B,M; load 600; 0 a.trip; 300 b.trip"
+          "mills A,B,D,E; load 510; hold on; 0 u.target 400"
 
 Prints one JSON object: for each case how it was understood, the verdict, the
 findings, what happens second by second, and what follows when a pump still
@@ -41,18 +42,18 @@ def _where(net, signal: int) -> dict:
 
 def _finding(net, item) -> dict:
     out = {"kind": item.kind, "text": item.text}
-    if item.kind in ("effect", "blocked"):
+    if item.kind in ("effect", "auto", "blocked"):
         out["at_s"] = round(item.at, 1)
     if item.detail:
-        out["because" if item.kind == "effect" else "detail"] = list(item.detail)
+        out["because" if item.kind in ("effect", "auto") else "detail"] = list(item.detail)
     return {**out, **_where(net, item.signal)}
 
 
 def _line(net, line) -> str:
-    """One row of the timeline: "124.3 s  M-BFP counts as running  [TSQ_B TM944] <- cause"."""
-    text = f"{round(line.at, 1):g} s  {line.text}"
-    if line.kind in ("trip", "runback"):
-        text = text.replace("  ", "  ** ", 1)
+    """One row of the timeline: "124.3 s  M-BFP counts as running  [TSQ_B TM944] <- cause",
+    with the load after the time where it is followed."""
+    act = "** " if line.kind in ("trip", "runback") else ""
+    text = f"{round(line.at, 1):g} s  {line.reads + '  ' if line.reads else ''}{act}{line.text}"
     if line.assumed:
         text += " (assumed time)"
     if line.signal >= 0:
@@ -83,9 +84,7 @@ def _case(checker, text: str) -> dict:
     out = {"case": pc.write(case), "before": pc.start_text(case.state),
            "steps": [f"{line.at:g} s  {line.text}" for line in result.lines if line.kind == proposal.STEP]}
     if case.unsaid:
-        out["not_given_so_assumed"] = [
-            "running A,B" if name == "running" else
-            f"{name} {getattr(case.state, name):g} {pc.STATE_RANGE[name][2]}" for name in case.unsaid]
+        out["not_given_so_assumed"] = pc.unsaid_text(case)
     out.update(verdict=f"{result.verdict}: {proposal.HEADLINE[result.verdict]}",
                findings=[_finding(net, f) for f in result.findings], **_timeline(net, result.lines))
     if losses:

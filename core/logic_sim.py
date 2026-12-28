@@ -26,6 +26,7 @@ from __future__ import annotations
 import heapq
 from collections import deque
 from dataclasses import dataclass, field, replace
+from math import ceil, floor, inf
 
 from core import logic_blocks as lb
 
@@ -88,6 +89,12 @@ class _Settle:
             self.put(block.outs[0][1], pins.get(1))
         elif what in ("pulse", "pulse_cut"):
             self.put(block.outs[0][1], 0)        # over by now, whatever its input
+        elif what == "dead_time":
+            self.put(block.outs[0][1], pins.get(1))
+        elif what == "ramp":
+            target, up, down = lb.ramp(block, pins)
+            if up and down:                      # it has had the time to get there
+                self.put(block.outs[0][1], target)
         else:
             for signal, value in lb.output(block, pins, self.values.__getitem__).items():
                 self.put(signal, value)
@@ -163,6 +170,12 @@ class Valve:
 
 
 @dataclass(frozen=True)
+class Reading:
+    """In a Rule, for a value: what another signal has when the rule has acted."""
+    signal: int
+
+
+@dataclass(frozen=True)
 class Rule:
     """What the plant does: when `signal` becomes `value`, the plant points in `sets`
     take their values, each after its own delay, and the valves in `moves` travel.
@@ -198,27 +211,50 @@ class _Travel:
     back: tuple = ()                 # (when, where to) it is sent back; () when it stays
 
 
+@dataclass(frozen=True)
+class _Climb:
+    """A rate limiter on its way: `value` at `since`, going to `to` at `rate` a second."""
+    value: float
+    since: float
+    to: float
+    rate: float
+    turn: int
+    cause: int
+
+
 @dataclass
 class Run:
-    """The logic running from a steady state. `changes` is all that moved, in order."""
+    """The logic running from a steady state. `changes` is all that moved, in order.
+
+    `ramps` names the rate limiters that run, {output: step}: the output moves in steps
+    of that size, on whole multiples of it. Any other is not known while it is on its way:
+    running all of them would turn every small drift of a measurement into thousands of
+    steps. `lags` names the dead times, {output: seconds}; any other is not known from the
+    shortest to the longest it can be (logic_blocks.dead_time) after its input moved.
+
+    `follows` is what the plant is taken to do about a demand, {demand: ((measurement,
+    how much of it), …)}: the generator gives the load asked of it."""
     net: object
     start: Rest
     place: list
     rules: tuple = ()
+    ramps: dict = field(default_factory=dict)
+    lags: dict = field(default_factory=dict)
+    follows: dict = field(default_factory=dict)
     changes: list = field(default_factory=list)
     looping: set = field(default_factory=set)
     stopped: str = ""                # why the run ended before its time
 
     def __post_init__(self):
         self.values = list(self.start.values)
-        # Who holds a signal against the logic: (forced, turn, value), the greatest wins.
-        self._takes = {s: ((False, 0, self.values[s]),) for s in self.start.held}
-        self._own = {s: self.values[s] for s in self.start.held}       # what the logic makes of it
+        # Who holds a signal against the logic, `_takes`: (forced, turn, value), the greatest wins.
         self._valves = {}                    # Valve -> _Travel
         self.now = 0.0
         self.last = {}                       # signal -> index of its last change
         self._queue, self._asked, self._turn = [], set(), 0
         self._timer, self._rounds = {}, {}
+        self._climbs = {}                    # output of a rate limiter -> _Climb
+        self._strays = {}                    # the same -> (value, when) last known of it
         self._raw = {}                       # an alarm limit before its delay
         self._by_signal = {}
         for rule in self.rules:
@@ -227,6 +263,12 @@ class Run:
         self._ruled = {signal for rule in self.rules for _wait, signal, _value in rule.sets}
         self._ruled |= {contact for rule in self.rules for valve, _to in rule.moves
                         for contact in (valve.opened, valve.closed)}
+        # Held at the start and moved by a rule: the plant's own, out of the logic's hands.
+        self._plants = self.start.held & self._ruled
+        # A rate limiter that runs is held only for the steady state to start from.
+        held = self.start.held - self._plants - self.ramps.keys() - self.lags.keys()
+        self._takes = {s: ((False, 0, self.values[s]),) for s in held}
+        self._own = {s: self.values[s] for s in held}                  # what the logic makes of it
 
     # ── what is asked of the plant ──
     def at(self, when: float, signal: int, value, text: str = "", hold: bool = False,
@@ -277,13 +319,16 @@ class Run:
                 self._timer.pop(key)
                 self._put(signal, value, cause)
         elif kind == "set":
-            self._put(*rest_of)
+            signal, value, *why = rest_of
+            self._put(signal, self.values[value.signal] if isinstance(value, Reading) else value, *why)
         elif kind == "take":
             self._take(*rest_of)
         elif kind == "free":
             self._free(*rest_of)
         elif kind == "move":
             self._move(*rest_of)
+        elif kind == "climb":
+            self._climbed(*rest_of)
         elif kind == "back":
             valve, owner, to, text = rest_of
             if self._valves[valve].owner == owner:
@@ -381,6 +426,15 @@ class Run:
         for rule in self._by_signal.get(signal, ()):
             if value == rule.value or (value is None and old != rule.value):
                 self._obey(rule, value)
+        for measured, share in self.follows.get(signal, ()):
+            self._follow(measured, None if value is None else value * share, signal)
+
+    def _follow(self, signal: int, value, demand: int) -> None:
+        """A measurement the plant moves; one a step holds stays where the step put it."""
+        steps = tuple(take for take in self._takes.get(signal, ()) if take[1])
+        self._own.setdefault(signal, self.values[signal])
+        self._takes[signal] = ((False, 0, value), *steps)
+        self._change(signal, max(self._takes[signal])[2], self.last[demand], "")
 
     def _obey(self, rule: Rule, value) -> None:
         met = lb.all_of([None if self.values[s] is None else int(self.values[s] == v)
@@ -406,16 +460,22 @@ class Run:
         what = lb.kind(block)
         if what == "opaque":
             for _pin, signal in block.outs:
-                if signal not in self._ruled:
+                # A pin nobody can read may be an input: what another block makes is that block's.
+                if signal not in self._ruled and self.net.maker[signal] == number:
                     self._put(signal, None, cause)
         elif what in ("on_delay", "off_delay"):
             self._delayed(number, block.outs[0][1], pins.get(1), lb.delay(block, pins),
                           1 if what == "on_delay" else 0, cause)
         elif what in ("pulse", "pulse_cut"):
             self._pulse(number, block, pins, what == "pulse_cut", cause)
+        elif what == "ramp":
+            self._ramp(number, block, pins, cause)
+        elif what == "dead_time":
+            self._lag(number, block, pins.get(1), cause)
         else:
             for signal, value in lb.output(block, pins, self.made).items():
-                self._put(signal, value, cause)
+                if signal not in self._plants:
+                    self._put(signal, value, cause)
             if what == "alarm":
                 self._limits(number, block, pins, cause)
 
@@ -461,6 +521,89 @@ class Run:
         # From unknown to 1 may or may not be the moment it came on.
         self._put(signal, 1 if value == 1 and before is not None and wait else None, cause)
         self._start(number, signal, 0, wait or 0.0, cause)
+
+    # ── rate limiters ──
+    def _ramp(self, number: int, block, pins: dict, cause: int) -> None:
+        signal = block.outs[0][1]
+        target, up, down = lb.ramp(block, pins)
+        here = self._climbed_to(signal)
+        before = self._climbs.pop(signal, None)
+        self._timer.pop(number, None)
+        if up == inf:
+            self._put(signal, target, cause)
+            return
+        if here is not None:
+            self._strays[signal] = here, self.now
+        if target is None or here is None:
+            self._put(signal, None, cause)
+            if target is not None and signal in self._strays and lb.set_rates(block):
+                self._stray(number, signal, target, up, down, cause)
+            return
+        rate = up if target > here else down
+        if target == here:
+            self._put(signal, here, cause)
+        elif rate is None:
+            self._put(signal, None, cause)
+        elif before is not None and before.to == target and before.rate == rate:
+            self._climbs[signal] = before        # on its way already
+        else:
+            self._turn += 1
+            climb = _Climb(here, self.now, target, rate, self._turn, cause)
+            self._climbs[signal] = climb
+            self._climb_on(signal, climb)
+            if signal not in self.ramps and rate > 0:
+                self._put(signal, None, cause)       # on its way: known again once it is there
+
+    def _stray(self, number: int, signal: int, target: float, up, down, cause: int) -> None:
+        """A rate limiter whose input was not known for a while: it can be no further off
+        than its rate took it meanwhile, so there is a moment at which it is surely there."""
+        if up and down:
+            origin, since = self._strays[signal]
+            off = abs(target - origin) + max(up, down) * (self.now - since)
+            self._start(number, signal, target, off / min(up, down), cause)
+
+    def _climbed_to(self, signal: int):
+        """Where a rate limiter is by now, between two of its steps."""
+        climb = self._climbs.get(signal)
+        if climb is None:
+            return self.made(signal)
+        gone = climb.rate * (self.now - climb.since)
+        return min(climb.to, climb.value + gone) if climb.to > climb.value else max(climb.to, climb.value - gone)
+
+    def _climb_on(self, signal: int, climb: _Climb) -> None:
+        """Sets the moment of the next step; none while the rate is 0."""
+        if climb.rate <= 0:
+            return
+        step = self.ramps.get(signal)
+        if step is None:
+            there = climb.to
+        elif climb.to > climb.value:
+            there = min(climb.to, (floor(climb.value / step + 1e-6) + 1) * step)
+        else:
+            there = max(climb.to, (ceil(climb.value / step - 1e-6) - 1) * step)
+        self._push(self.now + abs(there - climb.value) / climb.rate, -1, ("climb", signal, climb.turn, there))
+
+    def _climbed(self, signal: int, turn: int, there: float) -> None:
+        climb = self._climbs.get(signal)
+        if climb is None or climb.turn != turn:
+            return
+        if there == climb.to:
+            del self._climbs[signal]
+        else:
+            self._climbs[signal] = climb = replace(climb, value=there, since=self.now)
+            self._climb_on(signal, climb)
+        self._put(signal, there, climb.cause)
+
+    def _lag(self, number: int, block, value, cause: int) -> None:
+        signal = block.outs[0][1]
+        if signal in self.lags:
+            self._push(self.now + self.lags[signal], -1, ("set", signal, value, cause))
+            return
+        shortest, longest = lb.dead_time(block) or (0.0, None)
+        self._timer.pop(number, None)            # what came before is overtaken, whatever it was
+        self._push(self.now + shortest, -1, ("set", signal, None, cause))
+        if value is not None and longest is not None:
+            self._start(number, signal, value, longest, cause)
 
     def _limits(self, number: int, block, pins: dict, cause: int) -> None:
         def before(signal):

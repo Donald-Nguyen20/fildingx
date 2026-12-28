@@ -17,7 +17,8 @@ Nothing here names a pump or a sheet. Qt-free.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from math import inf
 
 from core import logic_blocks as lb
 from core import logic_sim, tag_dcs
@@ -25,12 +26,14 @@ from core import logic_sim, tag_dcs
 # What a line of the result is about.
 STEP, BLOCKED, TRIP, RUNBACK, CAUSE = "step", "blocked", "trip", "runback", "cause"
 COMMAND, STATE, ALARM = "command", "state", "alarm"
+AUTO = "auto"                                   # the DCS moves something by itself, no trip
 
 # What a finding says; the first one present is the verdict.
 EFFECT, DIFFERS, UNKNOWN, NOTE, CLEAR = "effect", "differs", "unknown", "note", "clear"
-_ORDER = (EFFECT, BLOCKED, DIFFERS, UNKNOWN, NOTE)
+_ORDER = (EFFECT, BLOCKED, DIFFERS, UNKNOWN, AUTO, NOTE)
 HEADLINE = {EFFECT: "The DCS will act on this proposal", BLOCKED: "The DCS refuses a step of this proposal",
             DIFFERS: "This proposal goes against the logic", UNKNOWN: "Not enough is known to tell",
+            AUTO: "No trip and no runback, but the DCS moves more than the proposal says",
             CLEAR: "Nothing in the DCS logic stands against it"}
 
 _ALARM_POINTS = {"822E", "82FE", "8300"}        # parameter 3: 1 alarms when on, 2 when off
@@ -38,6 +41,7 @@ _COMMANDS = {"F-SP": "forced stop", "Auto SP": "auto stop", "Auto ST": "auto sta
              "F-CL": "forced close", "F-OP": "forced open",
              "Auto CL": "auto close", "Auto OP": "auto open"}
 _FIXED = ("const", "setting")                   # kinds of block the design gives one value
+_NAMELESS = {"dead_time": "a dead time set in controller cycles", "ramp": "a rate limiter"}
 _ACTS = (TRIP, RUNBACK)                         # the lines that make a verdict
 _LEAVES = 3                                     # reasons named for an unknown
 _WHY = 8                                        # signals named on the way to a line
@@ -49,21 +53,25 @@ _WHY = 8                                        # signals named on the way to a 
 class Watch:
     """A signal worth a line of its own when it moves; an empty text is no line, and
     neither is a move made while a signal in `given` is not at the value named: the
-    trip of a pump that has already stopped tells nobody anything."""
+    trip of a pump that has already stopped tells nobody anything. "{}" in the text is
+    the value of `figure` at that moment."""
     signal: int
     on: str = ""
     off: str = ""
     kind: str = STATE
     off_kind: str = STATE
     given: tuple = ()
+    figure: int = -1
 
 
 @dataclass(frozen=True)
 class Need:
-    """`signal` must be `value`, or what `text` says stands."""
+    """`signal` must be `value`, or what `text` says stands; with `why` the signals that
+    make it so are named after it."""
     signal: int
     value: int
     text: str
+    why: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +120,10 @@ class Model:
     assumed: tuple = ()              # what was taken for granted, in words
     limits: tuple = ()               # what the check does not look at
     remarks: object = None           # f(run) -> [Finding], what this system adds
+    ramps: dict = field(default_factory=dict)        # logic_sim.Run: rate limiters that run,
+    lags: dict = field(default_factory=dict)         # dead times taken as so long,
+    follows: dict = field(default_factory=dict)      # and what the plant does about a demand
+    gauge: tuple = ()                # (signal, unit) read out beside every line
 
 
 # ── what is answered ─────────────────────────────────────────────────────────
@@ -135,6 +147,7 @@ class Line:
     detail: tuple = ()               # what led to it, the nearest first
     assumed: bool = False            # a time or a behaviour nobody documented
     listed: bool = False             # detail is instead what the line stands for
+    reads: str = ""                  # the gauge at that moment
 
 
 @dataclass
@@ -178,7 +191,7 @@ def _read_on(net, number, what: str):
     ins = net.blocks[number].ins
     if what in ("on_delay", "off_delay", "pulse", "pulse_cut"):
         return None if ins[0][2] else (ins[0][1],)
-    if what == "or":
+    if what in ("or", "any"):
         return None if any(neg for _p, _s, neg in ins) else tuple(s for _p, s, _n in ins)
     if what == "and":
         free = []
@@ -224,7 +237,9 @@ def reasons(net, values, signal: int) -> list:
         for at in level:
             number = net.maker.get(at)
             block = net.blocks[number] if number is not None else None
-            if block is None or lb.kind(block) in ("opaque", "plant", "terminal"):
+            what = lb.kind(block) if block is not None else "plant"
+            if what in ("opaque", "plant", "terminal") or (
+                    what in lb.TAKES_TIME and all(values[s] is not None for _p, s, _n in block.ins)):
                 out.append(at)
                 continue
             for _pin, source, _neg in block.ins:
@@ -235,8 +250,32 @@ def reasons(net, values, signal: int) -> list:
     return out[:_LEAVES]
 
 
+def behind(net, values, signal: int) -> tuple:
+    """The named signals that give a signal its value, nearest first: of a gate only the
+    inputs that decide it."""
+    out, seen, level = [], {signal}, [signal]
+    while level and len(out) < _LEAVES:
+        ahead = []
+        for at in level:
+            number = net.maker.get(at)
+            for _pin, source, inverted in net.blocks[number].ins if number is not None else ():
+                what, here = lb.kind(net.blocks[number]), values[source]
+                if source in seen or here is None or what in ("and", "or") and (
+                        lb.flip(here) if inverted else here) != values[at]:
+                    continue
+                seen.add(source)
+                (out if net.name(source) else ahead).append(source)
+        level = ahead
+    return tuple(f"{net.name(s)} = {_value(values[s])}" for s in out[:_LEAVES])
+
+
 def label(net, signal: int) -> str:
-    return net.name(signal) or net.ref(signal)
+    """A signal's name; a net without one, by what makes it and the sheet it is on."""
+    if net.name(signal):
+        return net.name(signal)
+    block = net.blocks[net.maker[signal]] if signal in net.maker else None
+    what = _NAMELESS.get(lb.kind(block), "an unnamed signal") if block is not None else "an unnamed signal"
+    return f"{what} on {net.sheet_label(signal)}"
 
 
 class _Outward:
@@ -278,11 +317,14 @@ def _outward(net) -> _Outward:
 
 # ── carrying out the steps ───────────────────────────────────────────────────
 
+def _set_out(model: Model):
+    return logic_sim.Run(model.net, model.start, model.place, model.rules, model.ramps, model.lags, model.follows)
+
+
 def _run(model: Model, steps, horizon: float, skip=()) -> tuple:
     """(the run, its step lines, the findings the steps themselves gave). A signal in
     `skip` is not held against the logic: the run without the hold."""
-    run = logic_sim.Run(model.net, model.start, model.place, model.rules)
-    lines, findings = [], []
+    run, lines, findings = _set_out(model), [], []
     for step in sorted(steps, key=lambda s: s.at):
         run.until(step.at)
         done = _perform(run, step, model.net, lines, findings)
@@ -302,7 +344,8 @@ def _perform(run, step: Step, net, lines: list, findings: list) -> bool:
     """Whether the logic lets the step through; what it says either way."""
     opposed = [n for n in step.needs if run.values[n.signal] not in (None, n.value)]
     if opposed:
-        why = tuple(n.text for n in opposed)
+        why = tuple(n.text + (f" ({', '.join(behind(net, run.values, n.signal))})" if n.why else "")
+                    for n in opposed)
         lines.append(Line(step.at, BLOCKED, f"{step.text}: not carried out", opposed[0].signal, why,
                           listed=True))
         findings.append(Finding(BLOCKED, f"{step.text}: the DCS refuses it", step.at,
@@ -376,7 +419,13 @@ def _told(run, model: Model):
         if before is None and kind not in _ACTS:
             continue                             # it may have been so all along
         said.add((index, text))
-        yield index, change, text, kind
+        yield index, change, text.format(_then(run, watch.figure, index)) if watch.figure >= 0 else text, kind
+
+
+def _then(run, signal: int, index: int) -> str:
+    """The value a signal had when change `index` came."""
+    value = next((c.new for c in reversed(run.changes[:index + 1]) if c.signal == signal), run.start.values[signal])
+    return "not known" if value is None else f"{value:.0f}"
 
 
 def _timeline(run, model: Model) -> list:
@@ -398,13 +447,25 @@ def _timeline(run, model: Model) -> list:
     return [line for _index, line in told] + [_group(at, kind, items) for (at, kind), items in groups.items()]
 
 
+def _read_out(run, model: Model, lines: list) -> list:
+    """The lines with what the gauge read at each; the lines are in order of time."""
+    if not model.gauge:
+        return lines
+    signal, unit = model.gauge
+    moves, value, out = [c for c in run.changes if c.signal == signal], model.start.values[signal], []
+    for line in lines:
+        while moves and moves[0].at <= line.at:
+            value = moves.pop(0).new
+        out.append(replace(line, reads="" if value is None else f"{value:.0f} {unit}"))
+    return out
+
+
 def _group(at: float, kind: str, items: list) -> Line:
     said = tuple(dict.fromkeys(text for _s, text in items))
-    what = "alarm" if kind == ALARM else "command to other equipment"
+    what = "alarm" if kind == ALARM else "command"
     if len(said) == 1:
         return Line(at, kind, f"{what.capitalize()}: {said[0]}", items[0][0])
-    plural = "alarms" if kind == ALARM else "commands to other equipment"
-    return Line(at, kind, f"{len(said)} {plural}", items[0][0], said, listed=True)
+    return Line(at, kind, f"{len(said)} {what}s", items[0][0], said, listed=True)
 
 
 def _effects(run, model: Model, steps=()) -> dict:
@@ -415,6 +476,15 @@ def _effects(run, model: Model, steps=()) -> dict:
         if kind in _ACTS and not _meant(run, index, steps):
             out.setdefault(change.signal, (index, text))
     return out
+
+
+def _by_itself(run, model: Model, steps) -> list:
+    """What the DCS moves without a trip, each once."""
+    first = {}
+    for index, change, text, kind in _told(run, model):
+        if kind == AUTO and not _meant(run, index, steps):
+            first.setdefault(text, Finding(AUTO, text, change.at, change.signal, _way(run, index)))
+    return list(first.values())
 
 
 def _meant(run, index: int, steps) -> bool:
@@ -440,7 +510,7 @@ def _held_off(model: Model, steps, horizon: float, had: dict) -> list:
     for signal, value in held:
         if value not in (0, 1):
             continue
-        run = logic_sim.Run(model.net, model.start, model.place, model.rules)
+        run = _set_out(model)
         run.at(1.0, signal, 1 - value, hold=True, forced=True)
         run.until(horizon)
         lost = [text for _index, text in _effects(run, model).values() if text not in kept[signal]]
@@ -453,11 +523,11 @@ def _held_off(model: Model, steps, horizon: float, had: dict) -> list:
 def _undecided(run, model: Model) -> list:
     """The trips and runbacks the run left open at any time, if only for a moment: a
     trip that cannot be excluded for three seconds cannot be excluded."""
-    net, came = model.net, {s: index for s, (index, _text) in _effects(run, model).items()}
+    net, came = model.net, {s: run.changes[index].at for s, (index, _text) in _effects(run, model).items()}
     out, said = {}, set()
 
     def add(watch, at: float, why: list) -> None:
-        text = watch.on if watch.kind in _ACTS else watch.off
+        text = (watch.on if watch.kind in _ACTS else watch.off).replace("{}", "not known")
         if text and text not in said:
             said.add(text)
             out.setdefault(tuple(label(net, s) for s in why), []).append((at, text, watch.signal))
@@ -467,7 +537,7 @@ def _undecided(run, model: Model) -> list:
         if model.start.values[watch.signal] is None:
             add(watch, 0.0, reasons(net, model.start.values, watch.signal))
     for index, change, watch, _before in _seen(run, model):
-        if watch in ends and change.new is None and index < came.get(watch.signal, index + 1):
+        if watch in ends and change.new is None and change.at < came.get(watch.signal, inf):
             add(watch, change.at, _doubt(run, index))
     return [Finding(UNKNOWN, "Not decided: " + "; ".join(text for _at, text, _s in items),
                     min(at for at, _text, _s in items), items[0][2], why)
@@ -513,6 +583,7 @@ def check(model: Model, steps, horizon: float = 600.0) -> Result:
     had = _effects(run, model, steps)
     findings += [Finding(EFFECT, text, run.changes[index].at, signal, _way(run, index))
                  for signal, (index, text) in had.items()]
+    findings += _by_itself(run, model, steps)
     findings += _held_off(model, steps, horizon, had)
     findings += _undecided(run, model)
     findings += _misfits(model)
@@ -520,6 +591,6 @@ def check(model: Model, steps, horizon: float = 600.0) -> Result:
     if model.remarks:
         findings += model.remarks(run)
     findings.sort(key=lambda f: (_ORDER.index(f.kind), f.at))
-    lines = sorted(lines + _timeline(run, model), key=lambda line: line.at)
+    lines = _read_out(run, model, sorted(lines + _timeline(run, model), key=lambda line: line.at))
     first = findings[0].kind if findings and findings[0].kind != NOTE else CLEAR
     return Result(first, findings, lines, run, model)

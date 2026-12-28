@@ -12,6 +12,7 @@ left unknown rather than guessed. Qt-free.
 """
 from __future__ import annotations
 
+from math import inf
 from statistics import median
 
 from core.logic_net import ANY
@@ -66,6 +67,16 @@ _VARIABLE = {
 
 _SUM_BITS = {"405F", "4060", "4061", "4062", "4063"}
 _CURVE = "4035"
+_LIMITS = {"4053": min, "4055": max}     # a high and a low limit, parameter 2
+# Rate limiters: switch pin (at 0 the input passes), input pin, rates up and down in units
+# a second, and whether those are pins or parameters.
+_RAMPS = {"4057": (1, 2, (2, 3), False), "4059": (None, 1, (2, 3), False),
+          "405A": (1, 2, (3, 4), True), "405C": (None, 1, (2, 3), True)}
+_NO_LIMIT = 9999.0                   # a rate the design writes for none: it passes any signal within a second
+_DEAD_TIME = "405E"                  # set in cycles of the controller (parameters 2 and 3, multiplied)
+_CYCLE = (0.1, 0.5)                  # s, the shortest and the longest: Hardware Specification for DCS,
+                                     # VP1-C-L2-I-GEN-00012, p. 38; no database gives a controller's own
+TAKES_TIME = ("ramp", "dead_time")
 _MATHS = {
     **dict.fromkeys(("401A", "401B", "401C"), lambda a, b: a + b),
     **dict.fromkeys(("4021", "4022", "4023", "4024", "4025", "4026"), lambda a, b: a - b),
@@ -76,6 +87,7 @@ _MATHS = {
     "4020": lambda a, b, c: (a + b + c) / 3,
     **dict.fromkeys(("4042", "4043", "4044"), max),
     **dict.fromkeys(("4045", "4046", "4047"), min),
+    "4054": min, "4056": max, "4067": max, "4068": min,
     "4064": abs, "4079": lambda a: -a, "4069": lambda a, b, c: median((a, b, c)),
 }
 
@@ -97,10 +109,10 @@ def _known_kinds() -> dict:
     for codes, kind in ((_PASS, "pass"), (_TRANSFERS, "transfer"), (_COMPARE, "compare"),
                         (_POINTS, "point"), (_BUTTONS, "button"), (_SELECT, "select"),
                         (_PLANT, "plant"), (_TERMINAL, "terminal"), (_FIXED, "alarm"), (_VARIABLE, "alarm"),
-                        (_SUM_BITS, "sum_bits"), (_MATHS, "maths")):
+                        (_SUM_BITS, "sum_bits"), (_MATHS, "maths"), (_LIMITS, "limit"), (_RAMPS, "ramp")):
         kinds.update(dict.fromkeys(codes, kind))
-    kinds.update({ANY: "or", _TWO_OF_THREE: "2oo3", _SWITCH: "setting", _CONSTANT: "setting",
-                  _CURVE: "curve"})
+    kinds.update({ANY: "any", _TWO_OF_THREE: "2oo3", _SWITCH: "setting", _CONSTANT: "setting",
+                  _CURVE: "curve", _DEAD_TIME: "dead_time"})
     return kinds
 
 
@@ -116,6 +128,32 @@ def delay(block, pins: dict):
     _what, unit = TIMERS[block.code]
     set_to = pins.get(2) if block.code in _TIME_ON_PIN else number(block.par.get("2", ""))
     return None if set_to is None else set_to * unit
+
+
+def dead_time(block):
+    """The shortest and the longest a dead time can be, in seconds; None when its setting is not known."""
+    cycles, times = (number(block.par.get(p, "")) for p in "23")
+    return None if cycles is None or times is None else tuple(cycles * times * cycle for cycle in _CYCLE)
+
+
+def set_rates(block) -> bool:
+    """Whether the rates of a rate limiter are settings, and not signals that may change."""
+    return not _RAMPS[block.code][3]
+
+
+def ramp(block, pins: dict) -> tuple:
+    """(where a rate limiter is going, its rate up, its rate down); None for what is
+    not known. Switched off, or set to no limit, it goes there at once: an endless rate."""
+    switch, source, rates, on_pins = _RAMPS[block.code]
+    on = 1 if switch is None else pins.get(switch)
+    if on is None:
+        return None, None, None
+    if on == 0:
+        return pins.get(source), inf, inf
+    up, down = (pins.get(r) if on_pins else number(block.par.get(str(r), "")) for r in rates)
+    if None not in (up, down) and min(up, down) >= _NO_LIMIT:
+        up = down = inf
+    return pins.get(source), up, down
 
 
 # ── gates ────────────────────────────────────────────────────────────────────
@@ -136,10 +174,21 @@ def flip(value):
     return None if value is None else 1 - value
 
 
+def _any_sent(values):
+    """A signal several controllers send: a contact is on when any of them has it on, a
+    measurement is known while they agree."""
+    if all(value in (0, 1, None) for value in values):
+        return any_of(values)
+    return values[0] if len(set(values)) == 1 else None
+
+
 def _two_of_three(values):
     if values.count(1) >= 2:
         return 1
     return 0 if values.count(0) >= 2 else None
+
+
+_GATHER = {"and": all_of, "or": any_of, "any": _any_sent, "2oo3": _two_of_three}
 
 
 def latch(first: str, setting, reset, held):
@@ -228,8 +277,8 @@ def _value_pin(block) -> int:
 def _one(block, what: str, pins: dict, held):
     """The value of a block's first output, for the kinds that have no time in them."""
     values = list(pins.values())
-    if what in ("and", "or", "2oo3"):
-        return {"and": all_of, "or": any_of, "2oo3": _two_of_three}[what](values)
+    if what in _GATHER:
+        return _GATHER[what](values)
     if what == "not":
         return flip(values[0]) if values else None
     if what == "xor":
@@ -271,6 +320,9 @@ def _number_out(block, what: str, pins: dict):
         return sum(gain * value for gain, value in zip(gains, pins.values()))
     if what == "curve":
         return _curve(block.par, pins.get(1))
+    if what == "limit":
+        value, limit = pins.get(1), number(block.par.get("2", ""))
+        return None if value is None or limit is None else _LIMITS[block.code](value, limit)
     if what == "maths":
         values = [pins[pin] for pin in sorted(pins)]
         try:
@@ -286,7 +338,8 @@ def output(block, pins: dict, held) -> dict:
     """{signal: value} a block makes at once. `held(signal)` is what it made before.
     The levels of an alarm and the output of a timer wait, so they are not here."""
     what = kind(block)
-    if not block.outs or what in ("opaque", "plant", "terminal", "button") or block.code in TIMERS:
+    if (not block.outs or what in ("opaque", "plant", "terminal", "button", *TAKES_TIME)
+            or block.code in TIMERS):
         return {}
     first = _value_pin(block)
     made = dict(block.outs)
@@ -341,11 +394,11 @@ def inputs_from(block, pins: dict, out) -> dict:
     what = kind(block)
     if what == "and":
         return _last_one(pins, out, 1)
-    if what == "or":
+    if what in ("or", "any") and out in (0, 1):
         return _last_one(pins, out, 0)
     if what == "not":
         return {pin: flip(out) for pin in pins}
-    if what in ("pass", "point", "on_delay", "off_delay"):
+    if what in ("pass", "point", "on_delay", "off_delay", "dead_time"):
         return {1: out}
     if what.startswith("latch_"):
         return _latch_inputs(what[6:], pins, out)

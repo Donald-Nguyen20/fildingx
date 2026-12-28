@@ -166,7 +166,8 @@ _MODE_HELP = {
     "Trend Data":  ("Draw exported trends with their alarm and trip levels, and "
                     "have them analysed", ""),
     "Check Proposal": ("Say in your own words what you want to do. It is tried on the DCS "
-                       "logic: what trips, runs back or is refused (feedwater pumps)",
+                       "logic: what trips, runs back or is refused (feedwater pumps, "
+                       "mills, Hold, load changes)",
                        "Describe the proposal… e.g. run all three feed pumps at 600 MW "
                        "(Enter to send)"),
     "Web Ask":     ("Answers from the internet, not from the document DB, each with "
