@@ -201,8 +201,7 @@ def ocr_model(which):
 # ── Words of the DCS signal names ─────────────────────────────────
 # What the DCS names' abbreviations stand for in English and Vietnamese
 # (core/signal_names.py). spellings.txt is written by hand. plant_abbreviations.txt
-# is Attachment 1 of a plant document, so it is not in git: a fresh clone has to
-# be given it, and works a little less well without.
+# is the plant's own list; without it names are found a little less well.
 DCS_WORDS = {"spellings": "spellings.txt",
              "plant_abbreviations": "plant_abbreviations.txt"}
 

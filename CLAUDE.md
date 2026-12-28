@@ -21,7 +21,7 @@ python Finding9.py                    # run the app; no CLI arguments; Ctrl+C is
 
 OCR recognises text with PP-OCRv6 medium and the English PP-OCRv4 together (`core/CLAUDE.md`, OCR): three files in `models/ocr/` (84 MB, gitignored — `paths.OCR_MODEL_FILES` says where they come from). A fresh clone has to fetch them; without v6 the v4 one reads alone, without either OCR falls back to RapidOCR's bundled Chinese recogniser, which runs English words together, and Create DB's OCR notice names what is missing. The build ships them with `--add-data "models/ocr;models/ocr"`.
 
-`dcs_words/plant_abbreviations.txt` is another file a fresh clone has to be given: Attachment 1 of a plant document, gitignored. Without it signals are still found by name, a little less well (`core/CLAUDE.md`, "Finding a signal by its name").
+`dcs_words/plant_abbreviations.txt` is Attachment 1 of a plant document, and in git by the user's decision of 2026-12-28; that covers this one list, no other plant document. Without it signals are still found by name, a little less well (`core/CLAUDE.md`, "Finding a signal by its name").
 
 **There is no test suite, no linter and no packaging config.** No `pytest`, `pyproject.toml`, `setup.cfg` or `tox.ini` exists anywhere in the tree. Do not invent a test command. The two checks actually used here are:
 
