@@ -49,6 +49,8 @@ LINK_SCHEME = "logic:"
 #
 # One line per node, two spaces of indent per level, as logic_query._render
 # writes it:   [NOT ]HEAD  label[  @sheet][  [setting]][  [note]][  (through a, b 3s)]
+# and, in what the agent is given, the input's address after that ("  #01|1127|09"),
+# which is for its next command and is taken off before the lines are read (`plain`).
 # HEAD never contains two spaces in a row; a label may ("C-NET       FAILURE"),
 # so the head is split off at the first double space and the annotations are
 # taken off the end. A line right under a "via BLOCK" line is one of that
@@ -61,6 +63,7 @@ _NOTES = {"depth limit reached": "depth limit", "loop": "loop"}
 _VIA_RE = re.compile(r"  \(through (.+)\)$")
 _BRACKET_RE = re.compile(r"  \[([^\[\]]*)\]$")
 _SHEET_RE = re.compile(r"  @(\S.*)$")
+_ADDRESS_RE = re.compile(r"  #[^|#\n]+\|\d+\|\S+[ \t]*$", re.M)
 _SR_RE = re.compile(r"^SR \(priority=(\w+)\)$")
 _CONST_RE = re.compile(r"^CONST=(-?\d+)$")
 _COMPARE_RE = re.compile(r"^COMPARE (\S+)$")
@@ -218,6 +221,11 @@ def _parse_group(lines: list[str]) -> Node | None:
     return root
 
 
+def plain(text: str) -> str:
+    """An outline without the addresses that end its inputs' lines."""
+    return _ADDRESS_RE.sub("", (text or "").replace("\r", ""))
+
+
 def parse(text: str) -> list[Diagram] | None:
     """The diagrams in one fenced block, or None if it is not a logic tree.
 
@@ -226,7 +234,7 @@ def parse(text: str) -> list[Diagram] | None:
     beside the text it replaced would show less than the text did.
     """
     groups: list[list[str]] = [[]]
-    for ln in (text or "").replace("\r", "").split("\n"):
+    for ln in plain(text).split("\n"):
         if ln.strip():
             groups[-1].append(ln.rstrip())
         elif groups[-1]:
@@ -1231,7 +1239,7 @@ def lookup(href: str):
 
 def chat_html(lines: list[str], max_width: float, dpr: float) -> str | None:
     """HTML for a fenced block, if it is a logic tree; None leaves it as text."""
-    source = "\n".join(lines)
+    source = plain("\n".join(lines))
     diagrams = parse(source)
     if not diagrams:
         return None

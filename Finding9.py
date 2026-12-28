@@ -41,7 +41,8 @@ pyinstaller --noconfirm --clean --onedir --windowed --name "Finding9.7.4" "Findi
   --collect-submodules openpyxl --hidden-import=requests `
   --hidden-import=pytesseract --hidden-import=PIL `
   --add-data "DATABRAIN.md;." `
-  --add-data "ui/dcs_logic/*.json;ui/dcs_logic"
+  --add-data "ui/dcs_logic/*.json;ui/dcs_logic" `
+  --add-data "dcs_words;dcs_words"
 
   # Nuitka: double-click build_nuitka.bat (asks CPU or GPU, then the name), or:
   # Nuitka, CPU -> build_nuitka\<release name>\   (asks for the name)
@@ -166,6 +167,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
     if paths.is_frozen():
         _brain = os.path.join(paths.bundle_dir() or paths.APP_DIR, "DATABRAIN.md")
         _ocr = [paths.ocr_model(_k) for _k in paths.OCR_MODEL_FILES]
+        _words = [paths.dcs_words(_k) for _k in paths.DCS_WORDS]
         _web = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
         # The chrome.exe Playwright will launch, as Playwright itself names it:
         # a build once shipped the Chromium folder with no .exe or .dll in it.
@@ -178,6 +180,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
         for _k, _p, _ok in (("program_exe", paths.program_exe(), os.path.isfile(paths.program_exe())),
                             ("DATABRAIN.md", _brain, os.path.isfile(_brain)),
                             ("ocr_models", ", ".join(_p or "missing" for _p in _ocr), all(_ocr)),
+                            ("dcs_words", ", ".join(_p or "missing" for _p in _words), all(_words)),
                             ("ms-playwright", _web, os.path.isdir(_web)),
                             ("chromium", _chrome, os.path.isfile(_chrome))):
             _report[_k] = ("ok " + _p) if _ok else f"FAIL: not found ({_p or 'unset'})"

@@ -37,8 +37,9 @@ from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
 from ui.claude_assistant import (answer_check, attachments, chat_render, citations,
-                                 copilot, file_edit, form_fill, history, new_files,
-                                 proposal_ask, tool_steps, trend_chart, web_research)
+                                 copilot, file_edit, form_fill, history, near_signals,
+                                 new_files, proposal_ask, tool_steps, trend_chart,
+                                 web_research)
 from ui.claude_assistant.conversation import Conversation
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
 from ui.claude_assistant.edit_dialog import EditDialog
@@ -184,6 +185,7 @@ _MODE_TILE = {"chat": "Ask", "diagnose": "Diagnose", "report": "Diagnose",
 # (prefix, icon) of the buttons that put an instruction in front of a question,
 # so the history list can show the icon in its place.
 _PREFIX_ICONS = tuple((prefix, emoji) for emoji, _i, _l, prefix, _m in _ACTIONS if prefix)
+_FIND_DOCS = next(prefix for _e, _i, label, prefix, _m in _ACTIONS if label == "Find Docs")
 
 # A panel mode ends its answer with a ```json``` block that the panel (or the
 # .docx it renders) shows in full; the chat leaves that block out once it parses.
@@ -529,6 +531,8 @@ class ClaudeAssistantWidget(QWidget):
         self._asked = 0.0            # when, for the time beside "Working…"
         self._db_path: str = ""
         self._dcs_folder: str = ""   # DCS logic databases (one .db per controller)
+        self._signal_map: str = ""   # the map of its signal names, once it is there
+        self._map_maker: near_signals.MapMaker | None = None
         self._base_path: str = ""    # the folder the DB's file paths are relative to
         self._index = citations.DocIndex()     # the DB's files by document code
         self._viewer: PageViewer | None = None
@@ -1315,6 +1319,27 @@ class ClaudeAssistantWidget(QWidget):
         self._show_dcs_status(path, count)
         if persist:
             _save_choice("dcs_folder", path)
+        self._signal_map = ""
+        self._make_signal_map()
+
+    def _make_signal_map(self) -> None:
+        """Get the map of the folder's signal names ready, off the UI thread. One at a time:
+        a folder picked meanwhile is taken up when the last one is through."""
+        if self._dcs_folder and self._map_maker is None:
+            self._map_maker = near_signals.MapMaker(self._dcs_folder, self)
+            self._map_maker.done.connect(self._on_signal_map)
+            self._map_maker.start()
+
+    def _on_signal_map(self, folder: str, path: str, error: str) -> None:
+        self._map_maker.deleteLater()
+        self._map_maker = None
+        if folder != self._dcs_folder:
+            self._make_signal_map()
+            return
+        self._signal_map = path
+        if error:
+            self._lbl_dcs.setToolTip(self._lbl_dcs.toolTip()
+                                     + f"\nNo map of its signal names: {error}")
 
     def _show_dcs_status(self, path: str, count: int) -> None:
         if not path:
@@ -1973,6 +1998,7 @@ class ClaudeAssistantWidget(QWidget):
             options = make_options(system_prompt=system, db_path=self._db_path,
                                    dcs_folder=self._dcs_folder, read_paths=read,
                                    new_files=mode == "chat")
+        near = self._near_signals(mode)
         self._cut_off = False
         talk = self._talks["web" if mode == "web" else "db"]
         self._turn["talk"] = talk
@@ -1984,15 +2010,25 @@ class ClaudeAssistantWidget(QWidget):
         edits = file_edit.prompt_block(attached) if mode == "chat" else ""
         scripts = zoom and mode == "chat"
         whole = talk.lead(False) + prompt + attachments.prompt_block(
-            attached, zoom, scripts=scripts, made=self._made) + edits
+            attached, zoom, scripts=scripts, made=self._made) + edits + near
         if talk.session:
             options.resume = talk.session
             prompt = talk.lead(True) + prompt + attachments.prompt_block(
-                attached, zoom, talk.files, scripts, self._made) + edits
+                attached, zoom, talk.files, scripts, self._made) + edits + near
         else:
             prompt = whole
         talk.files.update(a.source for a in attached)
         self._run_agent(prompt, options, whole, talk)
+
+    def _near_signals(self, mode: str) -> str:
+        """The DCS signals nearest to the question, for the agent to start from. None for the
+        web, a list of documents, or an answer gone on with: those words name nothing."""
+        question = self._turn["question"]
+        if mode == "web" or self._cut_off or question.startswith(_FIND_DOCS):
+            return ""
+        for prefix, _icon in _PREFIX_ICONS:
+            question = question.removeprefix(prefix)
+        return near_signals.block(self._signal_map, question)
 
     def _web_options(self, system: str):
         """Options for web research: the two web tools and nothing else.

@@ -48,6 +48,17 @@ python ocr_bench.py --docs "<folder of PDFs>" --sheet "<P&ID.pdf>=<drawing no>" 
 
 The page choice is kept in `ocr_bench_set.json` (gitignored) so runs compare like with like. On an RTX 4060 the last measurement (2026-12-25, PP-OCRv6 with v4) was A4 98.7% at 1.4 s a page and A3 97.0% at 3.9 s; PP-OCRv4 alone read 98.2% at 0.7 s and 93.9% at 2.0 s. Three P&IDs at 600 dpi gave 159 of their 159 tags. Differences under about 10% in time are run-to-run noise.
 
+## Finding a signal by its name
+
+DCS names are clipped English ("MILL C SHUT DN CMPLT"), so a question in Vietnamese, or in whole words, shares no piece of text with the name it means. `signal_map.py` holds every distinct name of a DCS folder in a file of its own, `dcs_map_<hash>.db` in `DATA_DIR`, made from the index in some seconds and only read after that. The design databases are never touched.
+
+- `signal_names.py` turns a name and a question into **one spelling**: `dcs_words/spellings.txt` (written by hand: DCS spellings | English | Vietnamese; add a line there when a question misses) and `plant_abbreviations.txt` (the plant's own list, not in git). The map then compares whole words and every three characters in a row, on the text as written and in the one spelling, and takes the better of the two.
+- **Vietnamese is read with its accents where the user typed them**: "cảm biến" is not "cấm", "tại" is not "tải". A word typed without them fits any.
+- The file's name carries what it was made from (index, word lists, `RULES`), so a changed list makes a new map by itself. Raise `RULES` when what the map holds changes.
+- It compares names, not meanings: "NOT TRIP" comes beside "TRIP", and a question about several things is answered for the one that weighs most, or for none when it is long (Data Brain asks its parts one by one, `near_signals._nearest`). What a signal does is always read in the logic.
+
+Measured on 147 questions whose signal is known (64 the word list was tuned on, 63 held out, 20 on the mills): the signal came first in 79-94% (mills 70%) and in the first ten in 98% (mills 90%); a search for the words as written had it in 2 of 147. Measure a change on questions the list was not tuned on.
+
 ## Running the DCS logic
 
 `core/dcs_follow.py` reads the logic behind one signal; the modules here run all of it, so that an operating proposal can be tried on it (Data Brain's *Check Proposal*, `ui/claude_assistant/CLAUDE.md`). No LLM takes part in the check: what a proposal does is the logic's own answer. In Data Brain the agent only turns the user's words into cases and tells what came back.

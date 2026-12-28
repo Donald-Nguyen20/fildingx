@@ -21,6 +21,8 @@ python Finding9.py                    # run the app; no CLI arguments; Ctrl+C is
 
 OCR recognises text with PP-OCRv6 medium and the English PP-OCRv4 together (`core/CLAUDE.md`, OCR): three files in `models/ocr/` (84 MB, gitignored — `paths.OCR_MODEL_FILES` says where they come from). A fresh clone has to fetch them; without v6 the v4 one reads alone, without either OCR falls back to RapidOCR's bundled Chinese recogniser, which runs English words together, and Create DB's OCR notice names what is missing. The build ships them with `--add-data "models/ocr;models/ocr"`.
 
+`dcs_words/plant_abbreviations.txt` is another file a fresh clone has to be given: Attachment 1 of a plant document, gitignored. Without it signals are still found by name, a little less well (`core/CLAUDE.md`, "Finding a signal by its name").
+
 **There is no test suite, no linter and no packaging config.** No `pytest`, `pyproject.toml`, `setup.cfg` or `tox.ini` exists anywhere in the tree. Do not invent a test command. The two checks actually used here are:
 
 ```bash
@@ -37,7 +39,7 @@ The app is normally running live under the VS Code debugger while you work — n
 ```bash
 python db_query.py "<db path>" "SELECT ..."       # SELECT only; opens file:...?mode=ro
 python logic_query.py cpus  <dcs_folder>
-python logic_query.py find  <dcs_folder> <signal>
+python logic_query.py find  <dcs_folder> "<words>" [how many]   # the nearest signal names, asked in Vietnamese, English or DCS spelling
 python logic_query.py why   <dcs_folder> <signal>   # what makes this signal go true
 python logic_query.py tree  <dcs_folder> <signal> [depth] [inputs]   # the logic behind it, read on across sheets
 python logic_query.py uses  <dcs_folder> <signal> [depth]   # what it does, and what holding it at 1 or 0 forces
@@ -51,7 +53,7 @@ python proposal_check.py "<dcs folder>" "<case>" ["<case>" ...]        # try an 
 
 Three more serve the files the agent makes (`ui/claude_assistant/CLAUDE.md`): `work_script.py "<script>"` runs a script it wrote, with `paths.DATABRAIN_WORK` as the only folder it can write to, `file_pages.py "<file>"` shows it the pages of a file there, and `logic_image.py "<dcs folder>" "<signal|ref>" [inputs] [--mark "a; b"] [--landscape]` draws a signal's logic for a page. Data Brain's shell runs these eight and nothing else, so a new helper goes into `paths.HELPERS`.
 
-Each prints exactly one JSON object on stdout; failures print `{"error": ...}` and exit non-zero. Signals are addressed by name or by `ref` = `"<db file>|<sheet>|<net>"`.
+Each prints exactly one JSON object on stdout; failures print `{"error": ...}` and exit non-zero. Signals are addressed by name or by `ref` = `"<db file>|<sheet>|<net>"`, where the file may be written as the first word of its name (`01|1127|09`), as `tree` writes it at the end of each input's line. A result is one line of compact JSON; put `| python -m json.tool` behind it to read it yourself.
 
 A packaged build ships no `python.exe`, so `python db_query.py …` cannot run there. The exe dispatches the scripts itself: `Finding9.py` checks for `--db-query` / `--logic-query` / `--page-image` / `--tag-card` / `--work-script` / `--file-pages` / `--logic-image` / `--proposal-check` (`paths.HELPERS`) before Qt is imported and hands the remaining arguments to the same `main()`, and the literal imports in that block are also what makes PyInstaller bundle them. **Prompts must build the command from `paths.db_query_cmd()` / `paths.logic_query_cmd()` / `paths.page_image_cmd()` / `paths.tag_card_cmd()` / `paths.work_script_cmd()` / `paths.file_pages_cmd()` / `paths.logic_image_cmd()` / `paths.proposal_check_cmd()`**, never spell out `python db_query.py`, or they break in the frozen app. From source the first two return the `python …` form, so the scripts stay usable on their own; the others name the running interpreter instead, because they need PyMuPDF, Pillow and more. `page_image.py` writes its PNG to `paths.DATABRAIN_SCRATCH` (system temp), the folder the agent's `Read` gate opens.
 
@@ -124,6 +126,8 @@ It is a verbatim copy of `T_Designer_Lite/core`, kept unmodified so upstream fix
 **`core/dcs_follow.py` reads on where `cond_tree` stops** (Qt-free; `read` is behind `tree`, `uses` behind `uses`). A net made elsewhere is written with its sheet's code ("HA104C-08"), and so is one of the twin controller ("BNB700-03", BMS_B's, read by BMS_A): all but two of Unit 1's 2,295 such nets lead to one sheet each. A register ("DR3501") or a hard-wired contact ("DI1511") is matched by name with the controller that sends it, never by tag. What it knows of blocks `logic_sem.json` leaves out: alarm points that pass pin 1 on, operator buttons (LBP*: the side is parameter n+2), 2-out-of-3, and the transfers T / Tb, whose output is pin 2 while pin 1 is at 1 and pin 3 while it is at 0 (6F6S0280, p. 120). `uses` works out with every other input unknown what a signal held at 1 or 0 forces, and does not read on from what it does not decide. `curves` gives the function generators behind a comparator and the switch that selects each: the load at which the pulveriser executive stops the fourth mill is 465 MW with the load hold on and 537 MW with it off, and neither figure stands in a comparator. Two sheets can hand a net to each other; the walk keeps the way it came (`inside`), or it never ends. Check a change on random signals of every controller (some thousands take a minute), as well as on the ones you know.
 
 **`core/logic_net.py`, `logic_blocks.py`, `logic_sim.py` and `proposal.py` run the logic instead of reading it**, all controllers together and in time, for Data Brain's *Check Proposal* (`core/CLAUDE.md`, "Running the DCS logic"). `feed_pumps.py` is the one system described so far, and `proposal_case.py` the one line a proposal is written in, for the agent, the helper and the window alike.
+
+**`core/signal_map.py` finds a signal by what the user calls it** (`core/CLAUDE.md`, "Finding a signal by its name"): it is behind `logic_query.py find`, its `did_you_mean`, and the signals Data Brain is given with a question. DB Search's *Logic in the DCS* group and the proposal window still go through `cmd_find`, which wants a piece of the name as written.
 
 The importer, the Qt UI, the symbol geometry and the simulators were deliberately left behind. Entry points `logic_query.py` uses: `project_index.find`, `cond_tree.formula` / `build` / `blockers`, `signal_graph.trace_project`.
 

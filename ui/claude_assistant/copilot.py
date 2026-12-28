@@ -47,7 +47,11 @@ Query it ONLY through this command (read-only):
 
   {logic_query_cmd()} <command> "{dcs_folder}" <args>
 
-  find  "<text>"            search signal names across every controller
+The folder comes right after the command, before anything else, `find` included.
+
+  find  "<words>" [how many]  the signals whose names are nearest to the words, best
+                            first: English, Vietnamese or the drawings' abbreviations,
+                            in any order
   why   "<signal>"          one-line cause, e.g. AND( a, /b )
   tree  "<signal>" [depth] [inputs]   what makes that signal, read on across sheets
   uses  "<signal>" [depth]  what that signal does: everything it reaches, and what
@@ -57,7 +61,8 @@ Query it ONLY through this command (read-only):
 
 RULES
 - Address signals BY NAME, as the drawings word them (e.g. "ALL CWP RUN",
-  "PULV A PRG STRT PERMIT", "MFT"). Start with `find` when unsure of the wording.
+  "PULV A PRG STRT PERMIT", "MFT"). Start with `find` when unsure of the wording, and
+  give it one thing at a time: "stop mill C", not the whole question.
 - Do NOT look logic up by KKS tag. A KKS tag sits on an I/O block, not on a
   gate, so it answers "via <block>" and tells you nothing. Use the document DB
   for tags, this for signal names.
@@ -69,10 +74,15 @@ RULES
 - `tree` reads on, nearest the signal first, until it holds 24 inputs. The third
   argument says how many: `tree "<signal>" 40 60` reads further, `tree "<signal>" 40 0`
   stays on the signal's own sheet. `@113-35` after a name is the sheet that makes it,
-  with the controller's name when it is another one: that is the sheet to cite.
+  with the controller's name when it is another one: that is the sheet to cite. An
+  input without one is on the sheet of the gate it feeds.
+- `#01|1127|09` at the end of an input's line is its address: give `01|1127|09` in place
+  of a name, to `tree`, `uses` or `why`, to read on from there. An input that stands
+  several times has it on the first line only. It is for you: cite the `@` sheet, never
+  the address.
 - A cross-reference still in the tree is a signal whose own logic you have NOT read.
-  Run `tree` on its `ref` from `inputs` before you say what decides it, or that
-  something plays no part in it.
+  Run `tree` on its address before you say what decides it, or that something plays no
+  part in it.
 - `operator button  10CJA10EE071 UNT LD DMD HOLD  [ON]` is a button on the operator's
   screen, with the side that is pressed. Give its tag and name. How it stands today is
   not in the files: write "when it is ON".
@@ -87,11 +97,12 @@ RULES
   their points ("465 -> 3, 466 -> 4" steps at 465) and, in `when`, the switch that puts
   each one in. The threshold an operator knows is there, not in the COMPARE's bracket,
   and a button can move it: give both values and which state has which.
-- NOTHING FOUND IS NOT "NO SUCH LOGIC". `find` matches the designers' own English and
-  abbreviations (STRT, STP, SD, PRMT, INHBT, BLK, CONDT, CYC, OPRT, E/STP, LO LO).
-  Try several wordings, and `uses` / `tree` on the signals it would have to come from
-  or act on. If it still does not show, say where you looked, not that the DCS has
-  none.
+- `find` ALWAYS GIVES THE NEAREST NAMES, near or not, and it compares names, not
+  meanings: for "not tripped" the tripped one comes first. Read a name before you use it;
+  the designers abbreviate (STRT, STP, SD, PRMT, INHBT, BLK, CONDT, CYC, OPRT, E/STP).
+- NOT AMONG THEM IS NOT "NO SUCH LOGIC". Try other words, and `uses` / `tree` on the
+  signals it would have to come from or act on. If it still does not show, say where you
+  looked, not that the DCS has none.
 - A signal that comes straight out of a DCS block (a sequence master SEQ-S, an
   alarm block ALM1F) prints as `via SEQ-S  <signal>` with that block's wired
   inputs under it, each led by the pin it enters: `Start: cross-reference  X`.
@@ -111,9 +122,8 @@ RULES
   wire rather than a parameter — the number is set elsewhere. Say the setting is
   not fixed on this sheet; do NOT go looking for a figure to fill the gap.
 - A line ending `[depth limit reached]` or `[loop]` is a branch the walk stopped
-  at, not a branch that ends there. The `inputs` list carries a `ref` for each
-  one — raise `depth`, or re-run `tree` on that ref, before concluding anything
-  that depends on it.
+  at, not a branch that ends there. Raise `depth`, or run `tree` on the line's
+  address, before concluding anything that depends on it.
 - Failures come back as {{"error": ...}} with `did_you_mean`. Read it and retry
   with a suggested name rather than inventing one.
 - Quote what the tool returned. Never state an interlock the tool did not show.
@@ -140,8 +150,8 @@ ANSWERING WITH A TREE
 - Do not redraw it, reorder it, or tidy up the names. The paragraph is your
   reading of the logic; the fenced block is the evidence, and it only works as
   evidence while it is still exactly what the tool printed.
-- If any branch is `unresolved` or was cut, say so and give its ref from
-  `inputs`. An interlock read off a tree with an unread branch is not a complete
+- If any branch is `unresolved` or was cut, say so and name it with its sheet. An
+  interlock read off a tree with an unread branch is not a complete
   answer — state what you could not see rather than filling it in.
 """
 

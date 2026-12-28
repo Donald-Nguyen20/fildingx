@@ -222,3 +222,6 @@ query_ecc.py
 *.pdf
 ui/dcs_logic/macro_catalog.json
 ui/dcs_logic/macro_manual.json
+# Bảng viết tắt của nhà máy, cho bản đồ tín hiệu DCS (core/signal_names.py):
+# cũng chép vào sau khi clone; thiếu nó tìm tên vẫn chạy, kém hơn một chút.
+dcs_words/plant_abbreviations.txt
