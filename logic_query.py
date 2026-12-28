@@ -7,11 +7,14 @@ controller) rather than from the text layer of a logic-diagram PDF.
 
 Usage:
     python logic_query.py cpus   <dcs_folder>
-    python logic_query.py find   <dcs_folder> <text> [limit]
+    python logic_query.py find   <dcs_folder> <words> [how many]
     python logic_query.py why    <dcs_folder> <signal|ref>
     python logic_query.py tree   <dcs_folder> <signal|ref> [depth] [inputs]
     python logic_query.py uses   <dcs_folder> <signal|ref> [depth]
     python logic_query.py trace  <dcs_folder> <signal|ref> [depth]
+
+`find` gives the signals whose names are nearest to the words, best first, whether they
+are English, Vietnamese or the drawings' own abbreviations (core/signal_map.py).
 
 `tree` reads what makes a signal, on across sheets and controllers until it holds
 `inputs` inputs (24; 0 stays on the signal's own sheet). `uses` reads the other way:
@@ -20,10 +23,13 @@ what the signal does, and what holding it at 1 or at 0 does to each thing it rea
 
 A signal is addressed by name. When one name exists in several places the
 answer carries a `ref` per location -- "<db file>|<sheet>|<net>" -- which any
-command accepts in place of the name to pin the lookup to one of them.
+command accepts in place of the name to pin the lookup to one of them. In a tree
+each input's address ends its line, the file by the first word of its name:
+"#01|1127|09" is "01 UCS.db|1127|09", and either is taken.
 
-Every result is a JSON object on stdout. Failures are {"error": ...} with a
-non-zero exit, so a caller never has to parse prose to find out it got nothing.
+Every result is a JSON object on stdout, on one line: an agent pays for each space.
+Failures are {"error": ...} with a non-zero exit, so a caller never has to parse prose
+to find out it got nothing.
 """
 from __future__ import annotations
 
@@ -31,7 +37,10 @@ import glob
 import hashlib
 import json
 import os
+import sqlite3
 import sys
+import threading
+from contextlib import closing
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -39,6 +48,9 @@ from paths import DATA_DIR                                   # noqa: E402
 from ui.dcs_logic import cond_tree, dbreader                 # noqa: E402
 from ui.dcs_logic import project_index, sheet_render         # noqa: E402
 from ui.dcs_logic import signal_graph                        # noqa: E402
+
+# The app asks from several threads: two at once would both build a missing index.
+_BUILDING = threading.RLock()
 
 MAX_DEPTH = 40
 MAX_EDGES = 150
@@ -87,6 +99,14 @@ def _dcs_dbs(folder: str) -> list[str]:
     return dbs
 
 
+def signal_map(folder: str) -> str:
+    """The map of this folder's signal names (core/signal_map.py), made when there is none
+    for the databases as they are now. That takes some seconds, the index as many again."""
+    from core import signal_map as maps
+    with _BUILDING:
+        return maps.ensure(_index_for(_dcs_dbs(folder), folder))
+
+
 def _index_for(dbs: list[str], folder: str) -> str:
     """Signal index for this folder, kept in the app's writable data dir.
 
@@ -96,11 +116,28 @@ def _index_for(dbs: list[str], folder: str) -> str:
     """
     tag = hashlib.sha1(os.path.abspath(folder).lower().encode()).hexdigest()[:8]
     out = os.path.join(DATA_DIR, "dcs_index_%s.db" % tag)
-    return project_index.ensure(dbs, out_path=out)
+    with _BUILDING:
+        return project_index.ensure(dbs, out_path=out)
 
 
 def _ref(db: str, sheet, net: str) -> str:
     return "%s|%s|%s" % (os.path.basename(db), sheet, net)
+
+
+def _short_files(dbs: list[str]) -> dict:
+    """{file: the first word of its name, "01" for "01 UCS.db"}, the whole name where two
+    files share that word."""
+    names = {p: os.path.basename(p) for p in dbs}
+    firsts = [n.split()[0].lower() for n in names.values()]
+    return {p: n.split()[0] if firsts.count(n.split()[0].lower()) == 1 else n
+            for p, n in names.items()}
+
+
+def file_named(dbs: list[str], name: str) -> str | None:
+    """The database an address names, by its file name or as _short_files writes it."""
+    name = name.strip().lower()
+    return (next((p for p in dbs if os.path.basename(p).lower() == name), None)
+            or next((p for p, short in _short_files(dbs).items() if short.lower() == name), None))
 
 
 def _cpu_paths(dbs: list[str]) -> dict:
@@ -127,12 +164,15 @@ def _resolve(folder: str, target: str) -> dict:
     """A name or a ref -> the one place to read. Raises with suggestions."""
     dbs = _dcs_dbs(folder)
     if "|" in target:
-        fname, sheet, net = target.split("|", 2)
-        db = os.path.join(folder, fname)
-        if not os.path.exists(db):
+        fname, sheet, net = (target.strip().lstrip("#").split("|", 2) + [""])[:3]
+        if not net or not sheet.isdigit():
+            raise LookupError("%r is not an address: give all of it, <file>|<sheet>|<net>, "
+                              "as it was printed." % target)
+        db = file_named(dbs, fname)
+        if db is None:
             raise LookupError("No such database in this folder: %s" % fname)
         return {"name": signal_graph._name_of(db, int(sheet), net) or net,
-                "ref": target, "_db": db, "_sheet": int(sheet), "_net": net,
+                "ref": _ref(db, sheet, net), "_db": db, "_sheet": int(sheet), "_net": net,
                 "_dbs": dbs, "also_at": [], "also_at_omitted": 0}
 
     idx = _index_for(dbs, folder)
@@ -160,19 +200,34 @@ def _public(hit: dict) -> dict:
 
 
 def _where(at: dict) -> dict:
-    """The location fields every command repeats back to its caller."""
-    return {"signal": at["name"], "ref": at["ref"], "cpu": at.get("cpu"),
-            "sheet": at.get("sheet"), "also_at": at["also_at"],
-            "also_at_omitted": at["also_at_omitted"]}
+    """The location fields every command repeats back to its caller, those that say
+    something."""
+    more = {k: at.get(k) for k in ("cpu", "sheet", "also_at", "also_at_omitted")}
+    return {"signal": at["name"], "ref": at["ref"], **{k: v for k, v in more.items() if v}}
+
+
+def _nearest(text: str, idx: str, limit: int) -> list:
+    """The signals nearest to some words, one row a name: the place that makes it, and how
+    many more there are."""
+    from core import dcs_follow, signal_map as maps
+    out = []
+    with closing(maps.SignalMap(maps.ensure(idx))) as names:
+        for name, _score in names.find(text, limit):
+            hits = sorted(((dcs_follow.hand_on(db, sheet, net), cpu, label, db, sheet, net)
+                           for cpu, label, db, sheet, net in names.places(name)), key=lambda h: h[0])
+            _hand, cpu, label, db, sheet, net = hits[0]
+            out.append({"name": name, "cpu": cpu, "sheet": label, "ref": _ref(db, sheet, net),
+                        **({"also_on": len(hits) - 1} if len(hits) > 1 else {})})
+    return out
 
 
 def _suggest(target: str, idx: str) -> list:
-    """Nearest names to one that missed.
-
-    The whole phrase first; failing that the longest word in it, since an
-    operator's wording rarely matches the drawing's ("all CWP running" against
-    "ALL CWP RUN") while one distinctive word usually does.
-    """
+    """Nearest names to one that missed: by the map, and where that cannot be had by a piece
+    of the name -- the whole phrase, failing that its longest word."""
+    try:
+        return _nearest(target, idx, 10)
+    except (OSError, sqlite3.Error):
+        pass                                 # the old way below still answers
     for query in _search_terms(target):
         rows = project_index.find(query, limit=10, out_path=idx)
         if rows:
@@ -435,6 +490,8 @@ def _render(node: dict, out: list, depth: int = 0) -> None:
         line += "  (through %s)" % ", ".join(
             "%s %s" % (v, delays[i].replace(" ", "")) if i < len(delays) and delays[i] else str(v)
             for i, v in enumerate(via))
+    if node.get("_address"):
+        line += "  #%s" % node["_address"]
     out.append(line.rstrip())
     for child in node.get("children", []):
         _render(child, out, depth + 1)
@@ -448,29 +505,35 @@ def _leaves(tree: dict) -> list:
     return cond_tree.leaves(tree)
 
 
-def _leaf_rows(tree: dict) -> list:
-    seen, rows = set(), []
+def _address(tree: dict, short: dict) -> dict:
+    """Put on each input the address to read on from, once where it stands several times:
+    where the signal is made, else where it is read. Gives {signal: the other sheets that
+    make it too}.
+
+    Until 2026-12-28 the inputs were listed again under the tree, a row of seven fields
+    each: about half of what the agent read of a sheet, and kept in its context."""
+    seen, also = set(), {}
     for leaf in _leaves(tree):
-        label = leaf.get("label") or leaf.get("net") or ""
-        key = (label, leaf.get("kind"))
-        if key in seen:
+        if not leaf.get("db"):
             continue
-        seen.add(key)
-        row = {"signal": label, "kind": _LEAF_KINDS.get(leaf.get("kind", ""),
-                                                        leaf.get("kind", "")),
-               "sheet": leaf.get("sheetlbl"), "cpu_no": leaf.get("cpu"),
-               "ref": _ref(leaf["db"], leaf["sheet"], leaf["net"])
-                      if leaf.get("db") else ""}
-        if leaf.get("_made"):           # not where it is read but where it is made
-            row["sheet"], db, sheet, net = leaf["_made"]
-            row["ref"] = _ref(db, sheet, net)
-            row.pop("cpu_no")
+        _label, db, sheet, net = leaf.get("_made") or ("", leaf["db"], leaf["sheet"], leaf["net"])
         if leaf.get("_also"):
-            row["also_made_on"] = leaf["_also"]
-        if leaf.get("_setpoint"):
-            row["setpoint"] = leaf["_setpoint"]
-        rows.append(row)
-    return rows
+            also[leaf.get("label") or leaf.get("net")] = leaf["_also"]
+        if (db, sheet, net) not in seen:
+            seen.add((db, sheet, net))
+            leaf["_address"] = "%s|%s|%s" % (short.get(db) or os.path.basename(db), sheet, net)
+    return also
+
+
+def _place(node: dict, home: str, db: str = None, sheet=None) -> None:
+    """Name the sheet of an input that was followed to another one than its gate's, and
+    ends there with nothing that makes it."""
+    from core import dcs_follow
+    here = (node.get("db") or db, node.get("sheet") if node.get("db") else sheet)
+    if db and here != (db, sheet) and not node.get("_at") and not node.get("_made"):
+        node["_at"] = dcs_follow.sheet_label(*here, home)
+    for child in node.get("children") or []:
+        _place(child, home, *here)
 
 
 # ── commands ──────────────────────────────────────────────────────────────
@@ -496,6 +559,20 @@ def cmd_find(folder: str, text: str, limit: int = 40) -> dict:
     return {"query": text, "count": len(hits), "matches": hits}
 
 
+def cmd_nearest(folder: str, text: str, limit: int = 20) -> dict:
+    """`find` as the agent has it. cmd_find, a piece of the name as written, is what the
+    app's own searches use."""
+    limit = max(1, min(int(limit), 100))
+    idx = _index_for(_dcs_dbs(folder), folder)
+    try:
+        rows = _nearest(text, idx, limit)
+    except (OSError, sqlite3.Error) as e:
+        return dict(cmd_find(folder, text, limit),
+                    note="The map of signal names could not be made (%s): these names hold "
+                         "the text exactly as written, so try the drawings' own wording." % e)
+    return {"query": text, "count": len(rows), "matches": rows}
+
+
 def cmd_why(folder: str, target: str) -> dict:
     at = _resolve(folder, target)
     text, op = cond_tree.formula(at["_db"], at["_sheet"], at["_net"])
@@ -506,7 +583,14 @@ def cmd_why(folder: str, target: str) -> dict:
                      "input, a cross-reference, or a block whose semantics are unknown.")
 
 
-def cmd_tree(folder: str, target: str, depth: int = 12, inputs: int = None) -> dict:
+def cmd_outline(folder: str, target: str, depth: int = 12, inputs: int = None) -> dict:
+    """`tree` as the agent has it, each input with its address."""
+    return cmd_tree(folder, target, depth, inputs, addressed=True)
+
+
+def cmd_tree(folder: str, target: str, depth: int = 12, inputs: int = None,
+             addressed: bool = False) -> dict:
+    """What makes a signal. The app draws the tree as it stands here, with no addresses."""
     from core import dcs_follow
     at = _resolve(folder, target)
     depth = max(1, min(int(depth), MAX_DEPTH))
@@ -514,11 +598,16 @@ def cmd_tree(folder: str, target: str, depth: int = 12, inputs: int = None) -> d
     tree = dcs_follow.read(at["_db"], at["_sheet"], at["_net"], _cpu_paths(at["_dbs"]),
                            depth=depth, rows=rows)
     tree = _open_block(tree, depth)
+    also = {}
+    if addressed:
+        _place(tree, tree.get("db"))
+        also = _address(tree, _short_files(at["_dbs"]))
     lines: list = []
     _render(tree, lines)
     behind = dcs_follow.curves(tree, _cpu_paths(at["_dbs"]))
-    return dict(_where(at), depth=depth, **_made_on(tree), tree="\n".join(lines),
-                **({"curves": behind} if behind else {}), inputs=_leaf_rows(tree))
+    return dict(_where(at), **_made_on(tree), tree="\n".join(lines),
+                **({"also_made_on": also} if also else {}),
+                **({"curves": behind} if behind else {}))
 
 
 def _made_on(tree: dict) -> dict:
@@ -563,8 +652,16 @@ def cmd_trace(folder: str, target: str, depth: int = 3,
                 flow="\n".join(lines))
 
 
-_COMMANDS = {"cpus": (1, cmd_cpus), "find": (2, cmd_find), "why": (2, cmd_why),
-             "tree": (2, cmd_tree), "uses": (2, cmd_uses), "trace": (2, cmd_trace)}
+_COMMANDS = {"cpus": (1, cmd_cpus), "find": (2, cmd_nearest), "why": (2, cmd_why),
+             "tree": (2, cmd_outline), "uses": (2, cmd_uses), "trace": (2, cmd_trace)}
+
+
+def _folder_first(args: list) -> list:
+    """The arguments with the DCS folder in front: `find "LD DMD HOLD" "<folder>"` is a slip
+    that only cost the caller another turn."""
+    if len(args) > 1 and not os.path.isdir(args[0]) and os.path.isdir(args[1]):
+        return [args[1], args[0], *args[2:]]
+    return args
 
 
 def main() -> None:
@@ -580,12 +677,12 @@ def main() -> None:
     if not args or args[0] not in _COMMANDS:
         _fail("Usage: logic_query.py <%s> <dcs_folder> [args]"
               % "|".join(_COMMANDS))
-    cmd, rest = args[0], args[1:]
+    cmd, rest = args[0], _folder_first(args[1:])
     need, fn = _COMMANDS[cmd]
     if len(rest) < need:
         _fail("%s needs %d argument(s), got %d" % (cmd, need, len(rest)))
     try:
-        print(json.dumps(fn(*rest), ensure_ascii=False, indent=2))
+        print(json.dumps(fn(*rest), ensure_ascii=False, separators=(",", ":")))
     except LookupError as e:
         # _resolve already formatted this one, suggestions and all.
         msg = str(e)

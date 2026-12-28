@@ -87,9 +87,11 @@ class Net:
 
     def by_ref(self, ref: str):
         """The signal at an address `ref` gives; None when it is not one."""
-        db_name, _, rest = ref.partition("|")
+        db_name, _, rest = ref.lstrip("#").partition("|")
         sheet, _, net = rest.partition("|")
-        return self.signal(db_name, sheet, net) if net and sheet.isdigit() else None
+        db = lq.file_named(self.dbs, db_name)       # "01" is written for "01 UCS.db" too
+        return (self.signal(os.path.basename(db), sheet, net)
+                if db and net and sheet.isdigit() else None)
 
     def by_tag(self, db_name: str, tag: str):
         """The signal written "TM824-03" on the sheets of one controller."""

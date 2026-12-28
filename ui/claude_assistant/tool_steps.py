@@ -108,6 +108,8 @@ def _bash(command: str, index, said: str = "") -> str:
     if "logic_query" in command or "--logic-query" in command:
         rest = _after(_args(command), "logic_query.py", "--logic-query")
         if len(rest) >= 3:
+            if os.path.isdir(rest[2]):          # the folder last: logic_query takes it both ways
+                rest = [rest[0], rest[2], rest[1], *rest[3:]]
             signal = rest[2].split("|")
             if rest[0] == "find":
                 return f"Finding the DCS signal “{_short(rest[2], 60)}”"

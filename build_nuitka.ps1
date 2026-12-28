@@ -108,6 +108,7 @@ $nuitkaArgs = @(
   '--include-data-dir=models/ocr=models/ocr'
   '--include-data-files=DATABRAIN.md=DATABRAIN.md'
   '--include-data-files=ui/dcs_logic/*.json=ui/dcs_logic/'
+  '--include-data-files=dcs_words/*.txt=dcs_words/'
   # python-pptx's own parts (its default and notes templates), small; kept
   # for the readers of .pptx in Create DB and the attachments.
   '--include-package-data=pptx'

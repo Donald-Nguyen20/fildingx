@@ -1,0 +1,357 @@
+# How the DCS names spell a thing (the first spelling is the one all are read as) | English | Vietnamese
+# Commas between spellings. A line or a spelling added here is taken up the next time the app starts.
+# plant_abbreviations.txt, the plant's own list, is used as well; where the two disagree this one wins.
+
+# --- States and commands ---
+STRT, START | start, starting, start up | khởi động, chạy lên
+STP, STOP | stop, stopping | dừng, ngừng
+STPD, STOPPED | stopped, not running | đã dừng, bị dừng, ngừng chạy, đang dừng, đã ngừng
+RUN | running | đang chạy, chạy
+OPN, OPEN | open, opening | mở, mở ra
+OPND, OPENED | opened, fully open | đã mở, mở hẳn, mở hết, đang mở
+CLS, CLOSE | close, closing | đóng, đóng lại
+CLSD, CLOSED | closed, fully closed | đã đóng, đóng hẳn, đóng hết, bị đóng, đang đóng
+TRIP, TRP, TRIPPED | tripped | cắt khẩn cấp, nhảy máy, trip, nhảy
+CMD, COMMAND | command | lệnh
+ORD, ORDER | order | mệnh lệnh
+PRMT, PERMIT | permissive, permission, permit | điều kiện cho phép, cho phép
+STRT PRMT, STRT PERMIT | start permissive, start permit, permission to start | điều kiện khởi động, điều kiện cho phép khởi động, điều kiện chạy
+FORBID, INH, INHBT | inhibit, inhibited, forbidden, prohibit | cấm, khóa không cho
+NORM, NORMAL, NOR | normal, healthy | bình thường
+ABN, ABNORMAL | abnormal | bất thường, không bình thường
+ALM, ALARM | alarm | báo động, cảnh báo
+FAIL, FAILURE | failed, failure, fail | thất bại, bị lỗi, hư hỏng
+FLT, FAULT | fault, error | lỗi, sự cố
+TROUBLE | trouble | trục trặc
+AUTO, AUTOMATIC | automatic, automatically | tự động
+MAN, MANUAL | manual, by hand | bằng tay, thủ công
+LCL, LOCAL | local, locally | tại chỗ, tại hiện trường
+RMT, REM, REMOTE | remote, remotely | từ xa
+SEL, SELECT, SELECTED | selection, selected | chọn, được chọn
+STBY, BKUP, BACKUP, BACK UP | standby, back up, backup | dự phòng, chờ sẵn, sẵn sàng dự phòng
+READY, RDY | ready | sẵn sàng
+I/S, IN SERVICE | in service, in operation | đang vận hành, trong vận hành
+SERV OUT | out of service, service out | ra khỏi vận hành, đưa ra khỏi vận hành, ngừng vận hành
+SERV IN | put in service, service in | đưa vào vận hành
+OPRT, OPERATION, OPRG | operation, operating, operate | vận hành
+OPRD, OPERATED | operated, actuated | tác động, đã tác động
+COMPL, COMPLETE, COMPLETED | completed, finished, done | hoàn thành, hoàn tất, xong, đã xong
+RST, RESET | reset | giải trừ, đặt lại, khôi phục
+FCLS, F CLS | forced close, force close | đóng cưỡng bức, cưỡng bức đóng
+FOPN, F OPN | forced open, force open | mở cưỡng bức, cưỡng bức mở
+EMER STP, E/STP | emergency stop, emergency push button | dừng khẩn cấp, nút khẩn cấp, ngừng khẩn cấp
+EMER | emergency | khẩn cấp, sự cố khẩn cấp
+EFAIL, E FAIL | electrical failure, electrical fault, power failure, loss of power | mất nguồn điện, mất nguồn, mất điện
+PWR, POWER | power supply | nguồn, nguồn điện
+SHUTDOWN, SHUT DOWN, SD | shutdown | dừng máy, ngừng máy, dừng tổ máy
+RNBK | runback, run back | giảm tải nhanh, sa thải phụ tải
+MFT | master fuel trip | dập lửa toàn lò, dập lò, cắt nhiên liệu
+FCB | fast cut back | tách lưới về tự dùng
+NOT | not | không, chưa
+ALL | every | tất cả, toàn bộ, cả ba, cả hai
+ANY | any | bất kỳ
+OR | either | hoặc
+LOSS, LOST | loss of, lost | mất
+PLUGGED | blocked, clogged, choked | nghẹt, bị nghẹt, tắc, bị tắc
+
+TRANSF, TRANSFER | transfer | chuyển, vận chuyển
+CHGE OVER, CHANGEOVER, CHANGE OVER | change over | chuyển đổi, đảo
+BUILD UP | build up | thiết lập
+LK, LEAK | leak, leakage | rò, rò rỉ
+SPARE | spare | dự trữ
+
+# --- Quantities ---
+TEMP, TEMPERATURE | temperature | nhiệt độ
+PRESS, PRS, PRESSURE | pressure | áp suất, áp lực
+DP, DIF PRS, DIF PRESS | differential pressure, dp, delta p | chênh áp, độ chênh áp, chênh lệch áp suất
+FLW, FLOW, FL | flow, flow rate | lưu lượng
+LVL, LEVEL | level | mức, mực, mức nước, mực nước
+VIB, VIBRATION | vibration | độ rung, rung động, rung, chấn động
+SPEED, SPD | speed | tốc độ, vòng quay
+AMP, CURRENT, CURR | current, ampere, amps | dòng điện
+V, VOLTAGE, KV | voltage, volt | điện áp
+HZ, FREQ, FREQUENCY | frequency, hertz | tần số
+PF | power factor | hệ số công suất
+MW, ACTV PWR | active power, megawatt | công suất tác dụng, công suất hữu công, công suất phát
+MVAR, REACTV PWR | reactive power | công suất phản kháng, công suất vô công
+REV PWR | reverse power | công suất ngược
+U/V | under voltage, undervoltage, low voltage trip | thấp áp, kém áp, điện áp thấp
+POSN, POSITION, POS | position | vị trí, độ mở
+LD, LOAD | load | tải, phụ tải
+CDTY | conductivity | độ dẫn điện, độ dẫn
+MOIST, MOISTURE | moisture, humidity | độ ẩm
+TORQUE, TRQ | torque | mô men, momen
+OVTRQ | over torque, overtorque | quá mô men, quá momen
+STRESS | stress | ứng suất
+INTENSITY | intensity | cường độ
+VAC, VACUUM | vacuum | chân không, độ chân không
+COLD, CLD | cold | lạnh, nguội
+HOT | hot | nóng
+O2 | oxygen | oxy, ôxy
+HIGH, HI | high | cao, tăng cao
+LOW, LO | low | thấp, tụt, giảm thấp
+HIHI, HI HI, HIGH HIGH, HH | very high, high high | quá cao, rất cao, cao cao
+LOLO, LO LO, LOW LOW, LL | very low, low low | quá thấp, rất thấp, thấp thấp
+DMD, DEMAND | demand | nhu cầu, yêu cầu
+FDBK, FEEDBACK | feedback, feed back | phản hồi, hồi tiếp
+SETP, SET POINT, SETPOINT | set point, setpoint | giá trị đặt, điểm đặt
+SET, SETTING | set, setting | đặt, cài đặt
+DEVN, DEVIATION | deviation | sai lệch, độ lệch
+SIG, SIGNAL | signal | tín hiệu
+QB | bad quality, sensor failure | hỏng đầu đo, đầu đo hỏng, chất lượng xấu
+CTRL, CONTROL, CNT | control | điều khiển
+SEQ, SEQUENCE | sequence | trình tự
+MSTR, MASTER | master | trình tự chính, điều khiển chính
+PROG, PROGRAM | program | chương trình, theo chương trình
+PRD, PERIOD | period, during | giai đoạn, trong giai đoạn, trong khi, khi đang
+TIME UP | time up, time elapsed, timer expired | hết thời gian, đủ thời gian
+INITIAL LD, INITIAL LOAD | initial load | tải ban đầu, giữ tải ban đầu, thời gian giữ tải ban đầu
+TARGET | target | mục tiêu
+TOTAL, TOT | total | tổng
+BLOCK, BLK | block |
+MODE, MOD | mode | chế độ
+
+# --- Positions ---
+I/L, INL, INLET | inlet, suction | đầu vào, đầu hút, cửa vào, vào
+O/L, OTL, OUTLET | outlet | đầu ra, cửa ra, ra
+DSCH, DISCHARGE | discharge | đầu đẩy, xả ra, đầu xả
+UPR, UPPER | upper | phía trên, bên trên, trên
+LWR, LOWER | lower | phía dưới, bên dưới, dưới
+FRT, FRONT | front | phía trước, đằng trước, trước
+RR, REAR | rear | phía sau, đằng sau, sau
+A/S | after seat | sau van, sau đế van
+B/S | before seat | trước van, trước đế van
+D/E, DE, DRIVE END | drive end, driving end | đầu dẫn động, phía dẫn động, đầu nối trục, phía khớp nối
+NDE, N/D/E, NON DRIVE END | non drive end, non driving end | đầu không dẫn động, phía không dẫn động, đầu tự do
+G SIDE, GEN SIDE | generator side | phía máy phát, đầu máy phát
+T SIDE, TURB SIDE | turbine side | phía tuabin
+SIDE, SID | side | phía, bên
+STG, STAGE | stage | cấp, tầng
+PH, PHASE | phase | pha
+UNT, UNIT | unit | tổ máy
+
+# --- Common equipment ---
+PP, PUMP | pump | bơm, máy bơm
+MOT, MOTOR | motor | động cơ, mô tơ
+FAN | fan | quạt
+BLWR, BLOWER | blower | quạt thổi, máy thổi khí
+VLV, VALVE | valve | van
+DMPR, DAMPER | damper | cánh hướng, lá chắn, tấm chắn
+MOV | motor operated valve, motorized valve | van điện, van động cơ
+SOV, SOLV | solenoid valve, solenoid | van điện từ, van solenoid
+CV | control valve | van điều chỉnh, van điều khiển
+LCV | level control valve | van điều khiển mức, van điều chỉnh mức, van mức
+A/LCV | auxiliary level control valve, alternate level control valve, emergency level control valve | van điều khiển mức dự phòng, van mức dự phòng, van điều khiển mức phụ, van xả mức khẩn cấp
+PCV | pressure control valve, pressure reducing valve | van điều áp, van điều khiển áp suất, van giảm áp
+TCV | temperature control valve | van điều khiển nhiệt độ
+FCV | flow control valve | van điều khiển lưu lượng, van điều chỉnh lưu lượng
+DV, DRN VLV, DRAIN VALVE | drain valve | van xả, van xả đọng, van xả nước đọng
+DRN, DRAIN | drain | xả đọng, nước đọng, xả
+DRTP | drain trap, steam trap | bẫy hơi, bẫy nước đọng
+VNT VLV | vent valve | van thông hơi, van xả khí
+VNT, VENT | vent | thông hơi
+ISOL VLV | isolation valve, isolating valve, block valve | van cô lập, van cách ly, van chặn
+NRV | non return valve, check valve | van một chiều
+SV | safety valve | van an toàn
+BYV, BYP VLV | bypass valve | van đi tắt, van bypass, van rẽ nhánh
+BYP, BYPASS | by pass | đi tắt, rẽ nhánh
+BRG, BEARING | bearing | gối trục, gối đỡ, ổ trục, ổ đỡ, bạc trục, vòng bi, gối
+THRBRG, THRUST BRG, THRUST BEARING, THRST BRG | thrust bearing, thrust brg | gối chặn, ổ chặn, bạc chặn
+WDG, WINDING | winding | cuộn dây
+SFT, SHAFT | shaft | trục
+CPLG | coupling | khớp nối
+GEAR | gear box, gearbox | hộp số
+TNK, TANK, TK | tank | bể, bồn, thùng, bình chứa, bình
+HDR, HEADER | header | ống góp
+LN, LINE | line | đường ống, đường
+PIPE | pipe | ống
+LEAD PIPE | lead pipe | ống dẫn, ống dẫn hơi
+TUB, TUBE | tube | ống trao đổi nhiệt
+CLR, COOLER | cooler | bộ làm mát, bình làm mát
+HTR, HEATER | heater | bộ gia nhiệt, bình gia nhiệt, gia nhiệt, bộ sấy
+FLTR, FILTER | filter, strainer | bộ lọc, lọc
+PNL, PANEL, CABINET, CUB | panel, cabinet, cubicle | tủ, tủ điện
+CTRL PNL | control panel | tủ điều khiển
+RLY, RELAY | relay | rơ le, rơle
+PROT, PROTN, PRTN | protection | bảo vệ
+CONV, CONVEYOR | conveyor, belt conveyor | băng tải
+BELT | belt | dây băng, băng, trên băng
+SENSOR, SNSR | sensor, probe | đầu đo, cảm biến
+PB | push button | nút nhấn, nút bấm
+SMPLG PP, SMPLGP | sampling pump | bơm lấy mẫu
+SMPLG | sampling | lấy mẫu
+STM, STEAM | steam | hơi, hơi nước
+WTR, WATER | water | nước
+OIL | oil | dầu
+AIR | air | không khí, gió, khí
+GAS | gas | khí gas
+CLG, COOLING | cooling | làm mát, làm nguội
+WARMG, WARMING | warming, warm up | sấy, sưởi, làm ấm
+CLN, CLEAN | cleaning, cleaned | làm sạch, vệ sinh
+MTL, METAL | metal | kim loại
+SERV WTR, SERV WIV | service water, service water valve | nước dịch vụ, van nước dịch vụ
+
+# --- Pulverisers, coal, burners ---
+PULV | pulverizer, pulveriser, mill | máy nghiền than, máy nghiền, cối nghiền
+CL FDR | coal feeder, feeder | máy cấp than, máy cấp liệu, bộ cấp than
+CL GT | coal gate | cửa than, cổng than, van chặn than
+CL BNKR | coal bunker, bunker | phễu than, bunke than, bunker than
+CL, COAL | coal | than
+CL FLOW, CL FLW | coal flow, feed rate | lưu lượng than, lượng than
+CUT DMPR | cut damper | damper cắt, damper ngắt
+S/O DMPR, SO DMPR | shut off damper, shutoff damper | damper chặn gió, damper chặn
+CDPR | control damper | damper điều chỉnh, damper điều khiển
+CLSFR | classifier | phân ly than, bộ phân ly
+VN, VANE | vane | cánh phân ly, cánh
+CLSFR VN | classifier vane | cánh phân ly máy nghiền
+PYRT | pyrite | xỉ pyrit, pyrit
+INERT STM, INRT STM | inerting steam, inert steam | hơi trơ, hơi chống cháy, hơi dập cháy
+PRG, PURGE | purge, purging | thổi sạch, thổi ống
+UNPRGE, UNPRG | unpurged | chưa thổi sạch
+PFP | pf pipe, pulverized fuel pipe | ống than bột, đường ống than bột
+PA | primary air | gió cấp 1, gió sơ cấp, gió cấp một
+PAFL, PA FLOW, PA FLW | primary air flow | lưu lượng gió cấp 1, lưu lượng gió sơ cấp
+PAF | primary air fan | quạt gió cấp 1, quạt gió sơ cấp
+HPA | hot primary air | gió nóng, gió cấp 1 nóng
+CPA | cold primary air | gió lạnh, gió cấp 1 lạnh
+SA, SEC AIR, SECAIR | secondary air | gió cấp 2, gió thứ cấp, gió cấp hai
+SLA, SL AIR | seal air, sealing air | gió chèn, gió làm kín, khí chèn
+BNR | burner | vòi đốt, mỏ đốt, vòi phun than
+IGNTR | ignitor, igniter, oil gun, oil burner | vòi dầu, bộ đánh lửa, súng dầu, vòi đốt dầu
+A/R | air register | cửa gió, thanh ghi gió, cửa gió vòi đốt
+FLM, FLAME | flame | ngọn lửa, lửa
+LOSS OF FLM | loss of flame, flame failure | mất ngọn lửa, mất lửa, tắt lửa
+FD | flame detector, flame scanner | đầu dò lửa, đầu dò ngọn lửa
+FDCF | flame detector cooling fan, scanner cooling fan | quạt làm mát đầu dò lửa, quạt làm mát mắt lửa, quạt làm mát đầu dò
+FO, FUEL OIL | fuel oil, diesel oil | dầu đốt, dầu nhiên liệu
+ATOM, ATOMG | atomizing, atomizing steam | tán sương, hóa mù
+OAP | over air port, over fire air | gió trên vòi đốt, gió oap
+SAP | side air port | gió bên hông
+
+# --- Boiler ---
+BLR, B/BLR, BOILER, BOIL | boiler | lò hơi, nồi hơi
+FURN | furnace | buồng đốt, buồng lửa
+LWWL | lower water wall, lower wall | tường nước dưới, vách nước dưới, tường nước dưới buồng đốt
+WW | water wall | tường nước, vách nước, dàn ống sinh hơi
+WL, WALL | wall | vách, tường
+ECO | economizer | bộ hâm nước, bộ hâm
+SH | superheater | bộ quá nhiệt, quá nhiệt
+RH, REHEAT | reheater, reheat | bộ tái nhiệt, tái nhiệt, quá nhiệt trung gian
+PRISH | primary superheater | quá nhiệt sơ cấp, bộ quá nhiệt cấp 1
+SECSH | secondary superheater | quá nhiệt thứ cấp, bộ quá nhiệt cấp 2
+SPRY WTR | spray water, desuperheating water | nước phun giảm ôn, nước phun, nước giảm ôn
+SPRY | spray, desuperheater | phun giảm ôn, giảm ôn, phun
+SPR | separator | bình phân ly, bình phân ly hơi
+SDT | separator drain tank | bình xả phân ly, bể xả phân ly, bình chứa nước phân ly
+BDT | blowdown tank | bể xả đáy, bình xả đáy
+AH, APH | air heater, air preheater | bộ sấy không khí, sấy không khí
+IDF | induced draft fan, id fan | quạt khói, quạt hút khói
+FDF | forced draft fan, fd fan | quạt gió cưỡng bức, quạt gió chính, quạt gió, quạt gió fdf
+FG | flue gas | khói, khói thải, khí thải
+SB | soot blower, sootblower | vòi thổi bụi, máy thổi bụi, thổi bụi, thổi muội
+WSB | water soot blower, water blower | thổi bụi bằng nước, vòi thổi bụi nước, thổi bụi nước
+BLR BLOW | boiler soot blowing, boiler blow | thổi bụi lò hơi, thổi bụi lò
+RETRACTED | retracted | rút ra, đã rút ra, đã rút
+ZN, ZONE | zone | vùng, khu vực
+HRA | heat recovery area | vùng đối lưu, đường khói đối lưu
+
+# --- Turbine, feed pumps, condensate ---
+TURB, TURBINE | turbine | tuabin, tua bin, turbine, tuốc bin
+HPT | high pressure turbine, hp turbine | tuabin cao áp
+IPT | intermediate pressure turbine, ip turbine | tuabin trung áp
+LPT | low pressure turbine, lp turbine | tuabin hạ áp
+HP, HIGH PRESSURE | high pressure | cao áp
+LP, LOW PRESSURE | low pressure | hạ áp
+MSV | main stop valve | van stop chính, van hơi chính
+ICV | intercept control valve, intercept valve | van chặn tái nhiệt, van điều chỉnh tái nhiệt
+RSV | reheat stop valve | van stop tái nhiệt
+CRV | combined reheat valve | van tái nhiệt kết hợp
+HPTB | high pressure turbine bypass, hp bypass | bypass cao áp, đi tắt cao áp, rẽ nhánh cao áp
+LPTB, LPTBV | low pressure turbine bypass, lp bypass | bypass hạ áp, đi tắt hạ áp, rẽ nhánh hạ áp
+MS | main steam | hơi chính, hơi mới
+MS LN | main steam line, main steam pipe | đường hơi chính, đường ống hơi chính, ống hơi chính
+MS LEAD PIPE | main steam lead pipe | ống dẫn hơi chính
+MSP | main steam pressure | áp suất hơi chính, áp suất hơi mới
+AUXS, AUX STM | auxiliary steam | hơi tự dùng, hơi phụ trợ
+STM SL, SL STM | seal steam, steam seal, gland steam | hơi chèn, hơi chèn trục
+EXTRN, EXTRACTION | extraction, bleed | cửa trích, trích hơi
+EXTRNSTM, EXTRN STM | extraction steam, bleed steam | hơi trích, cửa trích hơi
+EXH HOOD, EXHD | exhaust hood | chụp thoát hơi, khoang thoát hơi, thân thoát hơi, thoát hơi
+THRUST POSN | thrust position, axial position | di trục, độ di trục
+OVERSPEED, OVRSPD, OVSP | over speed | vượt tốc, quá tốc
+T GEAR | turning gear | quay trục, bộ quay trục, via trục
+THERMAL STRESS, TERMAL STRESS | thermal stress | ứng suất nhiệt
+LUB OIL, LUBE OIL | lube oil, lubricating oil, lubrication oil | dầu bôi trơn, dầu bôi chơn, nhớt bôi trơn, nhớt
+LUB OIL PP | lube oil pump | bơm dầu bôi trơn, bơm nhớt
+MOP | main oil pump | bơm dầu chính
+EOP | emergency oil pump | bơm dầu khẩn cấp, bơm dầu sự cố, bơm dầu một chiều
+AOP | auxiliary oil pump | bơm dầu phụ
+JOP | jacking oil pump, jack oil pump | bơm dầu kích, bơm kích trục, bơm dầu nâng trục
+EHC OIL | control oil, hydraulic oil | dầu điều khiển, dầu thủy lực, dầu ehc
+BFPT | feed pump turbine, boiler feed pump turbine | tuabin bơm cấp, tuabin lai bơm cấp, tua bin bơm cấp, tuabin phụ
+TBFP, T BFP | turbine driven feed pump, turbine feed pump | bơm cấp tuabin, bơm cấp turbine, bơm cấp hơi, bơm cấp tua bin
+MBFP, M BFP | motor driven feed pump, motor feed pump | bơm cấp điện, bơm cấp động cơ
+BFP | boiler feed pump, feed pump, feedwater pump | bơm cấp, bơm nước cấp
+BSTR PP, BSTRP | booster pump | bơm tăng áp
+FW | feed water, feedwater | nước cấp
+MN FW | main feed water, main feedwater | nước cấp chính
+DEA, DFWT | deaerator, deaerator feed water tank | bình khử khí, khử khí, bể nước cấp, bể nước cấp khử khí
+HP HTR, HPHTR | high pressure heater, hp heater | bình gia nhiệt cao áp, gia nhiệt cao áp, gia nhiệt cao
+LP HTR, LPHTR | low pressure heater, lp heater | bình gia nhiệt hạ áp, gia nhiệt hạ áp, gia nhiệt hạ
+CONDR, CNDR, CONDENSER | condenser | bình ngưng
+COND | condensate | nước ngưng
+COND WTR | condensate water | nước ngưng tụ
+CEP | condensate extraction pump, condensate pump | bơm ngưng, bơm nước ngưng
+CBP | condensate booster pump | bơm tăng áp nước ngưng, bơm tăng áp ngưng
+CVP | condenser vacuum pump, vacuum pump | bơm chân không
+WTR BOX | water box | hộp nước, khoang nước
+CONDR WTR BOX | condenser water box | hộp nước bình ngưng
+BCLTR | ball collector | bộ thu bi, bộ thu hồi bi, bộ làm sạch ống
+MKUP | make up, makeup | bổ sung, nước bổ sung
+HTWL, HOTWELL | hotwell, hot well | bồn nước ngưng, đáy bình ngưng
+CWP | circulating water pump, cooling water pump | bơm tuần hoàn, bơm nước tuần hoàn
+CWBP | cooling water booster pump, circulating water booster pump | bơm tăng áp nước tuần hoàn, bơm tăng áp tuần hoàn
+CW | circulating water, cooling water | nước tuần hoàn, nước làm mát
+CCW | closed cooling water, component cooling water | nước làm mát kín, làm mát kín
+CCW PP | closed cooling water pump, ccw pump | bơm nước làm mát kín, bơm làm mát kín
+SW | sea water, seawater, switch | nước biển
+
+# --- Generator and electrical ---
+GEN, GENERATOR | generator | máy phát, máy phát điện
+STAT, STATOR | stator | stato
+ROT, ROTOR | rotor | rô to, roto
+STAT CIL | stator coil, stator winding | cuộn dây stato, thanh dẫn stato
+SCW | stator cooling water | nước làm mát stato
+H2 | hydrogen | hydro, khí hydro, hydrô
+SL OIL | seal oil | dầu chèn
+THY, THYRISTOR | thyristor, rectifier | bộ chỉnh lưu
+EXCTN, EXC, EXCS, EXS | excitation, exciter | kích từ, kích thích
+CB, BREAKER, BRKR | circuit breaker, breaker | máy cắt, aptomat, áp tô mát
+GCB, GEN CB | generator circuit breaker, generator breaker | máy cắt đầu cực, máy cắt máy phát, máy cắt đầu cực máy phát
+41E | field breaker, field circuit breaker | máy cắt kích từ
+DS | disconnect switch, disconnector | dao cách ly
+INCM, INCOMER | incomer, incoming, incoming feeder | lộ vào, lộ tổng, ngăn lộ vào
+TIE | tie, bus tie | liên lạc, phân đoạn
+TR, TRANSFORMER | transformer | máy biến áp, mba, biến áp
+GT | generator transformer, gen transformer | máy biến áp chính, máy biến áp tăng áp, máy biến áp máy phát
+UAT | unit auxiliary transformer | máy biến áp tự dùng, mba tự dùng
+SST | station service transformer, startup transformer | máy biến áp khởi động
+EDG | emergency diesel generator, diesel generator | máy phát diesel, diesel khẩn cấp
+AVR | automatic voltage regulator, voltage regulator | bộ điều chỉnh điện áp, tự động điều chỉnh điện áp
+SYNC | synchronizing, synchronization | hòa đồng bộ, đồng bộ, hòa lưới
+
+# --- ESP, ash, FGD ---
+ESP | electrostatic precipitator, precipitator | lọc bụi tĩnh điện, lọc bụi, khử bụi tĩnh điện, khử bụi
+HOPR, HOPPER | hopper | phễu tro, phễu
+FLD, FIELD | field | trường
+GRP, GROUP | group | nhóm
+AHS | ash handling, ash handling system | hệ thống thải tro, vận chuyển tro, thải tro, hệ thống tro
+FA | fly ash | tro bay
+BA | bottom ash | tro đáy, xỉ đáy, xỉ, đáy lò
+SCC | submerged chain conveyor | băng cào xỉ, băng xích xỉ, máy cào xỉ
+FDG VLV | feeding valve, feed valve | van cấp tro, van cấp liệu
+FGD, SWFGD | flue gas desulfurization, desulphurization | khử lưu huỳnh, khử so2
+ABSB | absorber | tháp hấp thụ, hấp thụ
+ABSB PP | absorber pump | bơm hấp thụ, bơm tháp hấp thụ
+OAB | oxidation air blower, oxidation blower | quạt oxy hóa, quạt gió oxy hóa, quạt sục khí
+TRPR | tripper | xe rải than, xe đổ than

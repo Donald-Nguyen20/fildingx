@@ -178,18 +178,37 @@ OCR_MODEL_FILES = {
 }
 
 
-def ocr_model(which):
-    """Path of an OCR recognition model file (a key of OCR_MODEL_FILES), or None
-    when it is not installed."""
+def _shipped(*parts):
+    """Path of a read-only file the build ships, beside the program or inside the
+    bundle, or None when it is not there."""
     places = [APP_DIR]
     bundled = bundle_dir()
     if bundled and bundled not in places:
         places.append(bundled)
     for base in places:
-        path = os.path.join(base, "models", "ocr", OCR_MODEL_FILES[which])
+        path = os.path.join(base, *parts)
         if os.path.isfile(path):
             return path
     return None
+
+
+def ocr_model(which):
+    """Path of an OCR recognition model file (a key of OCR_MODEL_FILES), or None
+    when it is not installed."""
+    return _shipped("models", "ocr", OCR_MODEL_FILES[which])
+
+
+# ── Words of the DCS signal names ─────────────────────────────────
+# What the DCS names' abbreviations stand for in English and Vietnamese
+# (core/signal_names.py). spellings.txt is written by hand. plant_abbreviations.txt
+# is the plant's own list; without it names are found a little less well.
+DCS_WORDS = {"spellings": "spellings.txt",
+             "plant_abbreviations": "plant_abbreviations.txt"}
+
+
+def dcs_words(which):
+    """Path of a word list (a key of DCS_WORDS), or None when it is not there."""
+    return _shipped("dcs_words", DCS_WORDS[which])
 
 
 # ── Helper CLI commands for the Data Brain agent ──────────────────
