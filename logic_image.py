@@ -59,7 +59,7 @@ def _app():
     return QGuiApplication.instance() or QGuiApplication([])
 
 
-def _signal_outline(folder: str, signal: str, inputs) -> tuple:
+def signal_outline(folder: str, signal: str, inputs=None) -> tuple:
     """(outline with its constants worked out, what the drawing leaves out, facts)."""
     import logic_query as lq
     from core import dcs_follow, tag_dcs
@@ -68,6 +68,7 @@ def _signal_outline(folder: str, signal: str, inputs) -> tuple:
     tree = dcs_follow.read(at["_db"], at["_sheet"], at["_net"], lq._cpu_paths(at["_dbs"]),
                            rows=rows)
     tree = lq._open_block(tree, 12)
+    lq.name_inputs(tree, folder)
     off = _switched_off(tree)
     folded = tag_dcs._fold(tree)
     if not folded.get("children"):
@@ -161,7 +162,7 @@ def main() -> None:
                 text = f.read()
             out = draw(text, words, landscape, os.path.splitext(os.path.basename(args[1]))[0])
         elif len(args) >= 2 and not args[0].startswith("--"):
-            text, off, facts = _signal_outline(args[0], args[1], args[2] if len(args) > 2 else None)
+            text, off, facts = signal_outline(args[0], args[1], args[2] if len(args) > 2 else None)
             out = dict(facts, **draw(text, words, landscape, facts["signal"]), outline=text)
             if off:
                 out["not_drawn"] = off

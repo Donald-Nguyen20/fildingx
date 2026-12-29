@@ -77,7 +77,7 @@ Never the outline as text, and never gates drawn by your own script.
 - One figure shows one point: the signal its paragraph is about, with 8 to 15 inputs.
   Read the outline it returns; if the condition you write about is not opened in it, ask
   for more inputs, or make a second figure of that condition, by its name or by the
-  address `tree` gives it.
+  address the logic lookup gives it.
 - --mark draws in red the inputs whose name holds one of the words, and their way to
   the output: use it for what the request touches.
 - Where a request asks for other logic than the plant has, draw that too: write it as

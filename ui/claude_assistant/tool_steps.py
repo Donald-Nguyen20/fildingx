@@ -113,6 +113,10 @@ def _bash(command: str, index, said: str = "") -> str:
             signal = rest[2].split("|")
             if rest[0] == "find":
                 return f"Finding the DCS signal “{_short(rest[2], 60)}”"
+            if rest[0] == "whatif":
+                return f"Working out what follows from “{_short(rest[2], 80)}”"
+            if rest[0] == "compare" and len(rest) > 3:
+                return f"Comparing the logic of “{_short(rest[2], 50)}” and “{_short(rest[3], 50)}”"
             if rest[0] == "uses":
                 return ("Reading what “%s” does in the DCS" % _short(rest[2], 60)
                         if len(signal) < 2

@@ -36,12 +36,12 @@ from PySide6.QtWidgets import (
     QSplitter, QScrollArea, QTextBrowser,
 )
 from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QRect, QSize, QThread, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QTextDocument
+from PySide6.QtGui import QAction, QColor, QImage, QPainter, QPixmap, QTextDocument
 
 import paths
 from core import (board_loads, doc_category, doc_source, fts_search, hit_preview, kks,
                   page_tags, tag_data, tag_dcs, tag_measures, tag_sheets)
-from ui import themes
+from ui import logic_panel, themes
 from ui.hud_widgets import qss_hud_metal_header_feel, qss_white_results
 
 _DB_LIST_FILE = paths.DB_LIST_FILE
@@ -394,8 +394,10 @@ class _DcsFind(QThread):
 
     def run(self):
         try:
-            import logic_query
-            found = logic_query.cmd_find(self.folder, self.text, _DCS_LIMIT)["matches"]
+            found = logic_panel.found(self.folder, self.text, _DCS_LIMIT)
+            if found is None:
+                import logic_query
+                found = logic_query.cmd_find(self.folder, self.text, _DCS_LIMIT)["matches"]
         except Exception:
             found = []
         self.done.emit(self.seq, found)
@@ -462,21 +464,28 @@ class _TagSheetsJob(QThread):
 
 
 class _TagLogicJob(QThread):
-    """What stops, inhibits or starts the searched tag in the DCS logic, or
-    its alarm settings there (core/tag_dcs.py), off the UI thread: the first
-    search of a folder reads its blocks."""
-    done = Signal(int, object, str)      # seq, [Condition], why there are none
+    """What stops, inhibits or starts the searched tag in the DCS logic, off
+    the UI thread: from the logic table (ui/logic_panel.py), else, for a tag
+    with no control block and while the folder has no table, from the blocks
+    themselves, alarm settings among them (core/tag_dcs.py)."""
+    done = Signal(int, object, str, object)   # seq, [Condition], why there are none, View or None
 
     def __init__(self, seq: int, folder: str, tag: str):
         super().__init__()
         self.seq, self.folder, self.tag = seq, folder, tag
 
     def run(self):
+        view, conditions, why = None, [], ""
         try:
-            conditions, why = tag_dcs.logic(self.folder, self.tag)
-        except Exception as e:
-            conditions, why = [], f"{type(e).__name__}: {e}"
-        self.done.emit(self.seq, conditions, why)
+            view = logic_panel.tag_view(self.folder, self.tag)
+        except Exception:
+            pass                        # the drawings still say it
+        if view is None or not view.devices:
+            try:
+                conditions, why = tag_dcs.logic(self.folder, self.tag)
+            except Exception as e:
+                why = f"{type(e).__name__}: {e}"
+        self.done.emit(self.seq, conditions, why, view)
 
 
 class _TagMeasuresJob(QThread):
@@ -538,14 +547,33 @@ class _PageTagsJob(QThread):
         self.done.emit(self.seq, found)
 
 
+def _show_html(browser: QTextBrowser, page: str) -> None:
+    """Show page, its links in the blue that reads on the theme's own page colour."""
+    browser.document().setDefaultStyleSheet(f"a {{ color: {themes.chrome()['nb_blue']} }}")
+    browser.setHtml(page)
+
+
 class _PropsView(QTextBrowser):
     """The Properties panel. An image "sheet:<n>" is picture n scaled to
     the width the page gives it, in the screen's own pixels."""
 
-    def __init__(self):
+    def __init__(self, choices):
         super().__init__()
         self.pictures: list = []            # QImage, as rendered
+        self._choices = choices             # link -> [(text, call)] on top of its context menu
         self.setOpenLinks(False)
+
+    def contextMenuEvent(self, event):
+        menu = self.createStandardContextMenu(event.pos())
+        first = next(iter(menu.actions()), None)
+        choices = self._choices(self.anchorAt(event.pos()))
+        for text, call in choices:
+            action = QAction(text, menu)
+            action.triggered.connect(lambda _checked=False, call=call: call())
+            menu.insertAction(first, action)
+        if choices and first is not None:
+            menu.insertSeparator(first)
+        menu.exec(event.globalPos())
 
     def picture_width(self) -> int:
         # The scroll bar is counted whether it shows or not, or the pictures
@@ -864,6 +892,10 @@ class IndexSearchWidget(QWidget):
         self._logic = None                  # [tag_dcs.Condition]; None while read
         self._logic_why = ""                # why there are none
         self._logic_on = False              # a DCS folder is set, so it is looked for
+        self._logic_view = None             # the tag's logic_panel.View, when the folder has a logic table
+        self._logic_panel = logic_panel.LogicPanel(self, self._start_job)
+        self._logic_panel.changed.connect(self._render_props)
+        self._logic_panel.draw.connect(self._draw_signal)
         self._measures = None               # [(db, tag_measures.Measures)]; None while read
         self._measures_on = False           # the tag is a machine, so they are looked for
         self._measures_all = False          # every one shown, not the first few
@@ -1076,7 +1108,7 @@ class IndexSearchWidget(QWidget):
 
         # ── Properties: what the lists say about a KKS tag, and its data
         # sheets, or what a switchboard feeds; shown only when there is one ──
-        self.props = _PropsView()
+        self.props = _PropsView(lambda link: self._logic_panel.choices(self._shown_view(), link))
         self.props.installEventFilter(self)
         self.props.anchorClicked.connect(self._on_props_link)
         self.props.setMinimumWidth(200)
@@ -1488,6 +1520,7 @@ class IndexSearchWidget(QWidget):
         there is one): as kept from earlier in the search when it was read
         whole, else read again, its DCS logic and measurements with it."""
         self._stash_card()
+        self._logic_panel.clear()
         self._card_seq += 1
         self._card_tag, self._measures_all = tag, False
         folder = _dcs_folder() if tag else ""
@@ -1496,10 +1529,10 @@ class IndexSearchWidget(QWidget):
         kept = self._card_cache.get(tag) if tag else None
         if kept is not None:
             (self._cards, self._card_error, self._sheets, self.props.pictures,
-             self._logic, self._logic_why, self._measures) = kept
+             self._logic, self._logic_why, self._logic_view, self._measures) = kept
         else:
             self._cards, self._card_error, self._sheets = None, "", None
-            self._logic, self._logic_why, self._measures = None, "", None
+            self._logic, self._logic_why, self._logic_view, self._measures = None, "", None, None
             self.props.pictures = []
             if tag:
                 self._start_job(_TagCardJob(self._card_seq, self._card_dbs, tag,
@@ -1517,7 +1550,7 @@ class IndexSearchWidget(QWidget):
             return
         self._card_cache[self._card_tag] = (
             self._cards, self._card_error, self._sheets, self.props.pictures,
-            self._logic, self._logic_why, self._measures)
+            self._logic, self._logic_why, self._logic_view, self._measures)
 
     def _on_boards(self, seq: int, boards: list, error: str):
         if seq != self._board_seq:
@@ -1543,11 +1576,26 @@ class IndexSearchWidget(QWidget):
         self._measures = found
         self._render_props()
 
-    def _on_logic(self, seq: int, conditions: list, why: str):
+    def _on_logic(self, seq: int, conditions: list, why: str, view):
         if seq != self._card_seq:
             return
-        self._logic, self._logic_why = conditions, why
+        self._logic, self._logic_why, self._logic_view = conditions, why, view
         self._render_props()
+
+    def _shown_view(self):
+        """The logic Properties shows: a signal's, else the tag's; None when neither is there."""
+        trail = self._logic_panel.trail
+        return trail[-1] if trail else self._logic_view if self._card_tag else None
+
+    def _draw_signal(self, signal, name: str):
+        """Draw the logic of a signal named in Properties in the preview."""
+        cpu, _, sheet = signal.sheet.partition(" ")
+        self._draw_logic({"name": name, "ref": signal.ref, "cpu": cpu, "sheet": sheet})
+
+    def _draw_logic(self, sig: dict):
+        self._preview_seq += 1
+        self._preview_next, self._open_logic, self._linked = None, None, None
+        self._preview_logic(sig)
 
     def _on_sheets(self, seq: int, sheets: list):
         if seq != self._card_seq:
@@ -1559,29 +1607,38 @@ class IndexSearchWidget(QWidget):
         self._render_props()
 
     def _render_props(self):
-        """Draw the panel again: the card shown, or the board searched. Each
-        keeps where it was scrolled to when the other is shown."""
+        """Draw the panel again: a signal of the logic, the card shown, or the board
+        searched. Each keeps where it was scrolled to when another is shown."""
         self._card_rows, self._measure_rows, self._go_rows, self._board_loads = [], [], [], []
         self._props_width = self.props.picture_width()
-        if self._card_tag:
+        trail = self._logic_panel.trail
+        if trail:
+            body = self._back_html() + trail[-1].html()
+        elif self._card_tag:
             body = (self._back_html() + self._card_html() + self._logic_html()
                     + self._measures_html() + self._sheets_html())
         else:
             body = self._board_html() if self._board_on else ""
-        shown = self._card_tag or ("board" if body else "")
+        shown = f"signal {trail[-1].signal}" if trail else self._card_tag or ("board" if body else "")
         bar = self.props.verticalScrollBar()
         where = bar.value()
         if shown != self._props_shown:
             self._props_scroll[self._props_shown] = where
             where, self._props_shown = self._props_scroll.get(shown, 0), shown
         self.props.setVisible(bool(body))
-        self.props.setHtml(body)
+        _show_html(self.props, body)
         bar.setValue(where)
 
     def _back_html(self) -> str:
-        """◀ back to what was searched, over a card that is another tag's; ✕
-        to close a card when the search was neither a tag nor a board."""
-        if self._home_tag:
+        """◀ back to what was searched, over a card that is another tag's, or to
+        what a signal was opened from; ✕ to close a card when the search was
+        neither a tag nor a board."""
+        trail = self._logic_panel.trail
+        if len(trail) > 1:
+            label = f"◀ {trail[-2].title}"
+        elif trail and self._card_tag:
+            label = f"◀ {self._card_tag}"
+        elif self._home_tag:
             if self._card_tag == self._home_tag:
                 return ""
             label = f"◀ {self._home_tag}"
@@ -1704,8 +1761,8 @@ class IndexSearchWidget(QWidget):
 
     def _logic_html(self) -> str:
         """The DCS logic of the tag: what stops, inhibits or starts a motor,
-        opens or closes a valve, a measurement's alarm settings. A click
-        draws the logic in the preview."""
+        opens or closes a valve, a measurement's alarm settings and limits. A
+        click draws the logic in the preview."""
         if not self._logic_on:
             return ""
         esc = html.escape
@@ -1715,7 +1772,8 @@ class IndexSearchWidget(QWidget):
 
         if self._logic is None:
             return f"<p>{muted('Reading the DCS logic…')}</p>"
-        if not self._logic:
+        view = self._logic_view.html() if self._logic_view else ""
+        if not self._logic and not view:
             # Said only of a tag the IO list puts in the DCS: of any other, it goes without saying.
             known = any(k.label == "DCS" for _db, c in self._cards or [] for k in c.keys)
             return f"<p>{muted('DCS logic: ' + self._logic_why)}</p>" if known and self._logic_why else ""
@@ -1730,7 +1788,8 @@ class IndexSearchWidget(QWidget):
                         f"<td>{esc(c.text)}<br>{muted(f'{c.cpu}, sheet {c.sheet}')}</td>"
                         f"<td align='right'>{link}</td></tr>")
         return ("<h3 style='margin-bottom:0'>DCS logic</h3>"
-                "<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows) + "</table>")
+                + ("<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows) + "</table>"
+                   if rows else "") + view)
 
     def _measures_html(self) -> str:
         """The measurements on a machine, those that trip it first, each
@@ -1861,10 +1920,17 @@ class IndexSearchWidget(QWidget):
     def _on_props_link(self, url):
         """A value's page, a data sheet, a board's or a load's row: show it in
         the preview, the tag boxed, whether or not the document is among the
-        results. A load's tag shows its card; ◀ goes back to what was searched."""
+        results. A load's tag shows its card; ◀ goes back to what was searched.
+        What a link of the logic does, ui/logic_panel.py says."""
         kind, _, number = url.toString().partition(":")
         if kind == "back":
-            self._show_card(self._home_tag)
+            if not self._logic_panel.back():
+                self._show_card(self._home_tag)
+            return
+        if kind == "logic":
+            view = self._shown_view()
+            if view is not None:
+                self._logic_panel.follow(view, number)
             return
         if kind == "load":
             try:
@@ -1883,9 +1949,7 @@ class IndexSearchWidget(QWidget):
                 c = (self._logic or [])[int(number)]
             except (ValueError, IndexError):
                 return
-            self._preview_seq += 1
-            self._preview_next, self._open_logic, self._linked = None, None, None
-            self._preview_logic({"name": c.name, "ref": c.ref, "cpu": c.cpu, "sheet": c.sheet})
+            self._draw_logic({"name": c.name, "ref": c.ref, "cpu": c.cpu, "sheet": c.sheet})
             return
         box = self._card_tag
         try:
@@ -2077,6 +2141,7 @@ class IndexSearchWidget(QWidget):
         sig = item.data(0, _LOGIC_ROLE) if item is not None else None
         if sig is not None:
             self._preview_logic(sig)
+            self._logic_panel.show_found(_dcs_folder(), sig["ref"])
             return
         hit = item.data(0, _HIT_ROLE) if item is not None else None
         if hit is None:                         # nothing selected, or a group header
@@ -2281,7 +2346,7 @@ class IndexSearchWidget(QWidget):
                          + " &nbsp; ".join(links) + "</p>")
         bar = self.page_tags.verticalScrollBar()
         where = bar.value()
-        self.page_tags.setHtml("".join(parts))
+        _show_html(self.page_tags, "".join(parts))
         bar.setValue(where)
         self.page_tags.setVisible(True)
 

@@ -9,10 +9,10 @@ other DCS index (`dcs_net_<hash>.db` in DATA_DIR), so only the first use pays.
 
 A signal is made once and read many times. Its address is (controller file, sheet,
 net); a net that carries another sheet's code ("TM824-03") is that sheet's signal,
-and one that comes over a register or a hard-wired contact is the signal of the
-controller that sends it, as core/dcs_follow.py works them out. A signal two
-controllers both send (MFT, from BPS_A and BPS_B) is made here by a block of its
-own, code ANY.
+a register is one signal in its controller, made by the block that writes it, and one
+that another controller sends, or a contact it closes, is the signal of that controller,
+as core/dcs_follow.py works them out. A signal two controllers both send (FURN PRG
+COMPLETED, from BPS_A and BPS_B) is made here by a block of its own, code ANY.
 
 Nothing is worked out here; core/logic_sim.py does that. Qt-free, and the design
 databases are only read.
@@ -27,16 +27,16 @@ import os
 import re
 import sqlite3
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import logic_query as lq
 import paths
-from core import dcs_follow
+from core import dcs_follow, dcs_links, dcs_wires
 from ui.dcs_logic import dbreader, sheet_render, signal_graph
 
 _LOG = logging.getLogger(__name__)
 
-VERSION = 1                          # raise when what is stored changes
+VERSION = 4                          # raise when what is stored changes, or how signals are joined
 ANY = "ANY"                          # one signal sent by several controllers
 _GLOBAL = re.compile(r"^(?:[AD][IQ]\d{4}|[A-Z]{2}\d{4})$")   # an I/O point or a register
 _NO_SHEET = 0                        # the sheet of a net that is one per controller
@@ -117,7 +117,7 @@ class Net:
         dbi, sheet, net = self.keys[signal]
         db = self.dbs[dbi]
         if _GLOBAL.match(net):
-            said = dcs_follow._plant_point(db, net)[1]
+            said = dcs_wires.point(db, net)[1]
             if said:
                 return said
             block = self.maker.get(signal)
@@ -196,6 +196,7 @@ class _Builder:
         self.report("Joining the controllers")
         for raw, bid, ins, outs in read:
             self._add(raw, bid, ins, outs)
+        self._written_in_turn()
         net = Net(self.dbs, self.keys, self.blocks)
         net.alias = {k: self.index[v] for k, v in self.alias.items() if v in self.index}
         return net
@@ -213,6 +214,20 @@ class _Builder:
             tuple((pin, self.number(self._key(raw.dbi, sheet, net)))
                   for pin, net, _neg in outs if net),
             raw.params.get(bid, {}), symbol))
+
+    def _written_in_turn(self) -> None:
+        """A register that several blocks write, each while it is told to: which of them was
+        the last none of them says, so what it holds is not worked out (no macro code). A
+        point of the plant that one block scales in its own place is not such a one."""
+        writers = defaultdict(set)
+        for number, block in enumerate(self.blocks):
+            if block.code not in dcs_links.INPUTS:
+                for _pin, signal in block.outs:
+                    writers[signal].add(number)
+        for numbers in writers.values():
+            if len(numbers) > 1:
+                for number in numbers:
+                    self.blocks[number] = replace(self.blocks[number], code="")
 
     def _source(self, dbi: int, sheet, net: str) -> tuple:
         """The address of the signal a pin reads, on whatever sheet makes it."""

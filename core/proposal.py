@@ -54,7 +54,7 @@ class Watch:
     """A signal worth a line of its own when it moves; an empty text is no line, and
     neither is a move made while a signal in `given` is not at the value named: the
     trip of a pump that has already stopped tells nobody anything. "{}" in the text is
-    the value of `figure` at that moment."""
+    the value of `figure` at that moment, in `unit`."""
     signal: int
     on: str = ""
     off: str = ""
@@ -62,6 +62,7 @@ class Watch:
     off_kind: str = STATE
     given: tuple = ()
     figure: int = -1
+    unit: str = ""
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,7 @@ def _read_on(net, number, what: str):
     if number is None:
         return None
     ins = net.blocks[number].ins
-    if what in ("on_delay", "off_delay", "pulse", "pulse_cut"):
+    if what in ("on_delay", "off_delay", *lb.PULSES):
         return None if ins[0][2] else (ins[0][1],)
     if what in ("or", "any"):
         return None if any(neg for _p, _s, neg in ins) else tuple(s for _p, s, _n in ins)
@@ -419,13 +420,16 @@ def _told(run, model: Model):
         if before is None and kind not in _ACTS:
             continue                             # it may have been so all along
         said.add((index, text))
-        yield index, change, text.format(_then(run, watch.figure, index)) if watch.figure >= 0 else text, kind
+        yield index, change, _filled(run, watch, text, index), kind
 
 
-def _then(run, signal: int, index: int) -> str:
-    """The value a signal had when change `index` came."""
-    value = next((c.new for c in reversed(run.changes[:index + 1]) if c.signal == signal), run.start.values[signal])
-    return "not known" if value is None else f"{value:.0f}"
+def _filled(run, watch: Watch, text: str, index: int = -1) -> str:
+    """The text with the value its figure had when change `index` came, at rest without one."""
+    if watch.figure < 0:
+        return text
+    value = next((c.new for c in reversed(run.changes[:index + 1]) if c.signal == watch.figure),
+                 run.start.values[watch.figure])
+    return text.replace("{}", "not known" if value is None else f"{value:.0f} {watch.unit}".rstrip())
 
 
 def _timeline(run, model: Model) -> list:
@@ -526,8 +530,8 @@ def _undecided(run, model: Model) -> list:
     net, came = model.net, {s: run.changes[index].at for s, (index, _text) in _effects(run, model).items()}
     out, said = {}, set()
 
-    def add(watch, at: float, why: list) -> None:
-        text = (watch.on if watch.kind in _ACTS else watch.off).replace("{}", "not known")
+    def add(watch, at: float, why: list, index: int = -1) -> None:
+        text = _filled(run, watch, watch.on if watch.kind in _ACTS else watch.off, index)
         if text and text not in said:
             said.add(text)
             out.setdefault(tuple(label(net, s) for s in why), []).append((at, text, watch.signal))
@@ -538,7 +542,7 @@ def _undecided(run, model: Model) -> list:
             add(watch, 0.0, reasons(net, model.start.values, watch.signal))
     for index, change, watch, _before in _seen(run, model):
         if watch in ends and change.new is None and change.at < came.get(watch.signal, inf):
-            add(watch, change.at, _doubt(run, index))
+            add(watch, change.at, _doubt(run, index), index)
     return [Finding(UNKNOWN, "Not decided: " + "; ".join(text for _at, text, _s in items),
                     min(at for at, _text, _s in items), items[0][2], why)
             for why, items in out.items()]

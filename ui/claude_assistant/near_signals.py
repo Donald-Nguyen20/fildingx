@@ -9,8 +9,8 @@ sheets and the documents read after it (measured in this folder's CLAUDE.md).
 In a trial the names made the agent look the documents up less, and one answer missed a
 limit only a manual gives: the last paragraph of block() is there for that.
 
-A map is made once for a folder as it is, in some seconds, off the UI thread (MapMaker).
-Until it is there a question goes without.
+A map is made once for a folder as it is (dcs_files.py). Until it is there a question goes
+without. Qt-free.
 """
 from __future__ import annotations
 
@@ -18,11 +18,8 @@ import logging
 import os
 import re
 import sqlite3
-import threading
 from contextlib import closing
 from itertools import zip_longest
-
-from PySide6.QtCore import QObject, Signal
 
 from core import signal_map
 
@@ -37,8 +34,9 @@ _ENDS = re.compile(r"[,;:?!\n]|\.(?:\s|$)|\b(?:thì|thi|và|va|nhưng|nhung|rồ
 _PARTS, _LETTERS = 4, 400
 
 
-def block(map_path: str, question: str) -> str:
-    """The signals nearest to a question, to go under it in the prompt; "" for none."""
+def block(map_path: str, question: str, worked_out: bool = False) -> str:
+    """The signals nearest to a question, to go under it in the prompt; "" for none.
+    worked_out: the logic table is there, so the agent has `about` and `whatif`."""
     if not map_path or not os.path.isfile(map_path):
         return ""
     try:
@@ -52,10 +50,11 @@ def block(map_path: str, question: str) -> str:
     return ("\n\n[Added by the app, not written by the user]\n"
             "Signals of the DCS logic nearest to this question, by their names alone (some may "
             "have nothing to do with it):\n" + "\n".join(rows) + "\n"
-            "Where the question touches the logic, start `tree` and `uses` from these instead of "
+            "Where the question touches the logic, start %s from these instead of "
             "`find`. They are names, not an answer, and they take nothing off the documents: "
-            "limits, waiting times, procedures and what a machine stands are only there, so look "
-            "those up as you would without this list.")
+            "limits of a machine, waiting times and procedures are only there, so look "
+            "those up as you would without this list." % (
+                "`about` and `whatif`" if worked_out else "`tree` and `uses`"))
 
 
 def _nearest(names: signal_map.SignalMap, question: str) -> list:
@@ -78,32 +77,3 @@ def _row(name: str, places: list) -> str:
     cpu, sheet = places[0][:2]
     more = len(places) - 1
     return f"- {name}  @{cpu} {sheet}" + (f" and {more} more" if more else "")
-
-
-class MapMaker(QObject):
-    """Makes the map of a DCS folder, or finds the one already made.
-
-    On a daemon thread, not a QThread: the first map of a folder takes some seconds, and a
-    QThread still at it when the app is closed takes the whole program down."""
-
-    done = Signal(str, str, str)                    # folder, map file or "", what went wrong or ""
-
-    def __init__(self, folder: str, parent=None):
-        super().__init__(parent)
-        self.folder = folder
-
-    def start(self) -> None:
-        threading.Thread(target=self._make, name="signal-map", daemon=True).start()
-
-    def _make(self) -> None:
-        path = error = ""
-        try:
-            import logic_query
-            path = logic_query.signal_map(self.folder)
-        except Exception as e:                      # noqa: BLE001 -- said in the folder's tooltip
-            _LOG.warning("No map of the signal names of %s: %s", self.folder, e)
-            error = str(e) or type(e).__name__
-        try:
-            self.done.emit(self.folder, path, error)
-        except RuntimeError:                        # the app was closed meanwhile
-            pass

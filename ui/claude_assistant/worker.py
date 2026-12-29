@@ -106,8 +106,11 @@ class AgentWorker(QThread):
     error      = Signal(str)
     stopped    = Signal()
 
-    def __init__(self, prompt: str, options: ClaudeAgentOptions, lost_prompt: str = ""):
+    def __init__(self, prompt: str, options: ClaudeAgentOptions, lost_prompt: str = "", fill=None):
+        """fill(text) puts into a piece of the answer, once it is whole, what the agent left
+        to the app (logic_fence.filled)."""
         super().__init__()
+        self._fill = fill or str
         self._prompt = prompt
         self._options = options
         self._lost_prompt = lost_prompt or prompt
@@ -222,7 +225,7 @@ class AgentWorker(QThread):
     def _hand_on(self, message: AssistantMessage) -> None:
         for block in message.content:
             if hasattr(block, "text") and block.text:
-                self.text_chunk.emit(block.text)
+                self.text_chunk.emit(self._fill(block.text))
             elif hasattr(block, "name"):
                 args = getattr(block, "input", None)
                 args = args if isinstance(args, dict) else {}

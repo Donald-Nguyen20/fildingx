@@ -38,7 +38,7 @@ _TAKES_TARGET = "HA101A-52"           # 0 while the load set point tracks, as in
 _LIMITS_SET = {"HA001M-51": 752.0, "HA001L-51": 0.0}       # the operator's highest and lowest load
 _CARRIES = "HA001I-a8"                # UPR LD LM OF RUNNING PULV No: the load so many mills are good for
 _OVERLOADED = 300.0                   # s above that before it is told: a runback passes through it
-_RUNBACKS = ("HA111B-05", "HA111B-11")           # on loss of a mill, of a feed pump
+_RUNBACKS = tuple(stands for stands, _load, _why in feed_pumps.RUNBACKS)
 _SHORT = 8.0                          # MW short of the target at the end before that is told
 _FOLLOW = ("HAI02B-11", "HA003O-11", "HA003Q-11", "HA002K-11")   # generator output, boiler demand
 _SETTLED = "HA003H-31"                # main steam pressure within 0.1 MPa of a runback's target
@@ -170,8 +170,7 @@ def _mill_facts(net, mill: str, runs: bool) -> dict:
 
 def _unit_facts(state: State) -> dict:
     """Coordinated control on automatic, nothing that blocks the load."""
-    off = ("HAI01C-Y3", "HAI01F-Y1",                                       # no runback on a heater's level
-           "HA107A-09", "HA102A-17", "HA106B-18", "HA110B-26", "HA101B-04", "HA103-11", "HA133B-22",
+    off = ("HA107A-09", "HA102A-17", "HA106B-18", "HA110B-26", "HA101B-04", "HA103-11", "HA133B-22",
            "03 BSM_A.db|0|DI4020", f"{feed_pumps.UCS}|0|DI4014",      # no house load operation
            "0102231-01", "0102230-01",                                     # the BPS sends live signals
            "17 SOE.db|408|A",                                              # PES set from the PAS
@@ -334,17 +333,12 @@ def _load_watches(at) -> tuple:
             Watch(at("BN547-06"), "PES asks for one mill more"),
             Watch(at("BN547-14"), "PES asks for one mill less"),
             Watch(at("BN546-02"), "PES in progress", "PES drops out: from now on it starts and stops no mill, "
-                  "and Hold no longer holds the load", off_kind=pr.AUTO),
-            Watch(at(_RUNBACKS[0]), "UNIT RUNBACK on loss of a mill, load target {} MW", "Runback reset",
-                  kind=pr.RUNBACK, figure=at("HA001O-11")))
+                  "and Hold no longer holds the load", off_kind=pr.AUTO))
 
 
-def _watches(net, start) -> tuple:
+def _watches(net) -> tuple:
     at = _Plant(net)
-    return (*_load_watches(at), *(w for mill in LETTERS for w in _mill_watches(net, mill)),
-            Watch(at(_RUNBACKS[1]), "UNIT RUNBACK on loss of a feed pump, load target 286 MW", "Runback reset",
-                  kind=pr.RUNBACK),
-            *(w for w in feed_pumps.watches(at, start) if w.kind != pr.RUNBACK))
+    return (*_load_watches(at), *(w for mill in LETTERS for w in _mill_watches(net, mill)), *feed_pumps.watches(at))
 
 
 # ── the steps to choose from ─────────────────────────────────────────────────
@@ -359,7 +353,7 @@ def _mill_actions(mill: str) -> tuple:
             Action(f"{key}.motor", name, "The motor stops (electrical trip)", needs=runs),
             Action(f"{key}.feeder", name, "The coal feeder stops", needs=runs),
             Action(f"{key}.temp", name, "Outlet temperature reaches", "°C", 112.0, True, runs),
-            Action(f"{key}.air", name, "Primary air flow falls to", "t/h", 60.0, True, runs))
+            Action(f"{key}.air", name, "Primary air flow goes to", "t/h", 60.0, True, runs))
 
 
 ACTIONS = (
@@ -536,7 +530,7 @@ def model(net, state: State, place=None) -> pr.Model:
         start = logic_sim.rest(net, given, held)
     start = _kept(net, start)
     load = {at(_DEMAND): tuple((at(s), 1.0) for s in _FOLLOW), at(_COAL_PROGRAM): ((at(_COAL), 1.0),)}
-    return pr.Model(net, place or logic_sim.order(net), start, _rules(net, state), _watches(net, start),
+    return pr.Model(net, place or logic_sim.order(net), start, _rules(net, state), _watches(net),
                     _assumed(state), _LIMITS, remarks(at, state),
                     ramps={at(_MWD0): _STEP, at(_DEMAND): _STEP}, lags={at(_BEFORE): _AGO}, follows=load,
                     gauge=(at(_MWD), "MW"))

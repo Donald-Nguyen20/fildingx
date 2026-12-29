@@ -21,9 +21,10 @@ was a line saying "via LBP2_TG". This module reads on:
 How a net crosses, measured over 1,800 sheets of 12 controllers: "HA104C-08" is
 net 08 of the sheet whose PANO is HA and PASHEETNO 104C, and that sheet makes it
 nearly always (5,874 of 5,874 sampled), on the twin controller when this one has no
-such sheet; a register (DR3501) carries a signal of
-another controller, found by its name; DI1511 is a point read from the plant, or a
-contact wired from another controller, whose output of that name says whom it is for.
+such sheet; a register is what a block of its controller writes there or, where none
+does (DR3501), what the register of another controller sends, by its address
+(core/dcs_links.py); DI1511 is a point read from the plant, or wired from another
+controller, by what both ends say of it (core/dcs_wires.py).
 
 Qt-free. The databases are opened read-only by ui/dcs_logic/dbreader. That folder
 is a verbatim copy of its upstream, so what it does not know is added here.
@@ -32,8 +33,10 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from functools import lru_cache
 
 import logic_query as lq
+from core import dcs_links, dcs_wires
 from ui.dcs_logic import cond_tree, dbreader, sheet_render, signal_graph
 
 # Blocks that hand their first input on and give it a tag: digital input with alarm,
@@ -41,7 +44,7 @@ from ui.dcs_logic import cond_tree, dbreader, sheet_render, signal_graph
 # quality of the point, not its value.
 POINTS = {"822E", "822F", "82FD", "82FE", "82D5", "8227"}
 ALARM_POINTS = {"822E", "82FE", "82D5"}
-DIGITAL_IN, DIGITAL_OUT, ANALOG_IN = "40E2", "40E3", "40E4"
+CONTACTS = {"40E6", "40E7"}         # the terminal of a valve or a motor: it gives their contacts
 CONSTANT = "4052"                   # SG, the signal generator: parameter 2, unit in 3
 # The transfers, T and Tb: pin 1 is the switch, and the output is pin 2 (X1) while it
 # is at 1 and pin 3 (X2) while it is at 0 (6F6S0280 p. 120; which pin is which from
@@ -59,7 +62,6 @@ MAX_USES = 60                       # lines of `uses`
 _BUTTON_PIN = re.compile(r"^(\d+) PB ON$")
 _LAMP_PIN = re.compile(r"\bLamp$")
 _POINT_NET = re.compile(r"^[AD][IQ]\d{4}$")
-_REGISTER = re.compile(r"^[A-Z]{2}\d{4}$")
 _SHEET_NET = re.compile(r"^[A-Z0-9]{4,8}-\w+$")
 _TAG = re.compile(r"^\d{2}[A-Z]{3}\d{2}")
 _ALWAYS = re.compile(r"^ALWAYS ([01])$")
@@ -99,6 +101,17 @@ def _pin_label(symbol: str, number) -> str:
     return ((_spec(symbol).get("pins") or {}).get(str(number)) or {}).get("name") or ""
 
 
+@lru_cache(maxsize=None)
+def _block_names() -> dict:
+    return {spec.get("macrocode"): " ".join((spec.get("name") or "").split())
+            for spec in (sheet_render._macro_pins() or {}).values() if isinstance(spec, dict)}
+
+
+def block_name(code: str) -> str:
+    """What the vendor calls the blocks of a macro code: "PID - PID Control"."""
+    return _block_names().get(code, "")
+
+
 def _out_pin(db: str, sheet, bid, net: str):
     """The number of the output pin of a block a net leaves by."""
     _code, symbol, pins = _blocks(db, sheet).get(bid) or ("", "", [])
@@ -112,77 +125,8 @@ def _faceplate(slots: dict) -> tuple:
     return (tag, " ".join(name.split())) if _TAG.match(tag) else ("", "")
 
 
-_POINT_NAMES: dict = {}
-
-
-def _plant_point(db: str, net: str) -> tuple:
-    """(tag, name, where it is wired from) of a point read from the plant:
-    10HNC01EA001XB01, IDF A FAN DE BRG X VIB HH TRIP, VMS. The input block that
-    holds it is on a sheet of its own."""
-    if db not in _POINT_NAMES:
-        slots: dict = {}
-        nets: dict = {}
-        cur = dbreader.connect(db).cursor()
-        for bid, signal in cur.execute(
-                "SELECT b.BLOCK_ID, p.SIGNALID FROM CAD_BLOCK b JOIN CAD_BLOCK_PIN p "
-                "ON p.BLOCK_ID = b.BLOCK_ID WHERE b.MACROCODE IN (?, ?) AND p.PINNO = 1",
-                (DIGITAL_IN, ANALOG_IN)):
-            nets[bid] = dbreader._clean(signal)
-        for bid, number, value in cur.execute(
-                "SELECT p.BLOCK_ID, p.PARAMNO, p.PARAMVALUE FROM CAD_BLOCK_PARAM p "
-                "JOIN CAD_BLOCK b ON b.BLOCK_ID = p.BLOCK_ID WHERE b.MACROCODE IN (?, ?)",
-                (DIGITAL_IN, ANALOG_IN)):
-            slots.setdefault(bid, {})[str(number)] = " ".join(dbreader._clean(value).split())
-        _POINT_NAMES[db] = {
-            nets[bid]: (s.get("3", ""), s.get("4", ""), s.get("5", ""))
-            for bid, s in slots.items() if bid in nets}
-    return _POINT_NAMES[db].get(net, ("", "", ""))
-
-
-_CONTACTS: dict = {}
-
-
-def _contacts(paths: dict) -> dict:
-    """{name: [(db, sheet, net, where it is wired to)]} of every controller's digital
-    outputs."""
-    key = tuple(sorted(paths.values()))
-    if key not in _CONTACTS:
-        found: dict = {}
-        for db in key:
-            cur, slots, nets = dbreader.connect(db).cursor(), {}, {}
-            for bid, sheet, signal in cur.execute(
-                    "SELECT b.BLOCK_ID, b.ID, p.SIGNALID FROM CAD_BLOCK b JOIN CAD_BLOCK_PIN p "
-                    "ON p.BLOCK_ID = b.BLOCK_ID WHERE b.MACROCODE = ?", (DIGITAL_OUT,)):
-                nets[bid] = (sheet, dbreader._clean(signal))
-            for bid, number, value in cur.execute(
-                    "SELECT p.BLOCK_ID, p.PARAMNO, p.PARAMVALUE FROM CAD_BLOCK_PARAM p "
-                    "JOIN CAD_BLOCK b ON b.BLOCK_ID = p.BLOCK_ID WHERE b.MACROCODE = ?",
-                    (DIGITAL_OUT,)):
-                slots.setdefault(bid, {})[str(number)] = " ".join(dbreader._clean(value).split())
-            for bid, s in slots.items():
-                if bid in nets and s.get("4"):
-                    found.setdefault(s["4"].upper(), []).append((db, *nets[bid], s.get("5", "")))
-        _CONTACTS[key] = found
-    return _CONTACTS[key]
-
-
 def _letters(text: str) -> str:
     return re.sub(r"[^A-Z]", "", (text or "").upper())
-
-
-def _wired_from(db: str, net: str, paths: dict) -> list:
-    """[(db, sheet, net)] of the output another controller closes for a digital input:
-    of the same name, on the controller the input says it comes from, for this one. By
-    name, not by tag: the two sides' tags are one off for the fans (10CBF10EA011XB00 is
-    FDF A STPD, 10CBF10EA011YB00 is FDF B STPD)."""
-    _tag, name, origin = _plant_point(db, net)
-    if not name or name.upper() in _NO_NAME or len(_letters(origin)) < 3:
-        return []
-    here = _letters(signal_graph._dbc(db).get("cpuname"))[:3]
-    return [(path, sheet, out) for path, sheet, out, to in _contacts(paths).get(name.upper(), [])
-            if path != db and here in _letters(to)
-            and _letters(signal_graph._dbc(path).get("cpuname")).startswith(_letters(origin))
-            and out in cond_tree._producers(path, sheet)]
 
 
 def sheet_label(db: str, sheet, home: str = "") -> str:
@@ -204,7 +148,7 @@ def _handed_on(db: str, sheet, net: str, timers: bool = True) -> str:
     that. A timer makes a signal of its own where `timers` is False."""
     producers, seen = cond_tree._producers(db, sheet), set()
     timed = () if timers else lq._code_sets()[0]
-    while net in producers and producers[net]["code"] != DIGITAL_IN and net not in seen:
+    while net in producers and producers[net]["code"] != dcs_links.DIGITAL_IN and net not in seen:
         seen.add(net)
         code = producers[net]["code"]
         sem = cond_tree._sem().get(code) or {}
@@ -213,11 +157,6 @@ def _handed_on(db: str, sheet, net: str, timers: bool = True) -> str:
             return ""
         net = feeds[0]
     return net
-
-
-def _received(db: str, sheet, net: str) -> bool:
-    """Whether a net only hands on what a register brought from another controller."""
-    return bool(_REGISTER.match(_handed_on(db, sheet, net)))
 
 
 def _twin(db: str, net: str, paths: dict) -> tuple:
@@ -236,7 +175,7 @@ def _twin(db: str, net: str, paths: dict) -> tuple:
 
 def _name(db: str, sheet, net: str, paths: dict) -> str:
     """The name of a signal, wherever the net that carries it is made."""
-    said = _plant_point(db, net)[1] or signal_graph._name_of(db, sheet, net)
+    said = dcs_wires.point(db, net)[1] or signal_graph._name_of(db, sheet, net)
     twin = () if said else _twin(db, net, paths)
     return signal_graph._name_of(*twin) if twin else said
 
@@ -246,19 +185,20 @@ def hand_on(db: str, sheet, net: str) -> int:
     signal from elsewhere, 2 when the sheet only reads it -- a register, an input point or
     a net of another sheet. MFT stands on dozens of sheets and is made on two."""
     producer = cond_tree._producers(db, sheet).get(net)
-    if not producer or producer["code"] in (DIGITAL_IN, ANALOG_IN):
+    if not producer or producer["code"] in dcs_links.INPUTS:
         return 2
     first = _handed_on(db, sheet, net)
-    if not any(kind.match(first) for kind in (_REGISTER, _POINT_NET, _SHEET_NET)):
+    if not any(kind.match(first) for kind in (dcs_links.REGISTER, _POINT_NET, _SHEET_NET)):
         return 0
     return 2 if _handed_on(db, sheet, net, timers=False) else 1
 
 
 def makers(db: str, sheet, net: str, paths: dict) -> list:
-    """[(db, sheet, net)] of the logic that makes a net the sheet only reads. More
-    than one when several controllers each make it: MFT comes from BPS_A and BPS_B."""
+    """[(db, sheet, net)] of the logic that makes a net the sheet only reads. More than
+    one when both of two controllers send it: FURN PRG COMPLETED, BPS_A and BPS_B. [] for
+    what the plant or an operator gives, and for a register whose sender is not known."""
     if _POINT_NET.match(net):
-        return _wired_from(db, net, paths)
+        return dcs_wires.wired_from(db, net, paths)
     book = signal_graph._dbc(db)
     made_on, signal = dbreader._parse_tag(net, book["pacodes"], book["code2sheet"])
     if made_on is not None and signal in cond_tree._producers(db, made_on):
@@ -266,21 +206,34 @@ def makers(db: str, sheet, net: str, paths: dict) -> list:
     twin = _twin(db, net, paths)
     if twin:
         return [twin] if twin[2] in cond_tree._producers(*twin[:2]) else []
-    name = (signal_graph._name_of(db, sheet, net) or "").upper()
-    if name in _NO_NAME:
-        return []
-    for other, signal in book["name2"].get(name, []):
-        if other != sheet and signal in cond_tree._producers(db, other):
-            return [(db, other, signal)]
-    found = []
-    for path in paths.values():
-        if path == db:
-            continue
-        for other, signal in signal_graph._dbc(path)["name2"].get(name, []):
-            if signal in cond_tree._producers(path, other) and not _received(path, other, signal):
-                found.append((path, other, signal))
-                break
-    return found
+    if net in dcs_links.written(db):
+        return [(db, dcs_links.written(db)[net], net)]
+    fault = dcs_links.fault(db, net)
+    return [(db, *fault)] if fault else [
+        (path, dcs_links.written(path)[register], register)
+        for path, register in dcs_links.sent_by(db, net, paths)]
+
+
+def _first_place(db: str, sheet, net: str, paths: dict) -> tuple:
+    """(db, sheet, net) where a signal starts that is handed on under its own name: EHC works
+    TURBINE TRIPPED out as DJ5103, which its own sheets read, and as a copy that only the
+    other controllers do."""
+    at, seen = (db, sheet, net), set()
+    own = " ".join(_name(*at, paths).upper().split())
+    while own not in _NO_NAME and at not in seen:
+        seen.add(at)
+        producer = cond_tree._producers(*at[:2]).get(at[2])
+        if not producer:
+            ahead = makers(*at, paths)
+        else:
+            sem = cond_tree._sem().get(producer["code"]) or {}
+            passes = sem.get("op") == "PASS" or producer["code"] in POINTS
+            ahead = [(*at[:2], feed) for feed, inverted in producer["ins"][:passes]
+                     if feed and not inverted]
+        if len(ahead) != 1 or " ".join(_name(*ahead[0], paths).upper().split()) != own:
+            break
+        at = ahead[0]
+    return at
 
 
 # ── the logic behind a signal ────────────────────────────────────────────────
@@ -340,8 +293,8 @@ def _settle(node: dict, paths: dict, depth: int, inside: tuple) -> dict:
 def _point_leaf(node: dict, net: str, paths: dict) -> dict:
     """A branch that ends at an input of the controller: a point of the plant, or a
     contact another controller closes, which can be read on."""
-    tag, name, origin = _plant_point(node["db"], net)
-    if _wired_from(node["db"], net, paths):
+    tag, name, origin = dcs_wires.point(node["db"], net)
+    if dcs_wires.wired_from(node["db"], net, paths):
         return dict(node, type="leaf", kind="cross", net=net, label=name)
     label = f"{tag} {name}".strip() or node.get("label") or net
     if len(_letters(origin)) >= 3 and _letters(origin) not in ("LOCAL", "FIELD"):
@@ -379,8 +332,10 @@ def _opened(node: dict, paths: dict, depth: int, inside: tuple) -> dict:
     slots = lq._sheet_params(db, sheet).get(bid) or {}
     tag, name = _faceplate(slots)
     pin = _out_pin(db, sheet, bid, net)
-    if code in (DIGITAL_IN, ANALOG_IN):
+    if code in dcs_links.INPUTS:
         return _point_leaf(node, net, paths)
+    if code in CONTACTS:
+        return dict(node, type="leaf", kind="source", label=f"{tag} {name}".strip() or node["label"])
     if code in TWO_OF_THREE:
         children = []
         for feed, inverted in producer["ins"]:
@@ -434,7 +389,7 @@ def compared(db: str, sheet, net: str, paths: dict) -> str:
             continue
         if far < 5:
             behind = cond_tree._producers(db, sheet).get(at)
-            if behind and behind["code"] in POINTS | {ANALOG_IN}:
+            if behind and behind["code"] in POINTS | {dcs_links.ANALOG_IN}:
                 tag, label = _faceplate(lq._sheet_params(db, sheet).get(behind["bid"]) or {})
                 if label:
                     names.append(label)
@@ -608,15 +563,13 @@ def readers(db: str, sheet, net: str, paths: dict) -> list:
         if path == db or _twin(path, full, paths):          # written the same in its twin
             for on in _read_on(path).get(full, []):
                 add(path, on, full)
-    name = (signal_graph._name_of(db, sheet, net) or "").upper()
-    if name in _NO_NAME or _ALWAYS.match(name):
-        return out
-    for on, signal in book["name2"].get(name, []):
-        if on != sheet:
-            add(db, on, signal)
-    for _cpu, path, address in signal_graph._gsig(paths).get(name, []):
-        for on in _read_on(path).get(address, []):
-            add(path, on, address)
+    if dcs_links.REGISTER.match(net):
+        carried = [(db, net), *dcs_links.sent_to(db, net, paths)]
+    else:
+        carried = [(db, register) for register in dcs_links.faulted(db, sheet, net)]
+    for path, register in carried + dcs_wires.wired_to(db, sheet, net, paths):
+        for on in _read_on(path).get(register, []):
+            add(path, on, register)
     return out
 
 
@@ -838,6 +791,7 @@ def uses(db: str, sheet, net: str, paths: dict, depth: int = 2, limit: int = MAX
         made = makers(db, sheet, net, paths)
         if made:
             db, sheet, net = made[0]
+    db, sheet, net = _first_place(db, sheet, net, paths)
     lines: list = []
     tree: list = []
     shown, left_out, count = {(db, sheet, net)}, 0, 0

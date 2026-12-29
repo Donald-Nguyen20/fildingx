@@ -1,14 +1,15 @@
 """ui/claude_assistant/logic_diagram.py — a condition tree, drawn as a circuit.
 
 `logic_query.py tree` prints the logic behind a signal as an indented outline,
-and the agent pastes that outline into its answer inside a ``` fence. As text
-it is a nest of AND / OR / NOT lines up to a dozen levels deep, and the reader
-has to count indentation to see which input feeds which gate. This module reads
-the outline back and draws it the way the plant's own logic sheets are drawn:
-inputs down the left, gates in columns, the signal on the right.
+and an answer holds that outline inside a ``` fence, where logic_fence.py put it
+or the agent pasted it. As text it is a nest of AND / OR / NOT lines up to a
+dozen levels deep, and the reader has to count indentation to see which input
+feeds which gate. This module reads the outline back and draws it the way the
+plant's own logic sheets are drawn: inputs down the left, gates in columns, the
+signal on the right.
 
-The outline is the only input. The agent never sees the structured tree, only
-the text `logic_query._render` printed, so that text is the contract. Anything
+The outline is the only input: an answer, its history and its exports keep the
+text `logic_query._render` printed, so that text is the contract. Anything
 that does not parse line for line -- an outline the agent tidied, a fence that
 holds SQL -- returns None, and chat_render draws the plain code block it always
 drew.
@@ -1256,8 +1257,8 @@ def chat_html(lines: list[str], max_width: float, dpr: float) -> str | None:
             f'</a></p>')
     parts.append(
         '<p style="color:#94a3b8;font-size:11px;margin:0 0 6px 0">'
-        'Drawn from the logic tree the tool returned. Click the diagram to '
-        'enlarge it, or to copy the tree as text.</p>')
+        'Drawn from the DCS logic. Click the diagram to enlarge it, or to '
+        'copy it as text.</p>')
     return "".join(parts)
 
 

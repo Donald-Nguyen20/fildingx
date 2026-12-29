@@ -28,8 +28,9 @@ _HISTORY_MAX = 50
 
 # ── System prompt: tra cứu logic điều khiển DCS ───────────────────────────
 
-def build_logic_block(dcs_folder: str) -> str:
-    """Instructions for the DCS logic lookup, appended in every mode.
+def build_logic_block(dcs_folder: str, worked_out: bool = False) -> str:
+    """Instructions for the DCS logic lookup, appended in every mode. worked_out: the app has
+    its logic table of the folder ready, which answers more with less reading.
 
     Separate from the document-DB instructions because it answers a different
     question. The document DB says which drawing mentions a signal; this says
@@ -40,6 +41,8 @@ def build_logic_block(dcs_folder: str) -> str:
     """
     if not dcs_folder:
         return ""
+    if worked_out:
+        return _worked_out_block(dcs_folder)
     return f"""
 CONTROL LOGIC (Toshiba DCS engineering databases)
 Folder: "{dcs_folder}"  — one SQLite file per controller.
@@ -156,9 +159,92 @@ ANSWERING WITH A TREE
 """
 
 
+def _worked_out_block(dcs_folder: str) -> str:
+    """The same once the app has worked the folder's logic out (core/logic_table.py). The
+    answers from there are whole and in words, so what kept the agent from misreading an
+    outline, 1,200 words sent again at every step, is not needed."""
+    return f"""
+CONTROL LOGIC (Toshiba DCS engineering databases)
+Folder: "{dcs_folder}". The app has worked out the logic of all its controllers: what makes
+each signal, what each brings about, what stops, blocks and starts each motor, valve and
+breaker. Ask it ONLY through this command (read-only, a tenth of a second):
+
+  {logic_query_cmd()} <command> "{dcs_folder}" <args>
+
+  about   "<thing>; <thing>" [rows]
+          all about each: of a device what stops it, keeps it from starting and starts it; of
+          a signal what makes it and what it makes; then the same of every signal named
+          there, on across sheets to the plant's contacts
+  whatif  "<fact>; <fact>" ["<facts that hold already>"]
+          what follows from them together, and then from that
+  compare "<thing>" "<thing>"
+          where two devices or two signals differ; or a command against a proposal:
+          "CEP A: stops" "[CONDR HTWL LVL LO LO] OR ([CEP A OTL VLV CLS] AND [CEP A RUN]) for 5 s"
+  find    "<words>" [how many]
+          the names nearest to some words: English, Vietnamese or DCS spelling
+
+A thing is a device ("CEP A", "10LCB10AP010"), a signal by its name in the DCS, or an
+address the tool printed ("#11|653|a2"). A fact is SIGNAL=1 or =0, a measurement by name or
+KKS tag at a figure or going from one to another (MWD=430, MWD=480->430), or DEVICE=stopped,
+running, opened, closed. A figure given for a measurement's name is read so by all of its
+transmitters; given for the tag of one of them, by that one alone.
+
+ASKING
+- Ask for several things in one call. The answer is complete and exact: do not read the same
+  logic again, and do not look a condition, a setting or a delay of the logic up in the
+  documents. They are for what the logic does not hold: procedures, what a machine stands,
+  what is left to the operator.
+- Ask again only for what an answer leaves open: "Not read on", "12 conditions: ask about
+  it", "… and 37 more" (a number behind the things shows that many lines of each list).
+- Do not guess names. `about` a name nothing bears gives the nearest ones; `find` does so
+  for words, one thing at a time. It compares names, not meanings: "not tripped" brings the
+  tripped one first. Not among them is not "no such logic": try other words, ask about what
+  it would act on, and say where you looked.
+- `tree "<thing>" [depth] [inputs]` gives the gates as they are drawn, for a question about
+  the wiring itself.
+
+READING
+- `@TSQ_A 155-13` is the sheet that makes a signal: cite that, controller and number. An
+  address (#…) is for your next call, never cited. "#03" right behind a name tells two
+  signals of one name apart; a name with AND, OR or NOT in it stands in '…'.
+- `[≤ -480 mm, back at -475, 2 of 3]` is a limit, where it goes off again, and how many of
+  the like have to agree. "Unless cut out": `about` that signal says while when it counts.
+  `[stops CEP A]` is what it does to a device.
+- "for 5 s": once it has stood that long. "and 3 s after": that much longer. "a 5 s pulse",
+  "for at most 30 min": no longer than that. "held until": it stays until then. Of an effect,
+  "for at least 5 min": that long for certain, after it the facts alone do not decide. "In
+  the first 5 s", "5 min gone by": counted from the facts.
+- "Behind these" has a line for each signal named above. It says what a general name
+  measures -- "CEP A TEMP HI HI" is the motor's windings -- so read it before you word one.
+- "Curves and set figures in it": a limit that moves. "465 → 3, 466 → 4" steps at 465. Give
+  each figure with the state of the switch that puts it in.
+- "Switched off in the DCS file": in the design, out of service by a switch the engineers
+  set. The plant's may stand otherwise today: say both.
+- whatif: "Taken as" says which signal your figure was put on, and its unit: ask again if you
+  meant another unit, or one it "left out". "For certain", whatever else is so. "Once this
+  has happened: CEP A stopped" takes for granted that the devices did as told: say so. "Only
+  together with something else" names what else it takes; a limit there moves with another
+  signal, or your figure lies between it and "back at". What is not listed the facts alone do
+  not decide.
+- How a button or a selector stands is not in the files: write "when it is ON". "Made inside
+  blocks that are not worked out here" is not known: say so where the answer rests on it.
+
+ANSWERING
+- Lead with the reading in plain language, grouped by meaning, each setpoint and delay with
+  its unit and its sheet. Never an interlock the tool did not show.
+- Then the drawing, which the app makes from a fence that names it and holds nothing else:
+  ```logic
+  CEP A: stops
+  ```
+  A device and what it is told, as `about` heads its lists ("CEP A OTL VLV: closes", "MBFP:
+  cannot start"), or a signal. One for one question, two at most; never an outline typed by
+  you. logic_image.py takes the same names for a file.
+"""
+
+
 # ── System prompt: a request compared with the logic ──────────────────────
 
-def build_request_block(dcs_folder: str) -> str:
+def build_request_block(dcs_folder: str, worked_out: bool = False) -> str:
     """How to hold a flow chart, a procedure or a proposal against the DCS logic, for
     the mode that answers freely and can make a file of it.
 
@@ -167,6 +253,11 @@ def build_request_block(dcs_folder: str) -> str:
     there under another word, and the effect of switching one off was guessed at."""
     if not dcs_folder:
         return ""
+    read, does = ("""`about` for the signals and devices it
+   touches, all in one call, `whatif` for what switching, forcing or holding one does, and
+   `compare` where it gives the condition of a signal or a command: that names the cases in
+   which the two differ.""", "whatif") if worked_out else ("""`tree` for what makes the signals it
+   touches, `uses` with depth 3 for what they do.""", "uses")
     return f"""
 A REQUEST AGAINST THE LOGIC
 When the user gives a flow chart, a procedure, a proposal or a "what if", and wants to
@@ -174,14 +265,13 @@ know whether the DCS agrees with it or what it does to the unit:
 1. Take it apart into its separate requests, each one condition and one action, with
    its own step number or box and in its own words. Of a flow chart look at the page
    itself: the arrows and the yes / no of each branch are not in its text.
-2. For each request read the logic both ways: `tree` for what makes the signals it
-   touches, `uses` with depth 3 for what they do. A button, a permit, a delay, a
-   setting it names has to be found, not assumed.
+2. For each request read the logic both ways: {read}
+   A button, a permit, a delay, a setting it names has to be found, not assumed.
 3. Say which it is: the same; different; prevented (the DCS will not do it, or undoes
    it); not in the logic (left to the operator). "Different" names the difference
    exactly -- a condition more or less, a delay, a setting, an order -- and the case it
    shows in: "valve shut, pump stopped: the DCS gives no stop, the request does".
-4. Say what it does to the unit, from what `uses` showed: what trips, runs back, stops,
+4. Say what it does to the unit, from what `{does}` showed: what trips, runs back, stops,
    holds the load or cannot be started, after how long, and what has to be reset by
    hand. When a function is switched off, say what else still acts on the same output.
 5. Give it as a table, the most serious first, before any detail:
@@ -422,9 +512,9 @@ QUY TRÌNH SUY LUẬN — thực hiện tuần tự, mỗi bước 1-2 query:
      {db_query_cmd()} "{db_path}" "SELECT f.doc_number,c.heading,c.content FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid JOIN files f ON f.id=c.file_id WHERE chunks_fts MATCH 'alarm OR trip OR setpoint' AND f.system_code='<code>' ORDER BY rank LIMIT 6"
 
   ③ Lấy INTERLOCK / LOGIC (cái gì trip cái gì):
-     NẾU system prompt có phần CONTROL LOGIC → dùng `logic_query.py tree "<tên tín
-     hiệu>"`. Đó là logic thiết kế thật, chính xác hơn text PDF; lấy cây điều kiện
-     rồi trích đúng nhánh làm bằng chứng.
+     NẾU system prompt có phần CONTROL LOGIC → tra bằng lệnh nêu ở đó. Đó là logic
+     thiết kế thật, chính xác hơn text PDF; lấy các điều kiện rồi trích đúng điều
+     kiện làm bằng chứng.
      NGƯỢC LẠI → tra chunks_fts MATCH 'interlock OR trip OR protection'
 
   ④ Lấy mục TROUBLESHOOTING trong O&M Manual:

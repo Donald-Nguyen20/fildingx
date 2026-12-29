@@ -62,7 +62,7 @@ the feedwater pumps (T-BFP A and B, turbine driven; M-BFP, motor driven) or the 
 (pulverisers A to E), about the Hold button (10CJA10EE071), the pulveriser executive (PES,
 which starts and stops mills by the load) or a load change, in whatever words: this
 command carries the steps out on the logic of all controllers together, in time, and says
-what the DCS does. It comes before `tree` and `uses` there.
+what the DCS does. It comes before any other reading of the logic there.
 
   {paths.proposal_check_cmd()} "{dcs_folder}" "<case>" ["<case>" ...]
 
@@ -116,7 +116,7 @@ before it, then the steps, one line:
   something else. Once the PES has dropped out no mill is started or stopped for the load
   and Hold holds nothing: tell it whenever it happens.
 - LOGIC COMES FROM THE LOGIC: a threshold, a delay, a rate or a runback target is the run's,
-  or what `tree` reads, with its sheet. A document that gives another figure is told beside
+  or what the lookup of CONTROL LOGIC reads, with its sheet. A document that gives another figure is told beside
   it, as a difference to confirm, never in its place.
 - A figure in MW is gross in what the run says. Give it as gross and, when the user spoke
   of net, the net beside it (gross × 660/716).
@@ -127,7 +127,7 @@ before it, then the steps, one line:
   assumed. No timeline copied out, no case line, no step code: the app puts a link to
   each run under your answer.
 - Any other system (condensate, air and gas, turbine, AGC) is not described there. Read it
-  with `tree` and `uses`, and say that the logic was read and not run.
+  as CONTROL LOGIC says, and say that the logic was read and not run.
 """
 
 

@@ -28,7 +28,7 @@ Entry points, in the order a lookup normally uses them:
     cond_tree.blockers(tree, env)       of those conditions, which are unmet
     signal_graph.trace_project(...)     the graph, across sheets and controllers
 
-Two departures from the original, both about not writing to the plant's data:
+Three departures from the original. Two are about not writing to the plant's data:
 
     - dbreader.connect() opened the file read-write. Every caller here only
       reads, and these are the design masters, so the connection now says so --
@@ -41,9 +41,34 @@ Two departures from the original, both about not writing to the plant's data:
       pass out_path= instead; logic_query.py names it after a hash of the DCS
       folder and keeps it in the app's data dir (DATA_DIR), one index per unit.
 
+The third is made below, not in the table it corrects: macro_pins.json takes some
+unnamed inputs for outputs. A transfer push button (8242) has sixteen lamps and an
+"ABN" on its left; pins 10 to 17 are marked "out", so 427 signals of Unit 1 were
+read as made by a lamp instead of by the logic that lights it. A pin drawn on the
+left edge of a block is an input, whatever the table says.
+
 Everything else is left as it came, so that this copy stays a copy.
 """
 
-from . import cond_tree, dbreader, project_index, signal_graph  # noqa: F401
+from functools import lru_cache
+
+from . import cond_tree, dbreader, project_index, sheet_render, signal_graph  # noqa: F401
 
 __all__ = ["cond_tree", "dbreader", "project_index", "signal_graph"]
+
+_pins_as_copied = sheet_render._macro_pins
+
+
+@lru_cache(maxsize=None)
+def _macro_pins() -> dict:
+    table = _pins_as_copied()
+    for spec in table.values():
+        box = spec.get("box") or {} if isinstance(spec, dict) else {}
+        if box.get("rx"):
+            for pin in (spec.get("pins") or {}).values():
+                if pin.get("side") == "out" and pin.get("dx") == box.get("lx"):
+                    pin["side"] = "in"
+    return table
+
+
+sheet_render._macro_pins = _macro_pins       # every reader of the table asks for it by this name

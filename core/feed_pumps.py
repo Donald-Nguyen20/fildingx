@@ -29,8 +29,18 @@ _NO_TURBINE = f"{BPS}|300|07"         # M-BFP runs without a T-BFP above 35 % lo
 _NORMAL_LEVEL = 0.0                  # deaerator level, mm from its normal level
 _FLOW = 900.0                        # inlet flow of a running pump, t/h: above every limit
 _OIL = 0.25                          # bearing oil of a running turbine, MPag: above every limit
+_OIL_TEMP = 41.0                     # its temperature after the cooler, degC: between LO (35) and HI (47)
 _RELAY = 0.1                         # s, the MFT relay panel
 _RUNBACK, _RUNBACK_FROM = "HA111B-11", "HA001T-34"     # the runback for a feed pump, and the load it needs
+RUNBACKS = (                         # each the unit control knows (UCS 086-36, 086-42), the load it goes to, MW
+    (_RUNBACK, "HA001Q-a3", "on loss of a feed pump"),
+    ("HA111B-05", "HA001O-11", "on loss of a mill"),
+    ("HA111B-08", "HA001Q-a6", "on loss of a forced or induced draught fan"),
+    ("HA111B-14", "HA001Q-a0", "on loss of a primary air fan"),
+    ("HA111D-27", "HA001P-a6", "on loss of a circulating water pump"),
+    ("HA111D-31", "HA001P-a3", "on a deaerator or heater level HI HI"))
+_HEATERS = (*(f"11 TSQ A.db|{sheet}|21" for sheet in (655, 657, 660, 663)),       # LP heater 1 to 4 level HI HI
+            *(f"{TSQ}|{sheet}|21" for sheet in (746, 749, 752)))                  # HP heater 6 to 8
 _EDGE = 7.0                          # MW, 1 % of full load: that near, the load's own swing decides
 _MFT_POINTS = ((UCS, "DI4013"), (TSQ, "DI2527"), ("11 TSQ A.db", "DI4588"))      # the MFT, where it comes in
 
@@ -66,20 +76,27 @@ class Turbine:
     service: str                     # service-in complete, in the unit control
     auto: str                        # its speed follows the feedwater master
     overspeed: tuple                 # contacts of the turbine's own overspeed monitors
+    warm: tuple                      # oil temperature after the cooler: its limits move with the speed
+    gear: str                        # turning gear in service
+    booster: str                     # inlet valve of its booster pump open
 
 
 A = Turbine("T-BFP A", "TM824-03", "TM824-04", "TM824-01", "TM824-02", ("DI1040", "DI1041"), "DI1043",
             "TM500-01", "TM501-01", "TM501-21", "TM501-a6", "TM501-a7", "TM503-01", "TM495-01",
             ("AI2012", "AI2013"), ("TM160-Y1", "TM160-Y2", "TM160-Y3"), ("TM165-Y1", "TM165-Y2"),
             ("TM105-Y3", "TM105-Y4", "TM105-Y5"),
-            ("TM160-11", "TM160-21", "TM160-31", "TM165-11", "TM165-21", "TM105-31", "TM105-41", "TM105-51"),
-            f"{UCS}|1174|11", f"{UCS}|1184|26", ("DI1031", "DI1531"))
+            ("TM160-11", "TM160-21", "TM160-31", "TM165-11", "TM165-21", "TM105-31", "TM105-41", "TM105-51",
+             f"{TSQ}|847|21", f"{TSQ}|847|31"),
+            f"{UCS}|1174|11", f"{UCS}|1184|26", ("DI1031", "DI1531"),
+            (f"{TSQ}|847|Y2", f"{TSQ}|847|Y3"), f"{TSQ}|1038|01", "DI1048")
 B = Turbine("T-BFP B", "TM834-03", "TM834-04", "TM834-01", "TM834-02", ("DI3540", "DI3541"), "DI3543",
             "TM650-01", "TM651-01", "TM651-21", "TM651-a6", "TM651-a7", "TM653-01", "TM495-02",
             ("AI4512", "AI4513"), ("TM161-Y1", "TM161-Y2", "TM161-Y3"), ("TM167-Y1", "TM167-Y2"),
             ("TM108-Y3", "TM108-Y4", "TM108-Y5"),
-            ("TM161-11", "TM161-21", "TM161-31", "TM167-11", "TM167-21", "TM108-31", "TM108-41", "TM108-51"),
-            f"{UCS}|1192|11", f"{UCS}|1200|26", ("DI3531", "DI4031"))
+            ("TM161-11", "TM161-21", "TM161-31", "TM167-11", "TM167-21", "TM108-31", "TM108-41", "TM108-51",
+             f"{TSQ}|847|51", f"{TSQ}|847|61"),
+            f"{UCS}|1192|11", f"{UCS}|1200|26", ("DI3531", "DI4031"),
+            (f"{TSQ}|847|Y5", f"{TSQ}|847|Y6"), f"{TSQ}|1068|01", "DI3548")
 
 # The DCS does not compare the speed itself: two monitors in the turbine's panel do and
 # send it a contact. At what speed is from the commissioning test (6.4.10 and 6.4.11).
@@ -145,7 +162,9 @@ def _turbine_facts(t: Turbine, runs: bool, speed: float) -> dict:
             **({t.tripped: 0} if runs else dict.fromkeys(t.oil, 0.0)),
             **dict.fromkeys(t.speeds, speed if runs else 0.0),
             **dict.fromkeys(t.flows, _FLOW if runs else 0.0),
-            **dict.fromkeys((*t.bad, *t.overspeed), 0), **(dict.fromkeys(t.lube, _OIL) if runs else {})}
+            **dict.fromkeys((*t.bad, *t.overspeed), 0),
+            **({**dict.fromkeys(t.lube, _OIL), **dict.fromkeys(t.warm, _OIL_TEMP), t.gear: 0, t.booster: 1}
+               if runs else {})}
 
 
 def _motor_facts(runs: bool, speed: float) -> dict:
@@ -166,7 +185,8 @@ def _unit_facts(state: State) -> dict:
     quiet = ("HA111B-11", "HA111B-08", "HA111B-14", "HA111B-05", "HA111C-21", "HA111D-27",
              "HA111D-31", "HA106A-20", "HA121A-04", _MFT, f"{BPS}|300|05",
              f"{UCS}|1129|03", f"{UCS}|1130|15",       # a fan runback asked for
-             f"{UCS}|1189|16")                         # the start-up feed valve in control
+             f"{UCS}|1189|16",                         # the start-up feed valve in control
+             *_HEATERS)
     return {**dict.fromkeys(quiet, 0), "HA132-18": 1, f"{UCS}|0|DI4029": 1,
             **{f"{db}|0|{point}": 0 for db, point in _MFT_POINTS},
             f"{BPS}|266|Y2": 1,      # a mill's cut-off damper is open: fire in the furnace
@@ -270,17 +290,16 @@ def _motor_watches(at) -> tuple:
             *_valve_watches(at, "M-BFP", "TM944-01", "TM944-02", _M_VALVE))
 
 
-def _unit_watches(at, target) -> tuple:
-    load = f", load target {target:g} MW" if isinstance(target, (int, float)) else ""
+def _unit_watches(at) -> tuple:
     return (Watch(at(f"{TSQ}|1126|DO2029"), "BFP runback request to the unit control (10 s pulse)", kind=pr.COMMAND),
-            Watch(at("HA111C-21"), f"UNIT RUNBACK on loss of a feed pump{load}", "Runback reset", kind=pr.RUNBACK),
+            *(Watch(at(stands), f"UNIT RUNBACK {why}, load target {{}}", "Runback reset", kind=pr.RUNBACK,
+                    figure=at(load), unit="MW") for stands, load, why in RUNBACKS),
             Watch(at(f"{BPS}|300|05"), "LOSS OF ALL BFP", kind=pr.CAUSE),
             Watch(at(_MFT), "MFT: the boiler trips", "MFT reset", kind=pr.TRIP))
 
 
-def watches(at, start) -> tuple:
-    return (*_turbine_watches(at, A), *_turbine_watches(at, B), *_motor_watches(at),
-            *_unit_watches(at, start.values[at("HA001Q-a3")]))
+def watches(at) -> tuple:
+    return (*_turbine_watches(at, A), *_turbine_watches(at, B), *_motor_watches(at), *_unit_watches(at))
 
 
 # ── the steps to choose from ─────────────────────────────────────────────────
@@ -301,9 +320,9 @@ def _turbine_actions(key: str, name: str) -> tuple:
     return (Action(f"{key}.close", name, "Close the outlet valve", lasting=True, needs=key),
             Action(f"{key}.stop", name, "Normal stop", needs=key),
             Action(f"{key}.trip", name, "Trip the turbine", needs=key),
-            Action(f"{key}.flow", name, "Pump inlet flow falls to", "t/h", 200.0, True, key),
+            Action(f"{key}.flow", name, "Pump inlet flow goes to", "t/h", 200.0, True, key),
             Action(f"{key}.speed", name, "Speed reaches", "rpm", 6350.0, True, key),
-            Action(f"{key}.lube", name, "Bearing oil pressure falls to", "MPag", 0.07, True, key))
+            Action(f"{key}.lube", name, "Bearing oil pressure goes to", "MPag", 0.07, True, key))
 
 
 ACTIONS = (
@@ -314,9 +333,9 @@ ACTIONS = (
     Action("m.close", "M-BFP", "Close the outlet valve", lasting=True, needs="m"),
     Action("m.open", "M-BFP", "Open the outlet valve", needs="!m"),
     Action("m.booster", "M-BFP", "Booster pump inlet valve leaves open", lasting=True),
-    Action("m.flow", "M-BFP", "Pump inlet flow falls to", "t/h", 200.0, True, "m"),
+    Action("m.flow", "M-BFP", "Pump inlet flow goes to", "t/h", 200.0, True, "m"),
     Action("u.level1", "Unit", "One deaerator level transmitter reads", "mm", -2050.0, True),
-    Action("u.level", "Unit", "Deaerator level falls to", "mm", -2050.0, True),
+    Action("u.level", "Unit", "Deaerator level goes to", "mm", -2050.0, True),
     Action("u.load", "Unit", "Unit load is", "MW", 350.0),
     Action("u.mft", "Unit", "MFT"),
     Action("u.hold1", "Unit", "Hold a DCS signal at 1", lasting=True, signal=True),
@@ -491,5 +510,5 @@ def model(net, state: State, place=None) -> pr.Model:
     if at(_NO_TURBINE) in {signal for signal, _kept, _got in start.clashes}:
         raise ModelError(f"The M-BFP cannot run alone at {state.load:g} MW: the logic holds an MFT "
                          f"({net.name(at(_NO_TURBINE))}, {net.sheet_label(at(_NO_TURBINE))}).")
-    return pr.Model(net, place or logic_sim.order(net), start, _rules(at, state), watches(at, start),
+    return pr.Model(net, place or logic_sim.order(net), start, _rules(at, state), watches(at),
                     _assumed(state), _LIMITS, remarks(at, state))

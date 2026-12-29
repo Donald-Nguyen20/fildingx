@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import glob
 import json
 import os
@@ -37,9 +38,9 @@ from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
 from ui.claude_assistant import (answer_check, attachments, chat_render, citations,
-                                 copilot, file_edit, form_fill, history, near_signals,
-                                 new_files, proposal_ask, tool_steps, trend_chart,
-                                 web_research)
+                                 copilot, dcs_files, file_edit, form_fill, history,
+                                 logic_fence, near_signals, new_files, proposal_ask,
+                                 tool_steps, trend_chart, web_research)
 from ui.claude_assistant.conversation import Conversation
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
 from ui.claude_assistant.edit_dialog import EditDialog
@@ -532,8 +533,10 @@ class ClaudeAssistantWidget(QWidget):
         self._asked = 0.0            # when, for the time beside "Working…"
         self._db_path: str = ""
         self._dcs_folder: str = ""   # DCS logic databases (one .db per controller)
+        self._dcs_count = 0          # how many of them there are
         self._signal_map: str = ""   # the map of its signal names, once it is there
-        self._map_maker: near_signals.MapMaker | None = None
+        self._logic_table: str = ""  # its logic worked out, once that is there
+        self._dcs_files: dcs_files.DcsFiles | None = None    # getting those two ready
         self._base_path: str = ""    # the folder the DB's file paths are relative to
         self._index = citations.DocIndex()     # the DB's files by document code
         self._viewer: PageViewer | None = None
@@ -1316,31 +1319,48 @@ class ClaudeAssistantWidget(QWidget):
             except OSError:
                 count = 0
 
-        self._dcs_folder = path if count else ""
+        self._dcs_folder, self._dcs_count = (path, count) if count else ("", 0)
         self._show_dcs_status(path, count)
         if persist:
             _save_choice("dcs_folder", path)
-        self._signal_map = ""
-        self._make_signal_map()
+        self._signal_map = self._logic_table = ""
+        self._get_dcs_files()
 
-    def _make_signal_map(self) -> None:
-        """Get the map of the folder's signal names ready, off the UI thread. One at a time:
-        a folder picked meanwhile is taken up when the last one is through."""
-        if self._dcs_folder and self._map_maker is None:
-            self._map_maker = near_signals.MapMaker(self._dcs_folder, self)
-            self._map_maker.done.connect(self._on_signal_map)
-            self._map_maker.start()
+    def _get_dcs_files(self) -> None:
+        """Get the map of the folder's signal names and its logic table ready, off the UI
+        thread. One folder at a time: one picked meanwhile is taken up when the last is
+        through."""
+        if self._dcs_folder and self._dcs_files is None:
+            files = self._dcs_files = dcs_files.DcsFiles(self._dcs_folder, self)
+            files.names.connect(self._on_signal_map)
+            files.making.connect(self._on_table_making)
+            files.table.connect(self._on_logic_table)
+            files.start()
 
-    def _on_signal_map(self, folder: str, path: str, error: str) -> None:
-        self._map_maker.deleteLater()
-        self._map_maker = None
-        if folder != self._dcs_folder:
-            self._make_signal_map()
+    def _on_signal_map(self, path: str, error: str) -> None:
+        if self._dcs_files.folder == self._dcs_folder:
+            self._signal_map = path
+            if error:
+                self._note_dcs(f"No map of its signal names: {error}")
+
+    def _on_table_making(self) -> None:
+        if self._dcs_files.folder == self._dcs_folder:
+            self._lbl_dcs_count.setText(f"{self._dcs_count} controllers · preparing…")
+
+    def _on_logic_table(self, path: str, error: str) -> None:
+        files, self._dcs_files = self._dcs_files, None
+        files.deleteLater()
+        if files.folder != self._dcs_folder:
+            self._get_dcs_files()
             return
-        self._signal_map = path
-        if error:
-            self._lbl_dcs.setToolTip(self._lbl_dcs.toolTip()
-                                     + f"\nNo map of its signal names: {error}")
+        self._logic_table = path
+        self._lbl_dcs_count.setText(f"{self._dcs_count} controllers" + (" · ready" if path else ""))
+        self._note_dcs(f"Its logic is not worked out, so the drawings are read instead: {error}" if error
+                       else "Its logic is worked out, for DB Search and for questions here.")
+
+    def _note_dcs(self, line: str) -> None:
+        for label in (self._lbl_dcs, self._lbl_dcs_count):
+            label.setToolTip(f"{label.toolTip()}\n{line}")
 
     def _show_dcs_status(self, path: str, count: int) -> None:
         if not path:
@@ -2029,7 +2049,7 @@ class ClaudeAssistantWidget(QWidget):
             return ""
         for prefix, _icon in _PREFIX_ICONS:
             question = question.removeprefix(prefix)
-        return near_signals.block(self._signal_map, question)
+        return near_signals.block(self._signal_map, question, bool(self._logic_table))
 
     def _web_options(self, system: str):
         """Options for web research: the two web tools and nothing else.
@@ -2052,13 +2072,13 @@ class ClaudeAssistantWidget(QWidget):
         explained by the manual and asserted by the logic, and the answer is only
         right when both are on the table."""
         blocks = [copilot.build_card_block(self._db_path, self._dcs_folder),
-                  copilot.build_logic_block(self._dcs_folder),
+                  copilot.build_logic_block(self._dcs_folder, bool(self._logic_table)),
                   copilot.build_page_block(self._db_path),
                   copilot.build_missing_block(self._db_path)]
         if mode in ("chat", "diagnose", "trend"):       # the others answer in JSON
             blocks.append(copilot.build_cite_block(self._db_path))
         if mode == "chat" and (self._db_path or self._dcs_folder):      # it has the shell
-            blocks.append(copilot.build_request_block(self._dcs_folder))
+            blocks.append(copilot.build_request_block(self._dcs_folder, bool(self._logic_table)))
             blocks.append(proposal_ask.prompt_block(self._dcs_folder))
             blocks.append(new_files.prompt_block(self._dcs_folder))
         return "\n".join([system, *filter(None, blocks)]).strip()
@@ -2208,7 +2228,8 @@ class ClaudeAssistantWidget(QWidget):
         """Start the agent. talk is the conversation the question belongs to; an
         attempt to reformat an answer, or a report, belongs to none."""
         options = dataclasses.replace(options, model=self._model, effort=self._effort)
-        self._worker = AgentWorker(prompt, options, lost_prompt)
+        self._worker = AgentWorker(prompt, options, lost_prompt,
+                                   functools.partial(logic_fence.filled, folder=self._dcs_folder))
         self._worker.text_delta.connect(self._on_text_delta)
         self._worker.text_chunk.connect(self._on_text_chunk)
         self._worker.tool_call.connect(self._on_tool_call)

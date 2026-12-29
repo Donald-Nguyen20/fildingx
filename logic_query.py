@@ -12,6 +12,10 @@ Usage:
     python logic_query.py tree   <dcs_folder> <signal|ref> [depth] [inputs]
     python logic_query.py uses   <dcs_folder> <signal|ref> [depth]
     python logic_query.py trace  <dcs_folder> <signal|ref> [depth]
+    python logic_query.py table   <dcs_folder>
+    python logic_query.py about   <dcs_folder> "<device, tag or signal; another>" [rows]
+    python logic_query.py whatif  <dcs_folder> "<NAME=1; NAME=430; DEVICE=stopped>" ["<so already>"] [rows]
+    python logic_query.py compare <dcs_folder> "<device or signal>" "<another, or a proposal>"
 
 `find` gives the signals whose names are nearest to the words, best first, whether they
 are English, Vietnamese or the drawings' own abbreviations (core/signal_map.py).
@@ -21,7 +25,15 @@ are English, Vietnamese or the drawings' own abbreviations (core/signal_map.py).
 what the signal does, and what holding it at 1 or at 0 does to each thing it reaches
 (both in core/dcs_follow.py).
 
-A signal is addressed by name. When one name exists in several places the
+`table` works the whole logic out once, in one file of the app's own (core/logic_table.py,
+a minute; the app does it by itself). From that file, with no drawing read, `about`
+says what makes a signal and what it brings about, or what stops, blocks and starts a
+device; `whatif` what follows from some things together, and what follows from that once the
+devices have done as told; `compare` where two logics differ, or a logic and a proposal
+(core/logic_ask.py).
+
+A signal is addressed by name, or as what it tells a device ("CEP A: stops", the titles
+`about` gives its lists) once `table` is there. When one name exists in several places the
 answer carries a `ref` per location -- "<db file>|<sheet>|<net>" -- which any
 command accepts in place of the name to pin the lookup to one of them. In a tree
 each input's address ends its line, the file by the first word of its name:
@@ -37,6 +49,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -161,7 +174,8 @@ def _hit(row: tuple) -> dict:
 
 
 def _resolve(folder: str, target: str) -> dict:
-    """A name or a ref -> the one place to read. Raises with suggestions."""
+    """A name, a ref or a device's command ("CEP A: stops") -> the one place to read. Raises
+    with suggestions."""
     dbs = _dcs_dbs(folder)
     if "|" in target:
         fname, sheet, net = (target.strip().lstrip("#").split("|", 2) + [""])[:3]
@@ -179,6 +193,9 @@ def _resolve(folder: str, target: str) -> dict:
     rows = [(target, r[0], r[1], r[2], r[3], r[4], r[5])
             for r in project_index.locate_full(target, out_path=idx)]
     if not rows:
+        told = [_resolve(folder, ref) for ref in _told(folder, target)]
+        if told:
+            return dict(told[0], also_at=[{"name": at["name"], "ref": at["ref"]} for at in told[1:]])
         raise LookupError(json.dumps(
             {"error": "No signal is named exactly %r." % target,
              "did_you_mean": _suggest(target, idx)}, ensure_ascii=False))
@@ -193,6 +210,16 @@ def _resolve(folder: str, target: str) -> dict:
     first["also_at"] = rest[:MAX_ALSO_AT]
     first["also_at_omitted"] = max(0, len(rest) - MAX_ALSO_AT)
     return first
+
+
+def _told(folder: str, target: str) -> list:
+    """The addresses of the signals behind a device's command, the pins `about` lists under
+    one title; [] where the text names no device or the logic is not worked out yet."""
+    try:
+        ask = _ask(folder)
+    except LookupError:
+        return []
+    return ask.told(target)
 
 
 def _public(hit: dict) -> dict:
@@ -536,6 +563,31 @@ def _place(node: dict, home: str, db: str = None, sheet=None) -> None:
         _place(child, home, *here)
 
 
+_TAG = re.compile(r"\d0[A-Z]{3}\d\d[A-Z]{2}\d{3}\S*")
+_NO_NAME = re.compile(r"[a-z]{1,2}\d{1,4}|MODBUS ADDRESS|SPARE|NOT USED|")    # these say nothing
+
+
+def name_inputs(tree: dict, folder: str) -> None:
+    """Call each input of a tree what the logic table calls it, where its own sheet says less:
+    "10LCB10ED025XB00 MODBUS ADDRESS" is "CEP A WDG TEMP U (D/E) HI HI", "VLV CLS" is
+    "CEP A OTL VLV CLS". A drawing, `about` and the app's panels then use one name for a signal."""
+    from core import logic_lookup, logic_table
+    path = logic_table.ready(folder)
+    if not path:
+        return
+    with closing(logic_lookup.Table(path)) as table:
+        for leaf in _leaves(tree):
+            if leaf.get("type") not in ("leaf", "opaque") or leaf.get("kind") == "button" or not leaf.get("db"):
+                continue
+            label = leaf.get("label") or ""
+            tag = _TAG.match(label)
+            tag, said = (tag.group(0), label[tag.end():].strip()) if tag else ("", label.strip())
+            name = table.called(os.path.basename(leaf["db"]), leaf["sheet"], leaf["net"])
+            if not _NO_NAME.fullmatch(name) and (said == leaf["net"] or _NO_NAME.fullmatch(said)
+                                                 or set(said.split()) < set(name.split())):
+                leaf["label"] = f"{tag} {name}".strip()
+
+
 # ── commands ──────────────────────────────────────────────────────────────
 
 def cmd_cpus(folder: str) -> dict:
@@ -598,6 +650,7 @@ def cmd_tree(folder: str, target: str, depth: int = 12, inputs: int = None,
     tree = dcs_follow.read(at["_db"], at["_sheet"], at["_net"], _cpu_paths(at["_dbs"]),
                            depth=depth, rows=rows)
     tree = _open_block(tree, depth)
+    name_inputs(tree, folder)
     also = {}
     if addressed:
         _place(tree, tree.get("db"))
@@ -652,8 +705,47 @@ def cmd_trace(folder: str, target: str, depth: int = 3,
                 flow="\n".join(lines))
 
 
+def cmd_table(folder: str) -> dict:
+    """The logic table of this folder, made now when there is none."""
+    from core import logic_table
+    path = logic_table.make(folder)
+    return {"table": os.path.basename(path), "controllers": len(_dcs_dbs(folder))}
+
+
+def _ask(folder: str):
+    """What answers the three questions below, from the table; it is never made here, or a
+    question would wait a minute for it."""
+    from core import logic_ask, logic_lookup, logic_table
+    path = logic_table.ready(folder)
+    if not path:
+        raise LookupError("The logic of this folder is not worked out yet (the app does it by itself, "
+                          "`table` does it now). Until then `tree`, `uses` and `why` answer.")
+
+    def nearest(text: str) -> list:
+        return _suggest(text, _index_for(_dcs_dbs(folder), folder))
+    return logic_ask.Ask(logic_lookup.Table(path), nearest)
+
+
+def cmd_about(folder: str, what: str, rows: int = None) -> dict:
+    ask = _ask(folder)
+    return {"about": ask.about(what, *([int(rows)] if rows else []))}
+
+
+def cmd_whatif(folder: str, facts: str, already: str = "", rows: int = None) -> dict:
+    ask = _ask(folder)
+    if already.isdigit():                    # no "so already", only how many rows
+        already, rows = "", already
+    return {"whatif": ask.what_if(facts, already, *([int(rows)] if rows else []))}
+
+
+def cmd_compare(folder: str, one: str, two: str) -> dict:
+    return {"compare": _ask(folder).compare(one, two)}
+
+
 _COMMANDS = {"cpus": (1, cmd_cpus), "find": (2, cmd_nearest), "why": (2, cmd_why),
-             "tree": (2, cmd_outline), "uses": (2, cmd_uses), "trace": (2, cmd_trace)}
+             "tree": (2, cmd_outline), "uses": (2, cmd_uses), "trace": (2, cmd_trace),
+             "table": (1, cmd_table), "about": (2, cmd_about), "whatif": (2, cmd_whatif),
+             "compare": (3, cmd_compare)}
 
 
 def _folder_first(args: list) -> list:

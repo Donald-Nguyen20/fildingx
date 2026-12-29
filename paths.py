@@ -247,6 +247,14 @@ def logic_query_cmd() -> str:
     return "python logic_query.py"
 
 
+def logic_query_args(*args) -> list:
+    """The same command for the app to run by itself, as the list subprocess takes. From
+    source it names the interpreter running the app."""
+    if is_frozen():
+        return [program_exe(), "--logic-query", *args]
+    return [sys.executable, os.path.join(APP_DIR, "logic_query.py"), *args]
+
+
 def page_image_cmd() -> str:
     """Command prefix that runs page_image.py -- frozen or from source.
 

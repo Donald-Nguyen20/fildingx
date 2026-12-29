@@ -87,10 +87,12 @@ class _Settle:
         what = lb.kind(block)
         if what in ("on_delay", "off_delay"):
             self.put(block.outs[0][1], pins.get(1))
-        elif what in ("pulse", "pulse_cut"):
+        elif what in lb.PULSES:
             self.put(block.outs[0][1], 0)        # over by now, whatever its input
         elif what == "dead_time":
             self.put(block.outs[0][1], pins.get(1))
+        elif what == "lag":
+            self.put(block.outs[0][1], lb.comes_to(block, pins)[0])
         elif what == "ramp":
             target, up, down = lb.ramp(block, pins)
             if up and down:                      # it has had the time to get there
@@ -104,7 +106,7 @@ class _Settle:
 
     def back(self, block) -> None:
         what = lb.kind(block)
-        if what in ("opaque", "terminal", "alarm", "pulse", "pulse_cut"):
+        if what in ("opaque", "terminal", "alarm", *lb.PULSES):
             return
         signal = block.outs[0][1]
         out = self.values[signal]
@@ -123,7 +125,7 @@ def rest(net, facts: dict, held=()) -> Rest:
     user gives, which the plant and not the logic decides."""
     work = _Settle(net, facts, held)
     for number, block in enumerate(net.blocks):
-        if not block.ins or lb.kind(block) in ("pulse", "pulse_cut"):
+        if not block.ins or lb.kind(block) in lb.PULSES:
             work.look_at(number)
         for signal in lb.quiet(block):
             work.put(signal, 0)
@@ -466,12 +468,14 @@ class Run:
         elif what in ("on_delay", "off_delay"):
             self._delayed(number, block.outs[0][1], pins.get(1), lb.delay(block, pins),
                           1 if what == "on_delay" else 0, cause)
-        elif what in ("pulse", "pulse_cut"):
-            self._pulse(number, block, pins, what == "pulse_cut", cause)
+        elif what in lb.PULSES:
+            self._pulse(number, block, pins, what, cause)
         elif what == "ramp":
             self._ramp(number, block, pins, cause)
         elif what == "dead_time":
             self._lag(number, block, pins.get(1), cause)
+        elif what in ("lag", "change"):
+            self._filter(number, block, pins, cause)
         else:
             for signal, value in lb.output(block, pins, self.made).items():
                 if signal not in self._plants:
@@ -504,15 +508,17 @@ class Run:
         self._push(self.now + wait, self.place[block],
                    ("timer", key, self._turn, signal, value, cause))
 
-    def _pulse(self, number: int, block, pins: dict, cut: bool, cause: int) -> None:
+    def _pulse(self, number: int, block, pins: dict, what: str, cause: int) -> None:
         signal, value = block.outs[0][1], pins.get(1)
         source = block.ins[0][1]
         moved = self.last.get(source, -1)
         came = moved >= 0 and self.changes[moved].at == self.now
         if value == 0:
-            if cut:
+            if what == "pulse_cut":
                 self._timer.pop(number, None)
                 self._put(signal, 0, cause)
+            elif what == "pulse_either" and number in self._timer:
+                self._put(signal, None, cause)   # over, or not until its time is
             return
         if not came or number in self._timer:
             return
@@ -604,6 +610,18 @@ class Run:
         self._push(self.now + shortest, -1, ("set", signal, None, cause))
         if value is not None and longest is not None:
             self._start(number, signal, value, longest, cause)
+
+    def _filter(self, number: int, block, pins: dict, cause: int) -> None:
+        """A filter follows its input, a rate of change goes back to 0 once that keeps still:
+        not known while it is on its way."""
+        signal = block.outs[0][1]
+        value, wait = lb.comes_to(block, pins)
+        self._timer.pop(number, None)
+        if value == self.made(signal) and lb.kind(block) == "lag":
+            return                               # there already: another of its inputs moved
+        self._put(signal, None, cause)
+        if value is not None and wait is not None:
+            self._start(number, signal, value, wait, cause)
 
     def _limits(self, number: int, block, pins: dict, cause: int) -> None:
         def before(signal):
