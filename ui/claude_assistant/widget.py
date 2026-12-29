@@ -310,6 +310,12 @@ _MENU_STYLE = """
 # How often the piece being written is drawn again. A long one takes longer to
 # draw, and is then drawn less often (_draw_live).
 _LIVE_MS = 120
+# Nothing is written faster than this, in letters a second: what comes faster was
+# held back on its way and arrives in a lump, as the 5.6 models' answers do after
+# a lookup. It is written out over about _WRITE_OUT_S, less than the 2.4-6.7 s
+# that pass between the last letter and the end of the question.
+_FASTEST = 1000
+_WRITE_OUT_S = 2.0
 # Within this many pixels of its end the chat follows what is being written;
 # further up somebody is reading, and it stays where it is.
 _NEAR_END = 60
@@ -572,6 +578,9 @@ class ClaudeAssistantWidget(QWidget):
         # stands: drawn over again as it grows, and once more when it is whole.
         self._live = ""
         self._live_start = -1
+        self._whole = ""                  # the same piece once whole, until it is all shown
+        self._shown = 0                   # how many of its letters the chat shows
+        self._pace = 0.0                  # letters a second, while a lump is written out
         self._live_timer = QTimer(self)
         self._live_timer.setSingleShot(True)
         self._live_timer.setInterval(_LIVE_MS)
@@ -2209,8 +2218,13 @@ class ClaudeAssistantWidget(QWidget):
         self._resp_buffer = ""
         self._tool_calls = []
         self._last_step = ""
-        self._live = ""
         self._live_start = -1
+        self._forget_live()
+
+    def _forget_live(self) -> None:
+        self._live = self._whole = ""
+        self._shown = 0
+        self._pace = 0.0
 
     def _again(self, why: str) -> None:
         """Clear what one attempt at an answer left, for a second one."""
@@ -2252,18 +2266,42 @@ class ClaudeAssistantWidget(QWidget):
             self._ans_start = self._end().position()
 
     def _on_text_delta(self, text: str) -> None:
+        self._settle()                    # the piece before may still be being written out
         self._live += text
         if not self._live_timer.isActive():
             self._live_timer.start()
 
+    def _live_end(self) -> int:
+        """How many letters of the piece are for reading: a panel's block is not."""
+        block = self._live.find("```json") if self._mode in _PANEL_JSON else -1
+        return len(self._live) if block < 0 else block
+
+    def _in_a_lump(self) -> bool:
+        """More has come since the last drawing than anybody writes in that time."""
+        return self._live_end() - self._shown > _FASTEST * self._live_timer.interval() / 1000
+
     def _draw_live(self) -> None:
-        """Show the piece being written, as far as it has got."""
+        """Show the piece being written, as far as it has got; a lump, bit by bit."""
         if not self._live:
             return
         began = time.monotonic()
-        self._show_piece(self._live)
+        end = self._live_end()
+        if self._pace or self._in_a_lump():
+            self._pace = max(self._pace, (end - self._shown) / _WRITE_OUT_S)
+            self._shown += int(self._pace * self._live_timer.interval() / 1000) + 1
+        else:
+            self._shown = end
+        behind = self._shown < end
+        if not behind:
+            self._shown, self._pace = end, 0.0
+            if self._whole:
+                self._settle()
+                return
+        self._show_piece(self._live[:self._shown] if behind else self._live)
         # At most about a sixth of the time goes into drawing.
         self._live_timer.setInterval(max(_LIVE_MS, int(6000 * (time.monotonic() - began))))
+        if behind:
+            self._live_timer.start()
 
     def _show_piece(self, text: str) -> None:
         """Draw a piece of the answer where it stands, over what it was before."""
@@ -2289,14 +2327,26 @@ class ClaudeAssistantWidget(QWidget):
         else:
             self._pieces[-1] += text
         self._last_step = ""
-        self._live = ""
+        self._forget_live()
 
     def _on_text_chunk(self, text: str):
         """A piece of the answer is complete: this, not its letters, is kept."""
+        self._settle()
+        self._whole = text
+        self._live = self._live or text
+        if not self._pace and not self._in_a_lump():
+            self._settle()
+        elif not self._live_timer.isActive():
+            self._live_timer.start()
+
+    def _settle(self) -> None:
+        """Show a complete piece whole, however far it had been written out."""
+        if not self._whole:
+            return
         self._live_timer.stop()
-        self._show_piece(text)
+        self._show_piece(self._whole)
         self._live_start = -1
-        self._take_piece(text)
+        self._take_piece(self._whole)
 
     def _on_tool_call(self, name: str, args: dict):
         """Say what is being looked up, on a line of its own, and keep the call.
@@ -2305,6 +2355,7 @@ class ClaudeAssistantWidget(QWidget):
         replaces, and comes back as a single chip above the answer. The call is
         what the source audit of a web answer reads.
         """
+        self._settle()
         self._tool_calls.append((name, args))
         # The turn keeps its own copy: a second attempt empties _tool_calls, but
         # the history should show every call the question cost.
@@ -2329,9 +2380,9 @@ class ClaudeAssistantWidget(QWidget):
         """Swap what was shown while it was worked on -- remarks, lookups, the text
         as it came -- for the finished answer, its logic trees drawn."""
         self._live_timer.stop()
-        if self._live:                  # ended in the middle of a piece
-            text = self._live
-            if self._mode in _PANEL_JSON:
+        if self._live:                  # not all shown yet, or ended in the middle of a piece
+            text = self._whole or self._live
+            if not self._whole and self._mode in _PANEL_JSON:
                 text = text.partition("```json")[0]        # half a block is of no use
             self._mark_answer_start()                      # it may not have been drawn yet
             self._take_piece(text)
