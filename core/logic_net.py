@@ -5,7 +5,7 @@ sheet by sheet. A proposal ("close the outlet valve of T-BFP A for ten minutes")
 asks the opposite: what happens everywhere when several states change, in time.
 That needs every block of every controller at hand at once, joined across sheets
 and across controllers. This module builds that network and keeps it beside the
-other DCS index (`dcs_net_<hash>.db` in DATA_DIR), so only the first use pays.
+other DCS index (`dcs_net_<hash>.db` in CACHE_DIR), so only the first use pays.
 
 A signal is made once and read many times. Its address is (controller file, sheet,
 net); a net that carries another sheet's code ("TM824-03") is that sheet's signal,
@@ -275,7 +275,7 @@ def _stamp(dbs: list) -> str:
 
 def store_path(folder: str) -> str:
     digest = hashlib.md5(os.path.normcase(os.path.abspath(folder)).encode("utf-8")).hexdigest()
-    return os.path.join(paths.DATA_DIR, "dcs_net_%s.db" % digest[:12])
+    return os.path.join(paths.CACHE_DIR, "dcs_net_%s.db" % digest[:12])
 
 
 def _save(net: Net, path: str, stamp: str) -> None:

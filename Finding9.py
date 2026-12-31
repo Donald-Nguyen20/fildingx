@@ -188,6 +188,14 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--selftest":
     print(json.dumps(_report, ensure_ascii=True))
     sys.exit(0 if all(v.startswith("ok") for v in _report.values()) else 1)
 
+# ── The app's own files ───────────────────────────────────────────────
+# All in app_data, beside the program rather than inside it, so an update that
+# replaces the program keeps them. What an older version or the user left loose
+# beside the program is moved in here, before anything below reads it.
+if __name__ == "__main__":
+    from core import app_data
+    _in_both = app_data.gather()
+
 # ── CUDA DLL path for onnxruntime-gpu (semantic search + PaddleOCR) ───
 # onnxruntime's CUDA provider loads cublas/cudnn/cudart at session time through
 # the native loader, which only finds them on PATH -- os.add_dll_directory is not
@@ -209,17 +217,14 @@ if __name__ == "__main__":
     import signal
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
-    # Config lives in DATA_DIR, beside the program rather than inside it, so an
-    # update that replaces the program keeps it; config dropped inside a Nuitka
-    # dist (beside the .exe) is lifted out to DATA_DIR once.
-    import paths
-    paths.migrate_user_data()
-
     app = QApplication(sys.argv)
     app.setStyleSheet(
         "QToolTip { background-color: #1e1a2e; color: #e0aaff; "
         "border: 1px solid #b967ff; padding: 6px; font-size: 12px; }"
     )
+    if _in_both:
+        from ui import loose_files
+        loose_files.ask(_in_both)
     window = FileSearchApp()
     window.showMaximized()
     sys.exit(app.exec())

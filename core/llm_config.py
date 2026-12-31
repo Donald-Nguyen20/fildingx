@@ -68,9 +68,9 @@ CONFIG_NAME = "llm_config.json"
 
 
 def get_config_path() -> str:
-    # DATA_DIR sits beside the program when packaged (above _internal\ for Nuitka)
-    # and is the repo root from source, so the API keys survive an update that
-    # replaces the program and stay editable.
+    # DATA_DIR is the app_data folder beside the program (beside _internal\ for
+    # Nuitka), so the API keys survive an update that replaces the program and
+    # stay editable.
     import paths
     return str(Path(paths.DATA_DIR) / CONFIG_NAME)
 
@@ -87,7 +87,7 @@ def _atomic_write_json(path: str, data: Dict[str, Any]) -> None:
 def load_llm_config() -> Dict[str, Any]:
     path = get_config_path()
 
-    # chưa có -> tạo mới ngay cạnh app
+    # chưa có -> tạo mới trong app_data
     if not os.path.exists(path):
         try:
             _atomic_write_json(path, dict(DEFAULT_CONFIG))

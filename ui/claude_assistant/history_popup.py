@@ -153,7 +153,7 @@ class HistoryPopup(QFrame):
         lay.addWidget(self._tree, 1)
 
         foot = QHBoxLayout()
-        where = QLabel("Kept on this PC, beside the program")
+        where = QLabel("Kept on this PC, in app_data")
         where.setToolTip(paths.DATABRAIN_HISTORY)
         self._btn_clear = QPushButton("Delete all…")
         self._btn_clear.setObjectName("historyClear")

@@ -121,7 +121,7 @@ Both result views take the **Source** label (OCR / Text+OCR / Text / Scanned), i
 It is a verbatim copy of `T_Designer_Lite/core`, kept unmodified so upstream fixes can be re-copied rather than re-merged. **Do not refactor, restyle or tidy anything inside it.** Only `__init__.py` is local. Three deliberate departures from upstream, all documented in place:
 
 - `dbreader.connect()` opens `file:...?mode=ro` — the design masters are never written.
-- `project_index` writes its index to a caller-supplied `out_path=` under `DATA_DIR`, hashed per DCS folder, instead of the shared `~/.tdesigner_index.db`.
+- `project_index` writes its index to a caller-supplied `out_path=` in `CACHE_DIR`, hashed per DCS folder, instead of the shared `~/.tdesigner_index.db`.
 - `__init__.py` turns pins drawn on the left edge of a block into inputs where `macro_pins.json` calls them outputs, 55 pins of 17 blocks: the lamps of a transfer push button (8242) were taken for what makes 427 signals of Unit 1.
 
 **`logic_sem.json` gives a digital switch (4018H, `D_CONS_I`, "DSW-1") the value 0 whatever it is set to.** Its setting is parameter 2 of the block (Control Logic Programming Manual, VP1-C-L2-I-CB-00019, p. 118 and 192), and 221 of Unit 1's 479 are at 1. `logic_query._annotate` puts it right on a built tree, so every tree from `cond_tree.build` has to go through it before its constants are folded; until 2026-12-26 a trip in service, ANDed with its switch, was left out of the Properties panel as switched off (the M-BFP's winding temperature among them).
@@ -132,7 +132,7 @@ It is a verbatim copy of `T_Designer_Lite/core`, kept unmodified so upstream fix
 
 **`core/logic_net.py`, `logic_blocks.py`, `logic_sim.py` and `proposal.py` run the logic instead of reading it**, all controllers together and in time, for Data Brain's *Check Proposal* (`core/CLAUDE.md`, "Running the DCS logic"). `feed_pumps.py` and `mills.py` (the pulverisers, the Hold button and the unit load, on top of the pumps) are the systems described so far, and `proposal_case.py` the one line a proposal is written in, for the agent, the helper and the window alike.
 
-**`core/logic_table.py` works the whole logic out once**, into one file of the app's own for DB Search and Data Brain alike, `dcs_logic_<content>.db` in `DATA_DIR` (60 MB, about a minute, made in the background once *Select logic* has a folder; `core/CLAUDE.md`, "The logic table"). Everything that reads it has to go on without it: it is not there in the first minute, nor when making it failed.
+**`core/logic_table.py` works the whole logic out once**, into one file of the app's own for DB Search and Data Brain alike, `dcs_logic_<content>.db` in `CACHE_DIR` (60 MB, about a minute, made in the background once *Select logic* has a folder; `core/CLAUDE.md`, "The logic table"). Everything that reads it has to go on without it: it is not there in the first minute, nor when making it failed.
 
 **`core/signal_map.py` finds a signal by what the user calls it** (`core/CLAUDE.md`, "Finding a signal by its name"): it is behind `logic_query.py find`, its `did_you_mean`, and the signals Data Brain is given with a question. The proposal window still goes through `cmd_find`, and DB Search's *Logic in the DCS* group through the logic table; both want a piece of the name as written.
 
@@ -156,9 +156,11 @@ Its files are grouped by function as DB Search's are (*Group by function*, on un
 
 ### Runtime state
 
-Almost every file the app writes is gitignored (`.gitignore` lists them) — the repo is code only; `ui_state.json` is the one that *is* tracked. Reach them through `paths.py` and assume they may be absent.
+**Everything the app writes is in one folder beside the program, `app_data`** (`paths.DATA_DIR`): settings with the API keys, containers, the question history, `reports/`, `form_templates/`, `Notes.xlsm`. What it works out by itself and makes again when it is gone, the four `dcs_*.db` files, is in `app_data/cache` (`paths.CACHE_DIR`). The whole folder is gitignored; the repo is code only. Reach the files through `paths.py`, assume they may be absent, and never write one anywhere else beside the program.
 
-They live in `paths.DATA_DIR`, not `APP_DIR`: the repo root from source, beside the `.exe` under PyInstaller, and the release folder above `_internal\` under Nuitka — beside the program rather than inside it, so an update that replaces the program keeps the config, and users drop their JSON there. `APP_DIR` / `bundle_dir()` are for the read-only files the build ships. `migrate_user_data()` copies config found beside a Nuitka exe out to `DATA_DIR` once and never overwrites.
+"Beside the program" is `paths.HOME_DIR`: the repo root from source, the folder of the `.exe` under PyInstaller, the release folder above `_internal\` under Nuitka — beside it rather than inside it, so an update that replaces the program keeps the data, and a new release or another computer takes that one folder over. `APP_DIR` / `bundle_dir()` are for the read-only files the build ships.
+
+Until 2026-12-29 those files lay loose in `HOME_DIR`, and users still copy their JSON there. `core/app_data.py` moves them in at each start, before anything reads them (`Finding9.py`), and never overwrites one: where `app_data` has another of the same name, the app asks which counts (`ui/loose_files.py`) and keeps the other in `app_data/replaced`. The repo still holds the `ui_state.json` of before: nothing reads it there, and git shows it as deleted once the app has moved it in. Commit that deletion only when every machine runs a version with `app_data`: git refuses to pull it where that file has been changed, and older versions change it all the time.
 
 ## Conventions
 

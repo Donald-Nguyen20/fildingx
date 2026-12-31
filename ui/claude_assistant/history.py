@@ -22,10 +22,10 @@ from (conversation.py): that is asked for, and seen. The diagnosis precedents in
 copilot.py remain the only other reuse.
 
 Qt-free on purpose, like web_research.py: rows in, rows out, so it can be
-exercised from a plain script. The file is paths.DATABRAIN_HISTORY, in DATA_DIR
-beside the program rather than inside it, so an update keeps it -- and it is a
-*.db, which .gitignore already keeps out of the public repo. Functions raise on
-a storage error; the caller decides how to say so.
+exercised from a plain script. The file is paths.DATABRAIN_HISTORY, in the
+app_data folder beside the program, so an update keeps it -- and .gitignore
+keeps that whole folder out of the public repo. Functions raise on a storage
+error; the caller decides how to say so.
 """
 from __future__ import annotations
 

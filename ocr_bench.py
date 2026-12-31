@@ -6,7 +6,7 @@
 
 Document pages: up to --n A4 and --n A3 pages that carry a text layer are
 picked from --docs (the same pages every run: the choice is kept in
-ocr_bench_set.json beside the app), rendered and OCR'd as Create DB does, and
+ocr_bench_set.json in app_data), rendered and OCR'd as Create DB does, and
 scored by the share of their text-layer words read back.
 
 Drawing sheets: each --sheet "pdf[:page]=DRAWING-NO" is OCR'd whole at --dpi as
@@ -38,7 +38,7 @@ import core.create_index_v3 as idx
 
 fitz.TOOLS.mupdf_display_errors(False)
 WORD = re.compile(r"[A-Za-z]{3,}")
-SET_FILE = os.path.join(paths.APP_DIR, "ocr_bench_set.json")
+SET_FILE = os.path.join(paths.DATA_DIR, "ocr_bench_set.json")
 
 
 def pick_pages(folder, n):

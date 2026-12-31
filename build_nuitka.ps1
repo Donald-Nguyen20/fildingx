@@ -13,9 +13,10 @@
 #       ├─ _internal\            the whole dist: exe + DLLs + data
 #       │     └─ Finding9.6.3.exe
 #       └─ Finding9.6.3.exe      ~70 KB launcher that starts _internal\Finding9.6.3.exe
-# The build ships no config. Users copy their JSON files beside _internal (into
-# <ReleaseName>\), or the app creates them there on first use: that folder is
-# DATA_DIR (paths.py), so replacing _internal on an update keeps them.
+# The build ships no config. The app keeps all it writes in <ReleaseName>\app_data
+# (DATA_DIR, paths.py), beside _internal, so replacing _internal on an update keeps
+# it. Users take their app_data over from another release; JSON files copied beside
+# _internal, as before, are moved in at the next start (core/app_data.py).
 #
 # Cần: pip install nuitka + Visual Studio Build Tools (workload "Desktop
 # development with C++"). Dùng --msvc=latest.
@@ -244,10 +245,10 @@ if ($rc -eq 0 -and (Test-Path "$dist\$ExeName")) {
     # ── Lay out the release folder (PyInstaller-onedir style) ──────────────────
     # Nuitka can't split the exe from its DLLs, so the whole dist becomes the
     # "_internal" content folder, nested in a version-named release folder with a
-    # launcher of the same name beside it (below). Config the user drops into
-    # the release folder sits beside _internal -- that is DATA_DIR (paths.py), so
-    # replacing _internal on an update keeps the config. Rebuilding into the same
-    # ReleaseName replaces _internal only; anything else in the folder is left alone.
+    # launcher of the same name beside it (below). What the app writes goes into
+    # app_data beside _internal -- that is DATA_DIR (paths.py), so replacing
+    # _internal on an update keeps it. Rebuilding into the same ReleaseName
+    # replaces _internal only; anything else in the folder is left alone.
     $content = Join-Path $release '_internal'
     New-Item -ItemType Directory -Force -Path $release | Out-Null   # keep config already here
     if (Test-Path $content) { Remove-Item -Recurse -Force $content }

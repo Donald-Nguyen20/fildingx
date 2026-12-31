@@ -17,7 +17,7 @@ from datetime import date, datetime
 from typing import NamedTuple
 
 import paths
-from core import cited_place, llm_config
+from core import app_data, cited_place, llm_config
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QButtonGroup,
@@ -2956,7 +2956,7 @@ class ClaudeAssistantWidget(QWidget):
                 f'⚠ This answer ended with an error: {_esc_html(rec.get("error") or "")}</p>')
 
         notes.extend(filter(None, [proposal_ask.links_html(extra.get("runs"))]))
-        for out in extra.get("made") or filter(None, [rec.get("output_path")]):
+        for out in map(app_data.now_at, extra.get("made") or filter(None, [rec.get("output_path")])):
             if os.path.exists(out):
                 href = QUrl.fromLocalFile(out).toString()
                 notes.append(

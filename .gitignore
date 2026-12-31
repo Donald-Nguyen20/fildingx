@@ -152,7 +152,12 @@ base_path.txt
 *.state
 *.cachedb
 
-# Runtime data (sinh ra khi chạy app, không commit lên git)
+# Everything the app writes: settings with the API keys, the question history,
+# reports, the DCS logic worked out. NEVER COMMIT, the repo is public.
+/app_data/
+
+# The same files where versions before app_data left them, beside the program,
+# until the next start moves them in (core/app_data.py)
 containers_data.json
 container_parents.json
 container_types.json

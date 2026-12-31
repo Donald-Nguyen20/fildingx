@@ -33,7 +33,7 @@ def is_frozen() -> bool:
 def get_app_dir() -> str:
     """Folder holding the program: the repo root from source, the folder of the
     .exe when packaged. Shipped read-only files (DATABRAIN.md, the OCR model)
-    are looked up here and under bundle_dir(); the user's config is in DATA_DIR."""
+    are looked up here and under bundle_dir(); what the app writes is in DATA_DIR."""
     if getattr(sys, "frozen", False):          # PyInstaller
         return os.path.dirname(sys.executable)
     exe = _nuitka_exe()                         # Nuitka standalone
@@ -57,36 +57,39 @@ def bundle_dir() -> str:
 APP_DIR        = get_app_dir()
 
 
-def _user_data_dir() -> str:
-    """Writable folder for the user's config and generated files.
-
-    The top of the release folder, beside the program rather than inside it, so
-    an update that replaces the program keeps the config, and copying the
-    folder carries both:
-      - from source: the repo root (APP_DIR), so development is unchanged;
+def _home_dir() -> str:
+    """The folder the user finds the program in, the top of a release:
+      - from source: the repo root (APP_DIR);
       - PyInstaller: beside the .exe (APP_DIR), which already sits above
         _internal\\;
       - Nuitka standalone: the .exe cannot leave the dist, so the dist is the
-        release folder's _internal\\ and the config sits one level up -- the
-        folder Nuitka itself calls __compiled__.containing_dir."""
+        release folder's _internal\\ and this is one level up -- the folder
+        Nuitka itself calls __compiled__.containing_dir."""
     if "__compiled__" in globals() and not getattr(sys, "frozen", False):
         return os.path.dirname(APP_DIR) or APP_DIR
     return APP_DIR
 
 
-DATA_DIR = _user_data_dir()
-try:
-    os.makedirs(DATA_DIR, exist_ok=True)
-except OSError:
-    DATA_DIR = APP_DIR                          # never crash on an odd path
+HOME_DIR = _home_dir()
 
-# User config and generated output -- writable, kept in DATA_DIR so a packaged
-# build's update (swapping the dist) does not wipe it. DATABRAIN.md and the OCR
-# model stay under APP_DIR/bundle_dir(): they are read-only and shipped.
+# Everything the app writes is in one folder there, app_data: beside the program
+# rather than inside it, so an update that replaces the program keeps it, and
+# taking that one folder along takes all of it. What lies loose in HOME_DIR, as it
+# did in older versions, is moved in at each start (core/app_data.py).
+DATA_DIR = os.path.join(HOME_DIR, "app_data")
+
+# What the app works out by itself and makes again when it is gone.
+CACHE_DIR = os.path.join(DATA_DIR, "cache")
+try:
+    os.makedirs(CACHE_DIR, exist_ok=True)
+except OSError:
+    DATA_DIR = CACHE_DIR = HOME_DIR             # never crash on an odd path
+
+# DATABRAIN.md and the OCR model are not among these: they are read-only and
+# shipped, under APP_DIR/bundle_dir().
 DATA_FILE      = os.path.join(DATA_DIR, "containers_data.json")
 EXE_ADDON_FILE = os.path.join(DATA_DIR, "exe_addons.json")
 SYNONYMS_FILE  = os.path.join(DATA_DIR, "synonyms.json")
-IMAGE_DIR      = os.path.join(DATA_DIR, "images")
 NOTES_FILE     = os.path.join(DATA_DIR, "Notes.xlsm")
 STATS_FILE     = os.path.join(DATA_DIR, "file_stats.json")
 SUMMARIES_FILE = os.path.join(DATA_DIR, "summaries.json")
@@ -117,42 +120,6 @@ DATABRAIN_WORK = os.path.join(DATABRAIN_SCRATCH, "work")
 # templates, with templates.json holding the description each is found by.
 # Plant forms, so gitignored like reports/.
 FORM_TEMPLATES_DIR = os.path.join(DATA_DIR, "form_templates")
-
-
-# ── Carry a user's existing config into DATA_DIR on first launch ──
-# Config lives in DATA_DIR (beside the dist) so an update that only swaps the
-# dist does not wipe it. On startup the app calls migrate_user_data(): each
-# known file or folder found inside the dist beside the .exe (APP_DIR) but not
-# yet in DATA_DIR is lifted out to DATA_DIR once -- never overwritten, so live
-# config always wins. A no-op from source (DATA_DIR == APP_DIR), so a user who
-# drops config inside the dist folder by habit has it carried out on first run.
-_USER_DATA_NAMES = (
-    "containers_data.json", "container_parents.json", "exe_addons.json",
-    "synonyms.json", "file_stats.json", "summaries.json", "nlm_source_map.json",
-    "claude_db.json", "db_list.json", "llm_config.json", "ui_state.json",
-    "sync_config.json", "gsheet_config.json", "diagnosis_history.json", "obsidian_config.json",
-    "databrain_history.db", "Notes.xlsm", "images", "mindmaps", "reports", "claude_data",
-    "form_templates",
-)
-
-
-def migrate_user_data() -> None:
-    """Copy config left beside the .exe into DATA_DIR once (see note above)."""
-    if DATA_DIR == APP_DIR:
-        return
-    import shutil
-    for name in _USER_DATA_NAMES:
-        src = os.path.join(APP_DIR, name)
-        dst = os.path.join(DATA_DIR, name)
-        if not os.path.exists(src) or os.path.exists(dst):
-            continue
-        try:
-            if os.path.isdir(src):
-                shutil.copytree(src, dst)
-            else:
-                shutil.copy2(src, dst)
-        except OSError:
-            pass
 
 # ── OCR recognition models ────────────────────────────────────────
 # Three files in models/ocr/ beside the app (from source: the repo root), or

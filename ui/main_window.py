@@ -239,8 +239,6 @@ class FileSearchApp(QMainWindow):
         self.load_exe_addons()
         self._restore_last_folder()
 
-        os.makedirs(paths.IMAGE_DIR, exist_ok=True)
-
     def _restore_last_folder(self):
         state = _load_ui_state()
         if self._multi_folder_mode:

@@ -389,7 +389,7 @@ class HelpDialog(QDialog):
               từ chính cây nguyên nhân + bằng chứng đang hiển thị.</li>
         </ol>
         <div class="ok">
-          <b>File báo cáo lưu ở đâu?</b> Thư mục <code>reports/</code> nằm <b>cạnh file chạy của app</b>
+          <b>File báo cáo lưu ở đâu?</b> Thư mục <code>app_data/reports/</code> nằm <b>cạnh file chạy của app</b>
           (cạnh .exe khi đã đóng gói, hoặc cạnh <code>Finding9.py</code> khi chạy từ source).
         </div>
 
@@ -399,7 +399,7 @@ class HelpDialog(QDialog):
           <li>Claude tự query DB gom: <b>Safety precautions</b>, <b>Procedures</b> (doc number thật),
               <b>Drawings</b>, <b>Alarm/Trip setpoints</b> cần lưu ý, <b>Tools & Materials</b>,
               <b>Spare parts</b>, trình tự chính và <b>References</b>.</li>
-          <li>App tự render file <code>.docx</code> vào thư mục <code>reports/</code> và mở lên —
+          <li>App tự render file <code>.docx</code> vào thư mục <code>app_data/reports/</code> và mở lên —
               dùng ngay cho họp toolbox / chuẩn bị hiện trường.</li>
         </ol>
 
@@ -981,7 +981,7 @@ del install.cmd</pre>
         </table>
         <div class="hint">Model trên cloud bị nhà cung cấp gỡ bỏ theo thời gian. Nếu gặp lỗi
         <code>404 model not found</code>, mở <b>⚙ Config LLM</b> và nhập tên model mới.</div>
-        <div class="hint">File cấu hình: <code>&lt;thư mục app&gt;\\llm_config.json</code></div>
+        <div class="hint">File cấu hình: <code>&lt;thư mục app&gt;\\app_data\\llm_config.json</code></div>
         </body>
         """
 

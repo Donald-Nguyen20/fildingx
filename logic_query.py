@@ -57,7 +57,7 @@ from contextlib import closing
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from paths import DATA_DIR                                   # noqa: E402
+from paths import CACHE_DIR                                  # noqa: E402
 from ui.dcs_logic import cond_tree, dbreader                 # noqa: E402
 from ui.dcs_logic import project_index, sheet_render         # noqa: E402
 from ui.dcs_logic import signal_graph                        # noqa: E402
@@ -121,14 +121,14 @@ def signal_map(folder: str) -> str:
 
 
 def _index_for(dbs: list[str], folder: str) -> str:
-    """Signal index for this folder, kept in the app's writable data dir.
+    """Signal index for this folder, kept with what the app works out by itself.
 
     Named after a hash of the folder so a second unit's databases get their own
     index instead of evicting this one on every switch, and kept out of the DCS
     folder itself, which holds the design masters and is not ours to write to.
     """
     tag = hashlib.sha1(os.path.abspath(folder).lower().encode()).hexdigest()[:8]
-    out = os.path.join(DATA_DIR, "dcs_index_%s.db" % tag)
+    out = os.path.join(CACHE_DIR, "dcs_index_%s.db" % tag)
     with _BUILDING:
         return project_index.ensure(dbs, out_path=out)
 

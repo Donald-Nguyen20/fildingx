@@ -3,7 +3,7 @@
 The design databases of a DCS folder are drawings: 21 files, a million rows of them the
 corners of lines. "What stops CEP A?" had to be read off them wire by wire at every
 question. This module reads them once and writes what they say into one SQLite file of
-the app's own, `dcs_logic_<content>.db` in DATA_DIR, for DB Search and Data Brain alike:
+the app's own, `dcs_logic_<content>.db` in CACHE_DIR, for DB Search and Data Brain alike:
 
     signal    every signal by number: its name, controller, sheet, and `same`, the signal
               it is a copy of (one contact is read on thirty sheets)
@@ -22,7 +22,7 @@ No guessing in it: a block that is not worked out here (core/logic_blocks.py say
 gives "not known", and an effect stands here only when it follows whatever the rest of the
 plant does. The file is the app's to make and to remake; the design databases are only read.
 
-The file is known by the content of the folder, not by its path: copied beside the app on
+The file is known by the content of the folder, not by its path: copied to app_data/cache on
 another machine it serves the same databases wherever they lie, and the file of another
 revision is never taken for this one's. Qt-free.
 """
@@ -126,7 +126,7 @@ def ready(folder: str) -> str:
     before is told by the size and time of its files, and only a new one is read through."""
     dbs = lq._dcs_dbs(folder)
     stamp = _stamp(dbs)
-    held = {path: _facts(path) for path in glob.glob(os.path.join(paths.DATA_DIR, _PREFIX + "*.db"))}
+    held = {path: _facts(path) for path in glob.glob(os.path.join(paths.CACHE_DIR, _PREFIX + "*.db"))}
     for path, facts in held.items():
         if stamp in facts.get("seen", ()):
             return path
@@ -153,7 +153,7 @@ def make(folder: str, report=None) -> str:
     _sweep()
     mark = _fingerprint(dbs)
     maker = _Maker(logic_net.open_net(folder, report), report)
-    path = os.path.join(paths.DATA_DIR, "%s%s.db" % (_PREFIX, mark[:12]))
+    path = os.path.join(paths.CACHE_DIR, "%s%s.db" % (_PREFIX, mark[:12]))
     fresh = "%s.%d.tmp" % (path, os.getpid())
     with contextlib.suppress(OSError):
         os.remove(fresh)
@@ -179,7 +179,7 @@ def make(folder: str, report=None) -> str:
 
 def _sweep() -> None:
     """Remove what a making cut short left behind, some 50 MB each; one under way is younger."""
-    for path in glob.glob(os.path.join(paths.DATA_DIR, _PREFIX + "*.tmp")):
+    for path in glob.glob(os.path.join(paths.CACHE_DIR, _PREFIX + "*.tmp")):
         with contextlib.suppress(OSError):
             if time.time() - os.path.getmtime(path) > 3600:
                 os.remove(path)

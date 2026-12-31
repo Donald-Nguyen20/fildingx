@@ -39,7 +39,7 @@ Three departures from the original. Two are about not writing to the plant's dat
       which is ~/.tdesigner_index.db -- shared with T_Designer_Lite itself, so
       the two would evict each other and rebuild on every switch. Callers here
       pass out_path= instead; logic_query.py names it after a hash of the DCS
-      folder and keeps it in the app's data dir (DATA_DIR), one index per unit.
+      folder and keeps it with the app's own files (CACHE_DIR), one index per unit.
 
 The third is made below, not in the table it corrects: macro_pins.json takes some
 unnamed inputs for outputs. A transfer push button (8242) has sixteen lamps and an
