@@ -19,6 +19,9 @@ geometry, the simulators, and importer.py -- which is why this __init__ does not
 mirror the original's. importer.py reads DEF text and PDFs and pulls in PyMuPDF
 and pdfplumber to do it; nothing in a logic lookup needs either, and importing
 it here would make this package fail to load wherever those are absent.
+The symbol drawings (symbol_shapes.json) were copied here later, on their own,
+for the logic sheet window (ui/logic_sheet.py), which draws a sheet in its own
+code; nothing in this package reads them.
 
 Entry points, in the order a lookup normally uses them:
 

@@ -1,27 +1,20 @@
 """
-core/hit_preview.py -- where a search hit is on its page, as a picture.
+core/hit_preview.py -- where a search hit is on its page, and the page as a picture.
 
-When a result is selected, DB Search shows the spot beside the list: the part
-of the page around the KKS tag or the phrase, the hit boxed in red. Measured on
-an A1 P&ID, a 200-dpi crop renders in under 0.04 s, so it can follow the
-selection. Qt-free: locate() finds the spots and render() returns RGB bytes,
-which the tab turns into an image.
+DB Search opens a result on the place that was found, framed in red
+(ui/hit_viewer.py). Qt-free: locate() finds the spots and picture() returns the
+page, or the part of it in view, as RGB bytes; Data Brain's cited pages
+(core/cited_place.py) are drawn by it too.
 
 A spot comes from one of two places. A tag on a page that PaddleOCR read --
 a drawing sheet, a scan -- is in the tag_boxes table Create DB writes (a
 database built before it has none). A tag or a phrase on a text-layer page is
-found in the PDF's own words at the moment the result is selected, so it needs
+found in the PDF's own words at the moment the result is opened, so it needs
 no rebuild. Anything else -- a phrase on an OCR'd page, a semantic match --
-shows its page whole, unmarked.
-
-The part of the page shown round a hit is shaped like the panel showing it
-(render(room=), _crop): at least CONTEXT on each side, the same lines above
-the hit, and as much more as the panel holds at the usual scale -- below the
-hit, where a list's next rows are, and across when the panel is wider. A
-fixed margin gave a short wide strip: on an alarm set point list it showed 6
-rows in a panel with room for 16, the rest of the panel left empty.
+shows its page unmarked.
 """
 import fnmatch
+import math
 import os
 import sqlite3
 import threading
@@ -34,18 +27,14 @@ except ImportError:                  # run as a script from inside core/
     import doc_source, fts_search, kks, text_layer
 
 PDF = ('.pdf',)
-# PyMuPDF does not support two threads at once. DB Search reads a preview and
+# PyMuPDF does not support two threads at once. DB Search draws a page and reads
 # a tag's lists (core/tag_data.py) off the UI thread, each holding this.
 FITZ_LOCK = threading.Lock()
 IMAGES = ('.jpg', '.jpeg', '.png', '.tif', '.tiff')
 
-PREVIEW_DPI = 200      # a crop; a tag's letters are about 25 px tall at this
-CONTEXT = (150, 100)   # pt of page shown at least either side of a hit, across and down
-WHOLE_MAX_PX = 1600    # long side of a whole-page view
-# A view zoomed in past those is drawn again, finer, up to these: drawings are
-# OCR'd at 600 dpi at most, and 5000 px is about 70 MB once on screen.
-ZOOM_MAX_DPI = 600
-ZOOM_MAX_PX = 5000
+MAX_PX = 5000          # long side of a picture; about 70 MB on screen
+WHOLE_DPI = 200        # a page shown among text, boxes drawn on it, and its long side
+WHOLE_MAX_PX = 1600
 SCAN_PAGES_MAX = 40    # text-layer pages read looking for the keyword
 RECTS_MAX = 60         # boxes drawn on one page, for a common word
 MARK = (220, 38, 38)
@@ -55,6 +44,17 @@ class Spot(NamedTuple):
     page: int          # 1-based
     rects: tuple       # ((x0, y0, x1, y1), ...) as fractions of the page as rendered
     marked: bool       # False: the page is shown whole, the hit not pinned on it
+
+
+class Picture(NamedTuple):
+    """A page, or the part of one, as drawn."""
+    data: bytes        # RGB
+    w: int
+    h: int
+    page: int          # 1-based
+    pages: int         # in the file
+    size: tuple        # (width, height) of the page in points
+    part: tuple        # (x0, y0, x1, y1) of it that was drawn, in points
 
 
 def _fold(text: str) -> str:
@@ -210,99 +210,76 @@ def locate(db_path: str, abs_path: str, rel_path: str, query: str,
     return spots or [Spot(pages[0] if pages else 1, (), False)]
 
 
-def _draw(img, rects, to_px):
-    from PIL import ImageDraw
-    d = ImageDraw.Draw(img)
-    for r in rects:
-        x0, y0, x1, y1 = to_px(r)
-        d.rectangle([x0 - 5, y0 - 5, x1 + 5, y1 + 5], outline=MARK, width=3)
+def absolute_path(db_path: str, rel_path: str):
+    """Where a file of the database is on disk -- its BASE_PATH joined to the path
+    stored for the file -- or None when the database has no BASE_PATH."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        row = conn.execute("SELECT path FROM files WHERE name = 'BASE_PATH'").fetchone()
+    finally:
+        conn.close()
+    return os.path.join(row[0], rel_path) if row else None
 
 
-def _crop(box, context, bounds, room=None, unit: float = 1.0) -> tuple:
-    """The part of the page shown round box, (x0, y0, x1, y1) in page units:
-    context more on each side, across and down, cut at the page's edge.
-
-    Given room, the (width, height) in pixels of the panel it is shown in, at
-    unit pixels to a page unit, it is shaped like the panel and fills it at
-    that scale: as wide as the panel when that is wider than the context, and
-    as tall as the panel then holds -- shown smaller when the context is the
-    wider, so taller still. The lines above box are the same; the rest goes
-    below it. It is moved rather than cut at the page's edge, so the panel
-    stays filled. bounds is the page, (x0, y0, x1, y1)."""
-    x0, y0, x1, y1 = box
-    bx0, by0, bx1, by1 = bounds
-    across, down = context
-    if not room or min(room) <= 0:
-        return (max(bx0, x0 - across), max(by0, y0 - down),
-                min(bx1, x1 + across), min(by1, y1 + down))
-    room_w, room_h = room
-    w = min(max(x1 - x0 + 2 * across, room_w / unit), bx1 - bx0)
-    shown = min(1.0, room_w / (w * unit))
-    h = min(max(y1 - y0 + 2 * down, room_h / (unit * shown)), by1 - by0)
-    left = min(max((x0 + x1) / 2 - w / 2, bx0), bx1 - w)
-    top = min(max(y0 - down, by0), by1 - h)
-    return (left, top, left + w, top + h)
+def picture(abs_path: str, page: int, scale, part: tuple = None) -> Picture:
+    """A page of a PDF or a picture file, or only the part (x0, y0, x1, y1) of it, in
+    points. scale(size) gives the pixels to a point to draw it at, size being the
+    (width, height) of the page in points; the longer side is kept within MAX_PX,
+    and a picture file is never drawn finer than its own pixels. An A1 sheet takes
+    0.1 to 0.8 s, a part of it that fills a window 0.01 to 0.5."""
+    if os.path.splitext(abs_path)[1].lower() in IMAGES:
+        return _file_picture(abs_path, page, scale, part)
+    import fitz
+    with fitz.open(abs_path) as pdf:
+        no = min(max(page, 1), len(pdf))
+        sheet = pdf[no - 1]
+        size = sheet.rect.width, sheet.rect.height
+        clip = fitz.Rect(part) & sheet.rect if part else sheet.rect
+        zoom = min(scale(size), MAX_PX / max(clip.width, clip.height, 1))
+        pix = sheet.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False)
+        # Whole pixels are drawn, so a little more of the page than was asked for.
+        drawn = pix.x, pix.y, pix.x + pix.width, pix.y + pix.height
+        return Picture(pix.samples, pix.width, pix.height, no, len(pdf), size,
+                       tuple(v / zoom for v in drawn))
 
 
-def _long_side(room) -> int:
-    """The longest side a picture is drawn at: a whole page's, or the panel's
-    when a crop is shaped like a panel larger than that, so it still fills it."""
-    return max(WHOLE_MAX_PX, *room) if room and min(room) > 0 else WHOLE_MAX_PX
-
-
-def render(abs_path: str, spot: Spot, whole: bool = False, scale: float = 1.0,
-           room=None) -> tuple:
-    """(rgb bytes, width, height) of the spot: the page around its first box,
-    every box on it drawn in red -- or the whole page, for whole=True or a spot
-    with nothing pinned. room, the (width, height) in pixels of the panel the
-    picture is shown in, shapes the part round the box like it (_crop); the
-    same room draws the same part. scale > 1 draws it that much finer, for a
-    zoomed-in view, within ZOOM_MAX_DPI and ZOOM_MAX_PX; an image file is never
-    drawn finer than its own pixels."""
+def _file_picture(abs_path: str, page: int, scale, part) -> Picture:
+    """picture() of a .png, .jpg or .tif, by PIL: the OCR read it so. MuPDF turns a
+    photograph the way its camera was held, and the places found would be off."""
     from PIL import Image
-    ext = os.path.splitext(abs_path)[1].lower()
-    if ext in PDF:
-        import fitz
-        with fitz.open(abs_path) as pdf:
-            page = pdf[min(max(spot.page, 1), len(pdf)) - 1]
-            R = page.rect
-            pts = [(r[0] * R.width, r[1] * R.height, r[2] * R.width, r[3] * R.height)
-                   for r in spot.rects]
-            if whole or not pts:
-                clip, longest = fitz.Rect(R), WHOLE_MAX_PX
-            else:
-                # & R: MuPDF's own rounding, so a crop without room is drawn
-                # to the pixel as before
-                clip = fitz.Rect(_crop(pts[0], CONTEXT, tuple(R), room, PREVIEW_DPI / 72)) & R
-                longest = _long_side(room)
-            side = max(clip.width, clip.height, 1)
-            zoom = min(PREVIEW_DPI / 72, longest / side)
-            if scale > 1:
-                zoom = min(zoom * scale, ZOOM_MAX_DPI / 72, ZOOM_MAX_PX / side)
-            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False)
-            img = Image.frombytes('RGB', (pix.width, pix.height), pix.samples)
-            _draw(img, pts, lambda r: ((r[0] - clip.x0) * zoom, (r[1] - clip.y0) * zoom,
-                                       (r[2] - clip.x0) * zoom, (r[3] - clip.y0) * zoom))
+    with Image.open(abs_path) as src:
+        pages = getattr(src, "n_frames", 1)
+        no = min(max(page, 1), pages)
+        src.seek(no - 1)
+        own = float((src.info.get("dpi") or (200, 200))[0] or 200) / 72     # pixels to a point
+        frame = src.convert("RGB")
+    size = frame.width / own, frame.height / own
+    if part:
+        x0, y0, x1, y1 = (v * own for v in part)
+        left, top = max(0, int(x0)), max(0, int(y0))
+        box = left, top, max(left + 1, min(frame.width, math.ceil(x1))), \
+            max(top + 1, min(frame.height, math.ceil(y1)))
+        frame = frame.crop(box)
     else:
-        with Image.open(abs_path) as src:
-            try:
-                src.seek(max(spot.page, 1) - 1)
-            except EOFError:
-                src.seek(0)
-            dpi = float((src.info.get('dpi') or (200, 200))[0] or 200)
-            page = src.convert('RGB')
-        W, H = page.size
-        px = [(r[0] * W, r[1] * H, r[2] * W, r[3] * H) for r in spot.rects]
-        if whole or not px:
-            left, top, longest = 0, 0, WHOLE_MAX_PX
-        else:
-            context = (CONTEXT[0] * dpi / 72, CONTEXT[1] * dpi / 72)
-            x0, y0, x1, y1 = _crop(px[0], context, (0, 0, W, H), room)
-            left, top, longest = int(x0), int(y0), _long_side(room)
-            page = page.crop((left, top, int(x1), int(y1)))
-        _draw(page, px, lambda r: (r[0] - left, r[1] - top, r[2] - left, r[3] - top))
-        side = max(page.size)
-        fit = min(1.0, longest / side * max(scale, 1.0), ZOOM_MAX_PX / side)
-        img = page.resize((max(1, int(page.width * fit)), max(1, int(page.height * fit))),
-                          Image.LANCZOS) if fit < 1 else page
+        box = 0, 0, frame.width, frame.height
+    fit = min(1.0, scale(size) / own, MAX_PX / max(frame.size))
+    if fit < 1:
+        frame = frame.resize((max(1, round(frame.width * fit)), max(1, round(frame.height * fit))),
+                             Image.LANCZOS)
+    return Picture(frame.tobytes(), frame.width, frame.height, no, pages, size,
+                   tuple(v / own for v in box))
+
+
+def render(abs_path: str, spot: Spot) -> tuple:
+    """(rgb bytes, width, height) of a spot's whole page with its boxes drawn on it, for
+    a picture small enough to stand among text (core/tag_sheets.py)."""
+    from PIL import Image, ImageDraw
+    shown = picture(abs_path, spot.page,
+                    lambda size: min(WHOLE_DPI / 72, WHOLE_MAX_PX / max(*size, 1)))
+    img = Image.frombytes("RGB", (shown.w, shown.h), shown.data)
+    draw, zoom = ImageDraw.Draw(img), shown.w / (shown.part[2] - shown.part[0])
+    width, height = (v * zoom for v in shown.size)
+    for x0, y0, x1, y1 in spot.rects:
+        draw.rectangle([x0 * width - 5, y0 * height - 5, x1 * width + 5, y1 * height + 5],
+                       outline=MARK, width=3)
     return img.tobytes(), img.width, img.height

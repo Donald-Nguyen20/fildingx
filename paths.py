@@ -178,6 +178,13 @@ def dcs_words(which):
     return _shipped("dcs_words", DCS_WORDS[which])
 
 
+def dcs_symbols():
+    """Path of the drawings of the DCS logic symbols, T_Designer_Lite's
+    core/symbol_shapes.json, or None when it is not there: the logic sheet window
+    (ui/logic_sheet.py) then draws each block as a box with its name."""
+    return _shipped("ui", "dcs_logic", "symbol_shapes.json")
+
+
 # ── Helper CLI commands for the Data Brain agent ──────────────────
 # The agent queries the databases by running db_query.py / logic_query.py
 # through Bash. A packaged build has no python.exe beside it, so "python

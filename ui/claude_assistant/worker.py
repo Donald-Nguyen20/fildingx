@@ -1,14 +1,18 @@
-"""ui/claude_assistant/worker.py — QThread chạy claude_agent_sdk.
+"""ui/claude_assistant/worker.py -- asks Claude, and hands on what comes back.
 
-One worker is one question. It goes through ClaudeSDKClient rather than query()
-for the one thing query() cannot do: stop. stop() asks the CLI to interrupt what
-it is doing, which ends the command it is running and closes the session tidily,
-in about 2 s, so the next question can still carry on from it.
+One AgentWorker serves the tab for as long as it is open, a question at a time. It goes
+through ClaudeSDKClient rather than query() for two things query() cannot do. It can
+stop: stop() asks the CLI to interrupt what it is doing, which ends the command it is
+running and closes the session tidily, in about 2 s, so the next question can still carry
+on from it. And it can be started before there is a question (standby.py).
 
-A question carries on from the one before by resuming its Claude Code session
-(options.resume). When that session is no longer on this PC -- Claude Code
-clears them after a month, and another machine never had it -- the worker asks
-again without it, with `lost_prompt`, which holds the earlier turns as text.
+What the app looks up for a question by itself (own_lookup.py) is looked up here, while
+Claude comes up: the user sees it first, and it goes along under the question.
+
+A question carries on from the one before in the Claude that still holds it, or by
+resuming its Claude Code session (options.resume). When that session is no longer on
+this PC -- Claude Code clears them after a month, and another machine never had it -- the
+worker asks again without it, with `lost_prompt`, which holds the earlier turns as text.
 
 The answer comes twice: letter by letter as it is written (text_delta), then each
 piece whole (text_chunk). The whole piece is the one that counts. The letters are
@@ -18,29 +22,24 @@ piece and asks for it again.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
-import sys
+import functools
 from collections import deque
-from contextlib import suppress
+from dataclasses import dataclass, field, replace
 
 import claude_agent_sdk
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, Signal
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ProcessError
 from claude_agent_sdk.types import (
     AssistantMessage, ResultMessage, StreamEvent, SystemMessage, ToolResultBlock,
     UserMessage,
 )
 
-from ui.claude_assistant.sdk_win_patch import apply_no_console_patch
-
-# Ẩn cửa sổ console của Claude CLI trên Windows
-apply_no_console_patch()
+from ui.claude_assistant.standby import Claude, Standby
 
 # When the CLI dies before it answers, the SDK reports only "Command failed
 # with exit code 1 ... Check stderr output for details" -- the reason itself
 # went to the CLI's stderr, which nothing was reading. Keep its tail so the
 # error line can show it.
-_STDERR_KEEP = 200        # lines held while the CLI runs
 _STDERR_SHOW = 8          # lines appended to the error message
 _STDERR_LINE_MAX = 300    # chars per shown line
 
@@ -56,11 +55,6 @@ _STOP_GRACE = 8.0
 
 OUT_OF_TURNS = ("This question took more steps than one answer is allowed, and was cut "
                 "off here. Send \"continue\" to go on from this point.")
-
-# Workers still running, held here: a retry replaces the widget's own reference
-# while the finished worker's thread is still winding down, and a QThread
-# destroyed while it runs takes the program with it.
-_RUNNING: set[AgentWorker] = set()
 
 
 class _AnswerFailed(Exception):
@@ -93,149 +87,153 @@ def _result_error(result: ResultMessage) -> str:
             or f"Claude Code ended the answer with {result.subtype}")
 
 
-class AgentWorker(QThread):
+@dataclass
+class _Question:
+    """One question while it is worked on."""
+    prompt: str
+    options: ClaudeAgentOptions
+    lost_prompt: str                        # the same, for when its session is gone
+    fill: object                            # fill(text): a whole piece, made complete by the app
+    look_up: object                         # look_up(): the own_lookup.Found of it, or None
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    claude: Claude | None = None            # the one it was put to
+    heard: bool = False                     # something has come back
+    session: str = ""                       # the Claude Code session it runs in
+    calls: dict = field(default_factory=dict)       # tool use id -> (tool, arguments)
+
+
+class AgentWorker(QObject):
+    looked_up  = Signal(str)   # what the app found by itself, as HTML, before all of the answer
     text_delta = Signal(str)   # a few letters more of the piece being written
     text_chunk = Signal(str)   # that piece, whole
     # A tool and its arguments: what the chat says is being looked up, and what
     # web research audits the answer's sources against.
     tool_call  = Signal(str, dict)
     tool_result = Signal(str, dict, str)   # the same call, once it has worked, and what it gave
-    session    = Signal(str)   # the Claude Code session this question runs in
+    session    = Signal(str)   # the Claude Code session the question runs in
     # Exactly one of these ends every question.
     done       = Signal()
     error      = Signal(str)
     stopped    = Signal()
 
-    def __init__(self, prompt: str, options: ClaudeAgentOptions, lost_prompt: str = "", fill=None):
-        """fill(text) puts into a piece of the answer, once it is whole, what the agent left
-        to the app (logic_fence.filled)."""
-        super().__init__()
-        self._fill = fill or str
-        self._prompt = prompt
-        self._options = options
-        self._lost_prompt = lost_prompt or prompt
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._stop: asyncio.Event | None = None
-        self._stopping = False
-        self._client: ClaudeSDKClient | None = None
-        self._calls: dict[str, tuple] = {}          # tool use id -> (tool, arguments)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.standby = Standby()
+        self._question: _Question | None = None
 
-    def launch(self) -> None:
-        """start(), kept alive until the thread ends."""
-        _RUNNING.add(self)
-        self.finished.connect(lambda: _RUNNING.discard(self))
-        self.start()
+    def ask(self, prompt: str, options: ClaudeAgentOptions, lost_prompt: str = "", fill=None, look_up=None) -> None:
+        """Put a question to Claude. fill(text) puts into a piece of the answer, once it is
+        whole, what the agent left to the app (logic_fence.filled). look_up() is called on a
+        thread of its own and gives what goes under the question."""
+        self._question = _Question(prompt, options, lost_prompt or prompt, fill or str, look_up)
+        self.standby.run(self._answer(self._question))
 
     def stop(self) -> None:
-        """End the answer now. Called from the UI thread; `stopped` follows."""
-        self._stopping = True
-        loop, event = self._loop, self._stop
-        if loop is not None and event is not None:
-            with suppress(RuntimeError):          # the loop has just closed
-                loop.call_soon_threadsafe(event.set)
+        """End the answer now; `stopped` follows."""
+        if self._question is not None:
+            self.standby.run(self._set(self._question.stop))
 
-    def run(self):
-        try:
-            if sys.platform == "win32":
-                asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
-            asyncio.run(self._run_async())
-        except Exception as e:
-            self.error.emit(str(e))
+    # ── on the loop of the Claudes ──
+    @staticmethod
+    async def _set(event: asyncio.Event) -> None:
+        event.set()
 
-    async def _run_async(self):
-        self._stop = asyncio.Event()
-        self._loop = asyncio.get_running_loop()
-        if self._stopping:                        # stopped before the loop was up
-            self._stop.set()
-        work = asyncio.create_task(self._work())
-        stop = asyncio.create_task(self._stop.wait())
+    async def _answer(self, question: _Question) -> None:
+        """See a question through to one of done, error and stopped."""
+        work = asyncio.create_task(self._work(question))
+        stop = asyncio.create_task(question.stop.wait())
         await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)
-        if self._stop.is_set() and not work.done():
-            if self._client is not None:
-                with suppress(Exception):
-                    await asyncio.wait_for(self._client.interrupt(), _STOP_GRACE)
-                await asyncio.wait({work}, timeout=_STOP_GRACE)
-            if not work.done():
-                work.cancel()
         stop.cancel()
-        failed = ""
-        try:
-            failed = await work
-        except asyncio.CancelledError:
-            pass
+        if not work.done():
+            await question.claude.break_off(_STOP_GRACE)
+            await asyncio.wait({work})
+        elif work.exception() is None and not work.result():
+            self.standby.keep(question.claude, question.session)
         # Whatever the CLI made of being interrupted is not an error to show.
-        if self._stopping:
+        if question.stop.is_set():
             self.stopped.emit()
-        elif failed:
-            self.error.emit(failed)
+        elif work.exception() is not None:
+            self.error.emit(str(work.exception()) or type(work.exception()).__name__)
+        elif work.result():
+            self.error.emit(work.result())
         else:
             self.done.emit()
 
-    async def _work(self) -> str:
-        """Ask, and hand on what comes back. Returns why it failed, or ""."""
-        tail: deque[str] = deque(maxlen=_STDERR_KEEP)
-        options = self._options
-        if options.stderr is None:
-            # A copy, so the caller's options are left as they were given.
-            options = dataclasses.replace(options, stderr=tail.append)
-        try:
-            await self._ask(self._prompt, options)
-        except Exception as e:                    # noqa: BLE001 -- shown in the chat
-            lost = options.resume and any(_NO_SESSION in line for line in tail)
-            if not lost or self._stopping:
-                return _error_text(e, tail)
-            tail.clear()
+    async def _work(self, question: _Question) -> str:
+        """Ask, and hand on what comes back. Returns why there is no answer, or ""."""
+        options = question.options
+        claude = question.claude = self.standby.take(options)
+        if question.look_up is not None:
+            found = await asyncio.get_running_loop().run_in_executor(None, question.look_up)
+            if question.stop.is_set():
+                return "Stopped."
+            question.prompt += found.block
+            question.lost_prompt += found.block
+            if found.card:
+                self.looked_up.emit(found.card)
+        prompt = question.prompt
+        while True:
+            question.claude = claude
             try:
-                await self._ask(self._lost_prompt, dataclasses.replace(options, resume=None))
-            except Exception as again:            # noqa: BLE001
-                return _error_text(again, tail)
-        return ""
+                await claude.do(functools.partial(self._ask, question, prompt))
+            except Exception as e:                # noqa: BLE001 -- shown in the chat
+                if question.stop.is_set():
+                    return "Stopped."
+                if options.resume and any(_NO_SESSION in line for line in claude.stderr):
+                    prompt, options = question.lost_prompt, replace(options, resume=None)
+                elif question.heard or not claude.ahead:
+                    return _error_text(e, claude.stderr)
+                # One that had waited may have ended long before it was asked.
+                claude = Claude(options)
+            else:
+                return ""
 
-    async def _ask(self, prompt: str, options: ClaudeAgentOptions) -> None:
-        async with ClaudeSDKClient(options) as client:
-            self._client = client
-            held: list[AssistantMessage] = []
-            try:
-                await client.query(prompt)
-                async for message in client.receive_response():
-                    if isinstance(message, AssistantMessage):
-                        # A usage limit or a failed sign-in comes as an answer
-                        # and again as the result: shown once, as the error.
-                        if message.error:
-                            held.append(message)
-                        else:
-                            self._hand_on(message)
-                    elif isinstance(message, UserMessage):
-                        self._hand_back(message)
-                    elif isinstance(message, StreamEvent):
-                        delta = message.event.get("delta") or {}
-                        if delta.get("type") == "text_delta" and delta.get("text"):
-                            self.text_delta.emit(delta["text"])
-                    elif isinstance(message, SystemMessage) and message.subtype == "init":
-                        self.session.emit(str(message.data.get("session_id") or ""))
-                    elif isinstance(message, ResultMessage):
-                        why = _result_error(message)
-                        if why:
-                            raise _AnswerFailed(why)
-                        for late in held:
-                            self._hand_on(late)
-            finally:
-                self._client = None
+    async def _ask(self, question: _Question, prompt: str, client: ClaudeSDKClient) -> None:
+        held: list[AssistantMessage] = []
+        answered = False
+        await client.query(prompt)
+        async for message in client.receive_response():
+            question.heard = True
+            if isinstance(message, AssistantMessage):
+                # A usage limit or a failed sign-in comes as an answer
+                # and again as the result: shown once, as the error.
+                if message.error:
+                    held.append(message)
+                else:
+                    self._hand_on(question, message)
+            elif isinstance(message, UserMessage):
+                self._hand_back(question, message)
+            elif isinstance(message, StreamEvent):
+                delta = message.event.get("delta") or {}
+                if delta.get("type") == "text_delta" and delta.get("text"):
+                    self.text_delta.emit(delta["text"])
+            elif isinstance(message, SystemMessage) and message.subtype == "init":
+                question.session = str(message.data.get("session_id") or "")
+                self.session.emit(question.session)
+            elif isinstance(message, ResultMessage):
+                answered = True
+                why = _result_error(message)
+                if why:
+                    raise _AnswerFailed(why)
+                for late in held:
+                    self._hand_on(question, late)
+        if not answered:
+            raise _AnswerFailed("Claude Code ended before it had answered.")
 
-    def _hand_on(self, message: AssistantMessage) -> None:
+    def _hand_on(self, question: _Question, message: AssistantMessage) -> None:
         for block in message.content:
             if hasattr(block, "text") and block.text:
-                self.text_chunk.emit(self._fill(block.text))
+                self.text_chunk.emit(question.fill(block.text))
             elif hasattr(block, "name"):
                 args = getattr(block, "input", None)
                 args = args if isinstance(args, dict) else {}
-                self._calls[getattr(block, "id", "")] = block.name, args
+                question.calls[getattr(block, "id", "")] = block.name, args
                 self.tool_call.emit(block.name, args)
 
-    def _hand_back(self, message: UserMessage) -> None:
+    def _hand_back(self, question: _Question, message: UserMessage) -> None:
         """What the calls gave; one that was refused or failed gave nothing."""
         for block in message.content if isinstance(message.content, list) else ():
-            if isinstance(block, ToolResultBlock) and not block.is_error and block.tool_use_id in self._calls:
+            if isinstance(block, ToolResultBlock) and not block.is_error and block.tool_use_id in question.calls:
                 parts = block.content if isinstance(block.content, list) else [{"text": block.content}]
                 text = "\n".join(str(part.get("text") or "") for part in parts if isinstance(part, dict))
-                self.tool_result.emit(*self._calls[block.tool_use_id], text)
+                self.tool_result.emit(*question.calls[block.tool_use_id], text)

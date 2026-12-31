@@ -39,7 +39,7 @@ from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
 from ui.claude_assistant import (answer_check, attachments, chat_render, citations,
                                  copilot, dcs_files, file_edit, form_fill, history,
-                                 logic_fence, near_signals, new_files, proposal_ask,
+                                 new_files, own_lookup, proposal_ask, sheet_pictures,
                                  tool_steps, trend_chart, web_research)
 from ui.claude_assistant.conversation import Conversation
 from ui.claude_assistant.create_file_dialog import CreateFileDialog
@@ -47,7 +47,7 @@ from ui.claude_assistant.edit_dialog import EditDialog
 from ui.claude_assistant.page_viewer import PageViewer
 from ui.claude_assistant.proposal_dialog import ProposalDialog
 from ui.claude_assistant.trend_dialog import TrendDataDialog
-from ui.claude_assistant import logic_diagram
+from ui.logic_sheet import LogicSheetWindow
 
 
 def _local_files(mime) -> list[str]:
@@ -187,7 +187,8 @@ _MODE_TILE = {"chat": "Ask", "diagnose": "Diagnose", "report": "Diagnose",
 # (prefix, icon) of the buttons that put an instruction in front of a question,
 # so the history list can show the icon in its place.
 _PREFIX_ICONS = tuple((prefix, emoji) for emoji, _i, _l, prefix, _m in _ACTIONS if prefix)
-_FIND_DOCS = next(prefix for _e, _i, label, prefix, _m in _ACTIONS if label == "Find Docs")
+_FIND_DOCS, _CHECK_PROPOSAL = (next(prefix for _e, _i, label, prefix, _m in _ACTIONS if label == name)
+                               for name in ("Find Docs", "Check Proposal"))
 
 # A panel mode ends its answer with a ```json``` block that the panel (or the
 # .docx it renders) shows in full; the chat leaves that block out once it parses.
@@ -534,7 +535,24 @@ class AuthStatusWorker(QThread):
 class ClaudeAssistantWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._worker: AgentWorker | None = None
+        self._worker = AgentWorker(self)
+        self._worker.looked_up.connect(self._on_looked_up)
+        self._worker.text_delta.connect(self._on_text_delta)
+        self._worker.text_chunk.connect(self._on_text_chunk)
+        self._worker.tool_call.connect(self._on_tool_call)
+        self._worker.tool_result.connect(self._on_tool_result)
+        self._worker.session.connect(self._on_session)
+        self._worker.done.connect(self._on_done)
+        self._worker.error.connect(self._on_error)
+        self._worker.stopped.connect(self._on_stopped)
+        QApplication.instance().aboutToQuit.connect(self._worker.standby.close)
+        # A Claude is started for the question to come: when the tab is opened, and again
+        # at a pause in typing when something it is started with has changed.
+        self._ahead = QTimer(self)
+        self._ahead.setSingleShot(True)
+        self._ahead.setInterval(500)
+        self._ahead.timeout.connect(self._get_ready)
+        self._told: Conversation | None = None       # the conversation the answer coming belongs to
         self._working = False        # from the question sent to its answer complete
         self._asked = 0.0            # when, for the time beside "Working…"
         self._db_path: str = ""
@@ -574,6 +592,8 @@ class ClaudeAssistantWidget(QWidget):
         # its remarks, lookups and text can be swapped for the finished answer
         # once it is complete. -1 means no answer is open.
         self._ans_start: int = -1
+        self._asked_from = 0              # where the last question stands in the chat
+        self._sheet_window = None         # the DCS logic sheet a picture or a card's name opens
         # The piece being written, letter by letter, and where in the chat it
         # stands: drawn over again as it grows, and once more when it is whole.
         self._live = ""
@@ -604,6 +624,7 @@ class ClaudeAssistantWidget(QWidget):
         # when switching accounts is the old one, read before the browser opened.
         self._auth_worker = AuthStatusWorker(self)
         self._auth_worker.done.connect(self._on_auth_status)
+        self._auth = ""                   # the state it read last
         self._login: subprocess.Popen | None = None
         self._auth_polls = 0
         self._auth_timer = QTimer(self)
@@ -814,6 +835,7 @@ class ClaudeAssistantWidget(QWidget):
             QLineEdit:focus { border-color: #6366f1; }
         """)
         self._inp_msg.returnPressed.connect(self._on_send)
+        self._inp_msg.textEdited.connect(lambda _text: self._ahead.isActive() or self._ahead.start())
         self._inp_msg.installEventFilter(self)
 
         # Send, and Stop while an answer is worked on.
@@ -1363,6 +1385,7 @@ class ClaudeAssistantWidget(QWidget):
             self._get_dcs_files()
             return
         self._logic_table = path
+        self._ahead.start()
         self._lbl_dcs_count.setText(f"{self._dcs_count} controllers" + (" · ready" if path else ""))
         self._note_dcs(f"Its logic is not worked out, so the drawings are read instead: {error}" if error
                        else "Its logic is worked out, for DB Search and for questions here.")
@@ -1432,13 +1455,6 @@ class ClaudeAssistantWidget(QWidget):
         if text.startswith("file:"):         # the .docx a saved report made
             QDesktopServices.openUrl(QUrl(text))
             return
-        if text.startswith(logic_diagram.LINK_SCHEME):   # a drawn logic tree
-            if not logic_diagram.open_viewer(self, text):
-                QMessageBox.information(
-                    self, "Diagram",
-                    "This diagram is no longer held in memory. Reopen the "
-                    "answer from History to draw it again.")
-            return
         if text.startswith(trend_chart.LINK_SCHEME):     # the chart of a trend analysis
             if not trend_chart.open_window(self, text):
                 QMessageBox.information(
@@ -1450,8 +1466,27 @@ class ClaudeAssistantWidget(QWidget):
         written = bytes(url.toEncoded()).decode("ascii")
         if text.startswith(proposal_ask.LINK_SCHEME):    # a proposal tried on the DCS logic
             self._show_run(written)
+        elif text.startswith(sheet_pictures.LINK_SCHEME):    # the sheet a piece of logic is drawn from
+            self._draw_signal(*sheet_pictures.link_of(written))
+        elif text.startswith(own_lookup.LINK_SCHEME):    # a signal the app looked up
+            self._draw_signal(own_lookup.ref_of(written))
         elif text.startswith(chat_render.DOC_LINK_SCHEME):
             self._show_cite(citations.parse_href(written))
+
+    def _draw_signal(self, ref: str, name: str = "") -> None:
+        """Open the sheet of the DCS logic folder loaded now that makes the signal at `ref`,
+        the signal marked on it (ui/logic_sheet.py)."""
+        if not self._dcs_folder:
+            QMessageBox.information(self, "DCS logic", "Please select the DCS logic folder first: "
+                                    "the sheet is read from it.")
+            return
+        if self._sheet_window is None:
+            # A child of the main window, as the page window is, or the theme's stylesheet repaints it.
+            self._sheet_window = LogicSheetWindow(self.window(), properties=False)
+            self._sheet_window.settled.connect(self.unsetCursor)
+        if not self._sheet_window.isVisible():
+            self.setCursor(Qt.BusyCursor)       # it opens once drawn, a second the first time
+        self._sheet_window.show_signal(self._dcs_folder, ref, name, bring_up=True)
 
     def _show_run(self, link: str) -> None:
         """A proposal the answer tried, as fields, with what the DCS does second by
@@ -1528,18 +1563,19 @@ class ClaudeAssistantWidget(QWidget):
         return ""
 
     def _logic_block(self, lines: list[str]) -> str | None:
-        """A fenced logic tree, drawn as a circuit; None leaves it as text.
+        """A fenced logic tree, shown as the sheet of the DCS design that makes its
+        signal (sheet_pictures.py); None leaves it as text.
 
-        Sized to the pane as it is now. A drawing that fails for any reason
+        Sized to the pane as it is now. A picture that fails for any reason
         falls back to the text block: the tree is evidence the answer rests on,
         and a bug in the picture must not take it off the screen.
         """
         try:
-            return logic_diagram.chat_html(
-                lines, self._chat.viewport().width() - 40,
+            return sheet_pictures.chat_html(
+                lines, self._dcs_folder, self._chat.viewport().width() - 40,
                 self._chat.devicePixelRatioF())
         except Exception as e:
-            print(f"[logic_diagram] drawing failed, showing text: {e!r}",
+            print(f"[sheet_pictures] drawing failed, showing text: {e!r}",
                   file=sys.stderr)
             return None
 
@@ -1821,8 +1857,6 @@ class ClaudeAssistantWidget(QWidget):
 
     def _on_stop(self) -> None:
         """End the answer now; _on_stopped follows, within about two seconds."""
-        if self._worker is None:
-            return
         self._btn_send.setEnabled(False)
         self._btn_send.setText("Stopping…")
         self._inp_msg.setPlaceholderText("Stopping…")
@@ -1848,6 +1882,7 @@ class ClaudeAssistantWidget(QWidget):
             self._login = subprocess.Popen(
                 [cli, "auth", "login"],
                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            self._worker.standby.dismiss()          # it was started with the account of before
         except FileNotFoundError:
             self._on_auth_status({"state": "no_cli"})
             QMessageBox.warning(
@@ -1881,7 +1916,7 @@ class ClaudeAssistantWidget(QWidget):
 
     def _on_auth_status(self, info: dict):
         """Paint the header badge from one `claude auth status` reply."""
-        state = info.get("state", "unknown")
+        self._auth = state = info.get("state", "unknown")
         if state == "in":
             who = info.get("email") or info.get("authMethod") or "signed in"
             plan = info.get("subscriptionType") or ""
@@ -1925,13 +1960,8 @@ class ClaudeAssistantWidget(QWidget):
             return
 
         self._inp_msg.clear()
-        # Web Ask answers from pages it can cite, and its tool set is the two
-        # web tools only: an attached file has no place in it.
-        # A file made here stays attached for changes to it, which are asked for in
-        # Ask; it is no evidence for a diagnosis or a card.
         self._reread_changed()
-        attached = [] if mode == "web" else [
-            a for a in self._attachments if mode == "chat" or a.source not in self._made]
+        attached = self._attached_for(mode)
         self._open_turn(msg, msg, mode, attached)
         if mode == "web" and self._attachments:
             self._note("📎 Attached files are not used in Web Ask — they stay attached "
@@ -1954,6 +1984,16 @@ class ClaudeAssistantWidget(QWidget):
         self._ask(mode, prompt, attached)
         # Find Docs, Make Report and Check Proposal only put words in front of an Ask.
         self._sync_mode_tiles()
+
+    def _attached_for(self, mode: str) -> list:
+        """The attached files a question in a mode is given.
+
+        Web Ask answers from pages it can cite, and its tool set is the two web tools
+        only: an attached file has no place in it. A file made here stays attached for
+        changes to it, which are asked for in Ask; it is no evidence for a diagnosis or
+        a card."""
+        return [] if mode == "web" else [
+            a for a in self._attachments if mode == "chat" or a.source not in self._made]
 
     def _open_turn(self, shown: str, question: str, mode: str, attached: list, **extra) -> None:
         """Print a question and open its record. extra goes into the history."""
@@ -2016,8 +2056,13 @@ class ClaudeAssistantWidget(QWidget):
         text = (text + "\n" + self._inp_system.text().strip()).strip()
         return text if mode == "web" else self._with_tool_blocks(text, mode)
 
-    def _ask(self, mode: str, prompt: str, attached: list) -> None:
-        """Send a question to the agent, in the conversation its mode belongs to."""
+    def _talk_of(self, mode: str) -> Conversation:
+        """The conversation a question in a mode goes on with."""
+        return self._talks["web" if mode == "web" else "db"]
+
+    def _options_for(self, mode: str, attached: list):
+        """What a question in a mode starts Claude with: instructions, tools, the files it may
+        read, the model, and the session of its conversation."""
         system = self._system_for(mode)
         if mode == "web":
             options = self._web_options(system)
@@ -2028,10 +2073,30 @@ class ClaudeAssistantWidget(QWidget):
             options = make_options(system_prompt=system, db_path=self._db_path,
                                    dcs_folder=self._dcs_folder, read_paths=read,
                                    new_files=mode == "chat")
-        near = self._near_signals(mode)
+        options.resume = self._talk_of(mode).session or None
+        return self._thinking(options)
+
+    def _thinking(self, options):
+        """The options with the model that is chosen, and how much it thinks."""
+        return dataclasses.replace(options, model=self._model, effort=self._effort)
+
+    def _get_ready(self) -> None:
+        """Have a Claude started for the question that is coming (standby.py)."""
+        signing_in = self._login is not None and self._login.poll() is None
+        if self.isVisible() and not (self._working or signing_in or self._auth in ("out", "no_cli")):
+            self._worker.standby.get_ready(
+                self._options_for(self._mode, self._attached_for(self._mode)))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._ahead.start()
+
+    def _ask(self, mode: str, prompt: str, attached: list) -> None:
+        """Send a question to the agent, in the conversation its mode belongs to."""
+        options = self._options_for(mode, attached)
+        look_up = self._look_up(mode)
         self._cut_off = False
-        talk = self._talks["web" if mode == "web" else "db"]
-        self._turn["talk"] = talk
+        talk = self._turn["talk"] = self._talk_of(mode)
         # The page_image command needs Bash, which make_options gives only with
         # a DB or a DCS folder; without one the agent has Read alone.
         zoom = bool(self._db_path or self._dcs_folder)
@@ -2040,25 +2105,27 @@ class ClaudeAssistantWidget(QWidget):
         edits = file_edit.prompt_block(attached) if mode == "chat" else ""
         scripts = zoom and mode == "chat"
         whole = talk.lead(False) + prompt + attachments.prompt_block(
-            attached, zoom, scripts=scripts, made=self._made) + edits + near
+            attached, zoom, scripts=scripts, made=self._made) + edits
         if talk.session:
-            options.resume = talk.session
             prompt = talk.lead(True) + prompt + attachments.prompt_block(
-                attached, zoom, talk.files, scripts, self._made) + edits + near
+                attached, zoom, talk.files, scripts, self._made) + edits
         else:
             prompt = whole
         talk.files.update(a.source for a in attached)
-        self._run_agent(prompt, options, whole, talk)
+        self._run_agent(prompt, options, whole, talk, look_up)
 
-    def _near_signals(self, mode: str) -> str:
-        """The DCS signals nearest to the question, for the agent to start from. None for the
-        web, a list of documents, or an answer gone on with: those words name nothing."""
+    def _look_up(self, mode: str):
+        """What looks up in the DCS logic what the question names, for the user and for the
+        agent to start from (own_lookup.py). None for the web, a list of documents, or an
+        answer gone on with: those words name nothing. A proposal gets the names alone; what
+        it brings about is worked out by running it."""
         question = self._turn["question"]
-        if mode == "web" or self._cut_off or question.startswith(_FIND_DOCS):
-            return ""
+        if not self._signal_map or mode == "web" or self._cut_off or question.startswith(_FIND_DOCS):
+            return None
+        plainly = not question.startswith(_CHECK_PROPOSAL)
         for prefix, _icon in _PREFIX_ICONS:
             question = question.removeprefix(prefix)
-        return near_signals.block(self._signal_map, question, bool(self._logic_table))
+        return functools.partial(own_lookup.look_up, self._dcs_folder, self._signal_map, question, plainly)
 
     def _web_options(self, system: str):
         """Options for web research: the two web tools and nothing else.
@@ -2210,8 +2277,23 @@ class ClaudeAssistantWidget(QWidget):
         self._set_busy(True)
         self._forget_attempt()
         self._ans_start = -1
+        self._asked_from = self._end().position()
         self._append(chat_render.user_turn_html(msg, attached or ())
                      + chat_render.spacer_html(8))
+
+    def _on_looked_up(self, card: str) -> None:
+        """Show what the app has found in the DCS logic by itself, under the question. One
+        longer than the chat is high is read from its beginning."""
+        if self._turn is None:
+            return
+        self._turn["extra"]["card"] = card
+        self._append(card + chat_render.spacer_html(8))
+        question = self._end()
+        question.setPosition(self._asked_from)
+        above = self._chat.cursorRect(question).top()
+        if above < 0:
+            bar = self._chat.verticalScrollBar()
+            bar.setValue(bar.value() + above)
 
     def _forget_attempt(self) -> None:
         self._pieces = []
@@ -2238,22 +2320,16 @@ class ClaudeAssistantWidget(QWidget):
         self._forget_attempt()
 
     def _run_agent(self, prompt: str, options, lost_prompt: str = "",
-                   talk: Conversation | None = None):
+                   talk: Conversation | None = None, look_up=None):
         """Start the agent. talk is the conversation the question belongs to; an
         attempt to reformat an answer, or a report, belongs to none."""
-        options = dataclasses.replace(options, model=self._model, effort=self._effort)
-        self._worker = AgentWorker(prompt, options, lost_prompt,
-                                   functools.partial(logic_fence.filled, folder=self._dcs_folder))
-        self._worker.text_delta.connect(self._on_text_delta)
-        self._worker.text_chunk.connect(self._on_text_chunk)
-        self._worker.tool_call.connect(self._on_tool_call)
-        self._worker.tool_result.connect(self._on_tool_result)
-        if talk is not None:
-            self._worker.session.connect(talk.began)
-        self._worker.done.connect(self._on_done)
-        self._worker.error.connect(self._on_error)
-        self._worker.stopped.connect(self._on_stopped)
-        self._worker.launch()
+        self._told = talk
+        self._worker.ask(prompt, self._thinking(options), lost_prompt,
+                         functools.partial(sheet_pictures.filled, folder=self._dcs_folder), look_up)
+
+    def _on_session(self, session: str) -> None:
+        if self._told is not None:
+            self._told.began(session)
 
     def _mark_answer_start(self):
         """Remember where this answer begins, at the first thing it prints.
@@ -2840,6 +2916,7 @@ class ClaudeAssistantWidget(QWidget):
         """
         turn, self._turn = self._turn, None
         self._sync_mode_tiles()
+        self._ahead.start()
         if turn is None:
             return
         answer = "\n\n".join(turn["parts"]).strip()
@@ -2934,6 +3011,8 @@ class ClaudeAssistantWidget(QWidget):
         self._append(chat_render.user_turn_html(rec.get("question") or "",
                                                 extra.get("attachments") or ())
                      + chat_render.spacer_html(8))
+        if extra.get("card"):
+            self._append(extra["card"] + chat_render.spacer_html(8))
 
         grab = _PANEL_JSON.get(mode)
         text = answer

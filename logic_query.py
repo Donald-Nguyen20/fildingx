@@ -491,9 +491,9 @@ def _open_block(tree: dict, depth: int) -> dict:
 # ── rendering ─────────────────────────────────────────────────────────────
 
 def _render(node: dict, out: list, depth: int = 0) -> None:
-    # Data Brain reads this exact format back to draw the tree as a circuit
-    # (ui/claude_assistant/logic_diagram.py). Change one, change the other: a
-    # line the parser does not know turns the drawing back into plain text.
+    # Data Brain reads this exact format back (ui/claude_assistant/logic_diagram.parse):
+    # the chat to find the signal whose sheet it shows, a file to draw the tree. Change
+    # one, change the other: a line the parser does not know leaves the outline as text.
     neg = "NOT " if node.get("neg") else ""
     kind = node["type"]
     if kind == "gate":

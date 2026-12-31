@@ -352,7 +352,11 @@ class HelpDialog(QDialog):
         <ul>
           <li><b>Select DB</b>: chọn file <code>.db/.sqlite</code> chứa tài liệu kỹ thuật đã index (bảng <code>files</code>/<code>chunks</code> + FTS5).</li>
           <li>App tự nhớ đường dẫn DB đã chọn (lưu vào <code>claude_db.json</code>) — mở app lần sau không cần chọn lại.</li>
-          <li><b>×</b> beside it clears the DB; <b>Select logic</b> picks the folder of DCS logic databases.</li>
+          <li><b>×</b> beside it clears the DB; <b>Select logic</b> picks the folder of DCS logic databases.
+              A question that names a device, a signal or a level is then looked up in the logic at once: the
+              result stands on a card above the answer, and a click on a name there opens the sheet of the
+              DCS design that makes it. Logic in an answer is shown as that sheet too, cut to the part that
+              makes the signal: click it to open the whole sheet and follow its rows.</li>
           <li><b>⚙</b> (top right): extra instructions sent with every question, e.g. "Answer in Vietnamese".
               The gear turns indigo while some are set.</li>
         </ul>
@@ -731,17 +735,18 @@ del install.cmd</pre>
           <li>The DB dropdown: <b>All DBs</b> searches every imported database at once, or pick one by name.</li>
           <li>Type a keyword or a KKS tag → Enter or <b>🔍 Search</b>.</li>
           <li>Tick <b>Latest revision only</b> to hide files that a later revision of the same document supersedes.</li>
-          <li>Double-click a row to open the file; <b>📋 Copy</b> copies the selected file name.</li>
+          <li>Click a row to see where it is on its page, double-click it to open the file;
+              <b>📋 Copy</b> copies the selected file name.</li>
         </ol>
 
         <h3>The result columns</h3>
         <ul>
-          <li><b>File Name</b> — files whose name contains the keyword come first.</li>
+          <li><b>Name</b> — files whose name contains the keyword come first. Hover over it for the
+              file's folder.</li>
           <li><b>Rev</b> — the revision read from the document number, marked <i>(superseded)</i> when a
               later revision of the same document is in the database too.</li>
           <li><b>Pages</b> — the pages (PowerPoint: slides) the keyword was found on. Empty for Word and
               Excel files, which have no pages, and for files that matched by name only.</li>
-          <li><b>Path</b> — relative to the folder the database was built from.</li>
         </ul>
         <p>At most 500 files are shown per database; the count line says so when more matched.</p>
 
@@ -752,14 +757,23 @@ del install.cmd</pre>
         <code>10HAC10-AA001</code>), and the longer tags it begins: <code>10HAC10</code> finds
         <code>10HAC10AA001</code>.</p>
 
-        <h3>The tags on the page shown</h3>
-        <p>Under the preview, the KKS tags on the page it shows are listed by what they are: pumps,
-        valves, temperatures, pressures and so on. Click one to mark it on the page and to see what the
-        lists say about it in <b>Properties</b>. <b>◀</b> at the top of Properties goes back to what you
-        searched; <b>✕ Close</b> closes a card when you searched neither a tag nor a board.</p>
-        <p>The list is only as tall as its tags. The preview above it shows as much of the page around the
-        hit as it has room for — on a list, the rows that follow — and is drawn again to fit when you
-        resize it.</p>
+        <h3>The page window</h3>
+        <p>Click a result and its page opens in a window of its own, with what you searched framed in red.
+        <b>◀ ▶</b> beside <i>Page</i> turn the pages; beside <i>Place</i>, there when it stands in several
+        places, they go from one to the next (<b>F3</b>, <b>Shift+F3</b>). <b>Ctrl + wheel</b> zooms, and
+        the page moves when you drag it. While the window is open, the next row you click, or reach with
+        the arrow keys, shows in it too; <b>Esc</b> closes it. Move it and size it as you like: it comes
+        back the same. Word, Excel and PowerPoint files have no page to show: double-click them.</p>
+        <p>Beside the page, the KKS tags on it are listed by what they are: pumps, valves, temperatures,
+        pressures and so on. Click one to frame it and to see what the lists say about it in
+        <b>Properties</b>. <b>◀</b> at the top of Properties goes back to what you searched;
+        <b>✕ Close</b> closes a card when you searched neither a tag nor a board.</p>
+        <p>A signal listed under <b>Logic in the DCS</b>, and the logic in <b>Properties</b>, open the
+        sheet of the DCS design that makes the signal, in a window of its own, the signal marked in
+        orange. A row at either edge of the sheet goes to the sheet it comes from or goes to, as on the
+        printed sheet (a menu asks which when there are several); <b>◀ ▶</b> go back and forth, and a
+        right-click on a row shows its signal in <b>Properties</b>. <b>Ctrl + wheel</b> zooms, and the
+        sheet moves when you drag it.</p>
 
         <h3>A switchboard: what it feeds</h3>
         <p>Search a board's code (<code>10BFD01</code>) or name (<code>MCC-STG-1B</code>) and

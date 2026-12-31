@@ -21,10 +21,12 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushBut
 
 from core import feed_pumps, mills, proposal_case
 from core.proposal_case import NAMES, STATE_RANGE, Case, CaseError
-from ui.claude_assistant import logic_diagram, proposal_html, trend_chart
+from ui.claude_assistant import proposal_html, trend_chart
 from ui.claude_assistant.proposal_steps import StepRow
+from ui.logic_sheet import LogicSheetWindow
 
 _ROW_H = 34
+_READING_SHEET = "Reading the sheet…"
 
 
 class _CheckJob(QThread):
@@ -53,24 +55,6 @@ class _CheckJob(QThread):
             self.done.emit(seq, None, [], {}, f"The check failed: {type(exc).__name__}: {exc}")
         else:
             self.done.emit(seq, result, losses, where, "")
-
-
-class _LogicJob(QThread):
-    """The logic behind a signal, as the outline logic_diagram draws."""
-    done = Signal(int, str, str)            # sequence number, outline, error
-
-    def __init__(self, seq: int, folder: str, ref: str):
-        super().__init__()
-        self._args = seq, folder, ref
-
-    def run(self):
-        seq, folder, ref = self._args
-        try:
-            import logic_query
-            tree = logic_query.cmd_tree(folder, ref).get("tree") or ""
-            self.done.emit(seq, tree, "" if tree else "nothing on its sheet produces it")
-        except Exception as exc:                        # noqa: BLE001 -- told in the window
-            self.done.emit(seq, "", str(exc) or type(exc).__name__)
 
 
 _STYLE = """
@@ -110,7 +94,8 @@ class ProposalDialog(QDialog):
         self.setObjectName("proposalDialog")
         self.setStyleSheet(_STYLE)
         self._folder, self._where, self._rows = dcs_folder, {}, []
-        self._seq = self._logic_seq = 0
+        self._seq = 0
+        self._sheet_window = None           # the DCS logic sheet a line's sheet opens
         self._start = ""                    # the plant the check running was given, in words
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
@@ -350,22 +335,20 @@ class ProposalDialog(QDialog):
     # ── the logic behind a line ──────────────────────────────────────────────
 
     def _on_link(self, url) -> None:
+        """A line's sheet: the sheet of the DCS design that makes its signal, marked, in a
+        window of its own where a row at an edge leads to the next sheet."""
         signal = url.toString().removeprefix(proposal_html.SCHEME)
         ref = self._where.get(int(signal), ("",))[0] if signal.isdigit() else ""
         if not ref:
             return
-        self._logic_seq += 1
-        self.lbl_status.setText("Reading the logic…")
-        job = _LogicJob(self._logic_seq, self._folder, ref)
-        job.done.connect(self._on_logic)
-        trend_chart.start(job)
+        if self._sheet_window is None:
+            # A child of this window, which is modal: another would get no clicks.
+            self._sheet_window = LogicSheetWindow(self, properties=False)
+            self._sheet_window.settled.connect(self._sheet_shown)
+        if not self._sheet_window.isVisible():
+            self.lbl_status.setText(_READING_SHEET)
+        self._sheet_window.show_signal(self._folder, ref, bring_up=True)
 
-    def _on_logic(self, seq: int, tree: str, error: str) -> None:
-        if seq != self._logic_seq:
-            return
-        diagrams = logic_diagram.parse(tree) if tree else []
-        if not diagrams:
-            self.lbl_status.setText("No logic to draw: " + (error or "the outline could not be read"))
-            return
-        self.lbl_status.setText("")
-        logic_diagram.show_viewer(self, diagrams[0], tree)
+    def _sheet_shown(self) -> None:
+        if self.lbl_status.text() == _READING_SHEET:
+            self.lbl_status.setText("")

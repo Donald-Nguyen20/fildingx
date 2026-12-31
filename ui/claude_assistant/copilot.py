@@ -300,7 +300,7 @@ def build_page_block(db_path: str) -> str:
     The DB carries each document's text, and for a drawing or a scan that text
     is what OCR read off it -- the words without the drawing. This lets the
     agent look at the page when the text falls short. The Read tool it needs
-    is given to every DB mode, gated to the pictures (agent.read_gate).
+    is given to every DB mode, gated to the pictures (agent.ReadGate).
 
     Returns '' when no DB is set, so callers can concatenate unconditionally.
     """

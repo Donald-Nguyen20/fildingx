@@ -10,14 +10,17 @@ mode's list now goes into both.
 Neither list touches the tools of the account's connectors. Claude Code brings in
 every one the user has on claude.ai -- Google Docs, Sheets, BigQuery, a search
 engine -- and here they could write, or carry plant data out, with nobody asked.
-strict_mcp_config leaves them out, and tools_gate refuses whatever is not on the
+strict_mcp_config leaves them out, and ToolsGate refuses whatever is not on the
 mode's list, wherever it came from.
+
+Two sets of options are equal when they start the same Claude: standby.py goes by it.
 """
 from __future__ import annotations
 
 import hashlib
 import os
 import subprocess
+from dataclasses import dataclass
 from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
@@ -108,18 +111,18 @@ def make_options(
     # for its queries is not also handed a file browser. An explicit
     # allowed_tools is taken as written -- that is how Web Ask stays on the two
     # web tools whatever else is loaded.
-    gates: list[Any] = [HookMatcher(hooks=[tools_gate(tools)])]     # `tools` as it ends up
+    gates: list[Any] = [HookMatcher(hooks=[ToolsGate(tools)])]     # `tools` as it ends up
     if "Bash" in tools:
-        gates.append(HookMatcher(matcher="Bash", hooks=[bash_gate()]))
+        gates.append(HookMatcher(matcher="Bash", hooks=[BashGate()]))
     if (allowed_tools is None and (db_path or dcs_folder or read_paths)
             and "Read" not in tools):
         tools.append("Read")
         gates.append(HookMatcher(
-            matcher="Read", hooks=[read_gate(list(read_paths), [DATABRAIN_SCRATCH])]))
+            matcher="Read", hooks=[ReadGate(list(read_paths), [DATABRAIN_SCRATCH])]))
     if new_files and "Bash" in tools:
         os.makedirs(DATABRAIN_WORK, exist_ok=True)
         tools += ["Write", "Edit"]
-        gates.append(HookMatcher(matcher="Write|Edit", hooks=[write_gate(DATABRAIN_WORK)]))
+        gates.append(HookMatcher(matcher="Write|Edit", hooks=[WriteGate(DATABRAIN_WORK)]))
 
     return ClaudeAgentOptions(
         system_prompt=_system_prompt(
@@ -152,77 +155,85 @@ def _inside(path: str, folder: str) -> bool:
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
-def _denied(reason: str) -> Any:
-    return {"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason,
-    }}
-
-
-def tools_gate(tools: list[str]):
-    """A PreToolUse hook that refuses every tool not in `tools`."""
-    async def gate(input_data: Any, _tool_use_id: Any, _context: Any) -> Any:
-        name = str(input_data.get("tool_name") or "")
-        return {} if name in tools else _denied(_TOOL_DENIED % (name, ", ".join(tools)))
-
-    return gate
-
-
-def bash_gate():
-    """A PreToolUse hook that lets Bash run the app's helpers and nothing else."""
-    from paths import HELPERS
-    known = ", ".join(sorted(s[:-3] for s in HELPERS.values()))
-
-    async def gate(input_data: Any, _tool_use_id: Any, _context: Any) -> Any:
-        why = shell_gate.refusal(str((input_data.get("tool_input") or {}).get("command") or ""))
-        return _denied(_BASH_DENIED % (why, known)) if why else {}
-
-    return gate
-
-
-def write_gate(folder: str):
-    """A PreToolUse hook that lets Write and Edit change files in one folder."""
-    root = _norm(folder)
-
-    async def gate(input_data: Any, _tool_use_id: Any, _context: Any) -> Any:
-        raw = str((input_data.get("tool_input") or {}).get("file_path") or "")
-        # "x.py:stream" names a hidden part of a file; a drive's colon is the only one.
-        plain = raw and os.path.isabs(raw) and ":" not in os.path.splitdrive(raw)[1]
-        if plain and _inside(_norm(raw), root):
-            return {}
-        return _denied(_WRITE_DENIED % folder)
-
-    return gate
-
-
-def read_gate(files: list[str], folders: list[str]):
-    """A PreToolUse hook that lets Read open only `files` and what is inside `folders`.
+class _Gate:
+    """A PreToolUse hook: it refuses a call for the reason refusal() gives.
 
     A hook, because nothing else holds under bypassPermissions: the SDK's
     can_use_tool callback is consulted only for calls that would have prompted,
-    and in this mode none do.
+    and in this mode none do. An object and not a function made inside another,
+    so that two that let the same through are equal."""
+
+    def refusal(self, call: dict) -> str:
+        """Why the call is refused, "" when it is let through."""
+        raise NotImplementedError
+
+    async def __call__(self, call: Any, _tool_use_id: Any, _context: Any) -> Any:
+        why = self.refusal(call)
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": why,
+        }} if why else {}
+
+
+@dataclass
+class ToolsGate(_Gate):
+    """Refuses every tool not in `tools`."""
+    tools: list[str]
+
+    def refusal(self, call: dict) -> str:
+        name = str(call.get("tool_name") or "")
+        return "" if name in self.tools else _TOOL_DENIED % (name, ", ".join(self.tools))
+
+
+@dataclass
+class BashGate(_Gate):
+    """Lets Bash run the app's helpers and nothing else."""
+
+    def refusal(self, call: dict) -> str:
+        from paths import HELPERS
+        why = shell_gate.refusal(str((call.get("tool_input") or {}).get("command") or ""))
+        return _BASH_DENIED % (why, ", ".join(sorted(s[:-3] for s in HELPERS.values()))) if why else ""
+
+
+@dataclass
+class WriteGate(_Gate):
+    """Lets Write and Edit change files in one folder."""
+    folder: str
+
+    def refusal(self, call: dict) -> str:
+        raw = str((call.get("tool_input") or {}).get("file_path") or "")
+        # "x.py:stream" names a hidden part of a file; a drive's colon is the only one.
+        plain = raw and os.path.isabs(raw) and ":" not in os.path.splitdrive(raw)[1]
+        return "" if plain and _inside(_norm(raw), _norm(self.folder)) else _WRITE_DENIED % self.folder
+
+
+@dataclass
+class ReadGate(_Gate):
+    """Lets Read open only `files` and what is inside `folders`.
 
     One more place is let through: Claude Code parks a tool result too long for
     the reply in its own session folder (~/.claude/projects/<project>/<session>/
     tool-results/) and reads it back from there. A large DB query lands there,
     and denying it would cut the agent off from its own query's answer.
     """
-    allowed_files = {_norm(p) for p in files}
-    allowed_dirs = [_norm(d) for d in folders]
-    projects = _norm(os.path.join(os.path.expanduser("~"), ".claude", "projects"))
+    files: list[str]
+    folders: list[str]
 
-    async def gate(input_data: Any, _tool_use_id: Any, _context: Any) -> Any:
-        raw = str((input_data.get("tool_input") or {}).get("file_path") or "")
-        base = input_data.get("cwd") or os.getcwd()
+    def __post_init__(self):
+        self._files = {_norm(p) for p in self.files}
+        self._folders = [_norm(d) for d in self.folders]
+        self._projects = _norm(os.path.join(os.path.expanduser("~"), ".claude", "projects"))
+
+    def refusal(self, call: dict) -> str:
+        raw = str((call.get("tool_input") or {}).get("file_path") or "")
+        base = call.get("cwd") or os.getcwd()
         path = _norm(raw if os.path.isabs(raw) else os.path.join(base, raw))
-        if path in allowed_files or any(_inside(path, d) for d in allowed_dirs):
-            return {}
-        session = str(input_data.get("session_id") or "").lower()
+        if path in self._files or any(_inside(path, d) for d in self._folders):
+            return ""
+        session = str(call.get("session_id") or "").lower()
         parts = path.split(os.sep)
-        if (_inside(path, projects) and "tool-results" in parts
+        if (_inside(path, self._projects) and "tool-results" in parts
                 and (not session or session in parts)):
-            return {}
-        return _denied(_READ_DENIED)
-
-    return gate
+            return ""
+        return _READ_DENIED

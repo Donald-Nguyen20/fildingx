@@ -227,3 +227,7 @@ query_ecc.py
 *.pdf
 ui/dcs_logic/macro_catalog.json
 ui/dcs_logic/macro_manual.json
+# The drawings of the vendor's logic symbols, copied from T_Designer_Lite/core: kept
+# off the public repo until the user says otherwise. Without it the logic sheet
+# window draws boxes.
+ui/dcs_logic/symbol_shapes.json

@@ -51,7 +51,7 @@ _DIVIDER = 60           # a page of fewer words announces the sheet behind it
 _OWN_MAX, _RELATED_MAX = 3, 2
 _PAGES_MAX = 10         # pages shown of one sheet
 _SCORED_MAX = 60        # pages looked at in a document the tag is not on
-_IMAGE_WIDTH = 1000     # px; the panel shows it narrower, the preview draws the page anew
+_IMAGE_WIDTH = 1000     # px; the panel shows it narrower, a click opens the page itself
 
 
 class Sheet(NamedTuple):
@@ -213,7 +213,7 @@ def _sheet(conn, db_path: str, base: str, tag: str, found: tuple, cited: bool):
         for spot in locate(db_path, full, path, tag, ", ".join(map(str, pages))):
             boxes[spot.page] = boxes.get(spot.page, ()) + tuple(spot.rects)
         spots = tuple(Spot(p, boxes.get(p, ()), bool(boxes.get(p))) for p in pages)
-        image = render(full, spots[0], whole=True)
+        image = render(full, spots[0])
     return Sheet(tag, name, path, spots, _picture(image))
 
 

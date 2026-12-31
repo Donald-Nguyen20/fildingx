@@ -3,8 +3,8 @@ core/cited_place.py -- the place in a document that a citation rests on.
 
 Data Brain's answers cite a document, usually its page, and carry the words they
 rest on (ui/claude_assistant/citations.py). find() turns that into a page and the
-boxes to draw on it; picture() draws the page. Qt-free; callers hold
-hit_preview.FITZ_LOCK round both, since PyMuPDF does not take two threads.
+boxes to draw on it. Qt-free; callers hold hit_preview.FITZ_LOCK round it, since
+PyMuPDF does not take two threads.
 
 The words decide over the page number: an answer that says p. 21 for words
 standing on p. 22 is shown p. 22, and Place.cited says what it had claimed. With
@@ -27,13 +27,10 @@ except ImportError:                  # run as a script from inside core/
 # of it in one run, and never fewer than three words, is still the quote.
 MIN_RUN, MIN_SHARE = 3, 0.5
 MAX_PAGES = 6           # pages tried for one quote
-MAX_PX = 5000           # long side of the picture; about 70 MB on screen
-MAX_DPI = 400
 
 
 class Place(NamedTuple):
     page: int           # 1-based
-    pages: int          # in the document
     rects: tuple        # ((x0, y0, x1, y1), ...) as fractions of the page
     what: str           # "words" | "tags" | "": what the boxes are round
     cited: int          # the page the answer named, 0 for none
@@ -129,7 +126,7 @@ def find(db_path: str, file_id: int, abs_path: str, page: int = 0,
             return read[no]
 
         def place(no, rects, what):
-            return Place(no, count, tuple(rects), what, page, not words_of(no))
+            return Place(no, tuple(rects), what, page, not words_of(no))
 
         guess = 0           # holds the words, though not together: better than page 1
         for tokens in quotes:
@@ -156,18 +153,6 @@ def find(db_path: str, file_id: int, abs_path: str, page: int = 0,
         no = min(max(no, 1), count)
         rects = _tag_rects(conn, file_id, no, words_of(no), tags)
         return place(no, rects, "tags" if rects else "")
-
-
-def picture(abs_path: str, page: int, px_per_pt: float) -> tuple:
-    """(rgb bytes, width, height, page width in points, page height) of a page,
-    drawn at px_per_pt or as near as MAX_PX and MAX_DPI let it."""
-    import fitz
-    with fitz.open(abs_path) as pdf:
-        sheet = pdf[min(max(page, 1), len(pdf)) - 1]
-        w, h = sheet.rect.width, sheet.rect.height
-        zoom = min(px_per_pt, MAX_DPI / 72, MAX_PX / max(w, h, 1))
-        pix = sheet.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-        return pix.samples, pix.width, pix.height, w, h
 
 
 def is_pdf(path: str) -> bool:

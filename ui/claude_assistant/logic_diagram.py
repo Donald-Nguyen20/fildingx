@@ -1,18 +1,23 @@
-"""ui/claude_assistant/logic_diagram.py — a condition tree, drawn as a circuit.
+"""ui/claude_assistant/logic_diagram.py — a condition tree, drawn as a circuit, for a file.
 
 `logic_query.py tree` prints the logic behind a signal as an indented outline,
 and an answer holds that outline inside a ``` fence, where logic_fence.py put it
 or the agent pasted it. As text it is a nest of AND / OR / NOT lines up to a
 dozen levels deep, and the reader has to count indentation to see which input
-feeds which gate. This module reads the outline back and draws it the way the
+feeds which gate. This module reads the outline back (`parse`, which
+logic_fence.py and sheet_pictures.py read it with too) and draws it the way the
 plant's own logic sheets are drawn: inputs down the left, gates in columns, the
 signal on the right.
+
+It draws for the files Data Brain makes (logic_image.py), and only there. The chat
+shows the sheet of the DCS design that makes the signal (sheet_pictures.py), and DB
+Search opens that sheet (ui/logic_sheet.py): until 2026-12-31 both drew this circuit,
+and the user asked to see the logic as the design software draws it instead.
 
 The outline is the only input: an answer, its history and its exports keep the
 text `logic_query._render` printed, so that text is the contract. Anything
 that does not parse line for line -- an outline the agent tidied, a fence that
-holds SQL -- returns None, and chat_render draws the plain code block it always
-drew.
+holds SQL -- returns None.
 
 The drawing shows everything the outline says, with three liberties, all
 lossless:
@@ -26,25 +31,19 @@ lossless:
 
 A signal that comes straight out of a DCS block (a sequence step, an alarm) is
 drawn as that block: a box with its name, and the pin each input goes to. The
-outline does not say what the block does with them, and the drawing's legend
-says so.
+outline does not say what the block does with them.
 
-The same drawing goes into the files Data Brain makes (logic_image.py), laid out for a
-page instead of a window (`Page`): captions wrap, a pass-through block that does nothing
-is left out, there is no legend -- the file says it in its own language -- and a tree too
-big for the page is cut at a named gate and drawn in parts (`for_page`). Until 2026-12-26
-a report held the outline itself, in a grey box nobody could read.
+It is laid out for a page (`Page`): captions wrap, a pass-through block that does
+nothing is left out, there is no legend -- the file says it in its own language -- and a
+tree too big for the page is cut at a named gate and drawn in parts (`for_page`). Until
+2026-12-26 a report held the outline itself, in a grey box nobody could read.
 
 Parsing is Qt-free. Layout and painting need a QGuiApplication for the fonts.
 """
 from __future__ import annotations
 
-import base64
 import re
-from collections import OrderedDict
 from dataclasses import dataclass, field
-
-LINK_SCHEME = "logic:"
 
 # ── reading the outline ─────────────────────────────────────────────────────
 #
@@ -1207,171 +1206,3 @@ def png_bytes(img) -> bytes:
     img.save(buf, "PNG")
     buf.close()
     return data.data()
-
-
-# ── in the chat ─────────────────────────────────────────────────────────────
-
-# Diagrams already shown, so a click can open one large. Bounded: a long session
-# should not keep every tree it ever drew.
-_SHOWN: "OrderedDict[int, tuple[Diagram, str]]" = OrderedDict()
-_SHOWN_MAX = 200
-_next_id = [0]
-
-# Below this the labels stop being readable; a wider diagram then overflows
-# the pane and is still one click away from full size.
-MIN_SCALE = 0.6
-
-
-def _remember(d: Diagram, source: str) -> int:
-    _next_id[0] += 1
-    _SHOWN[_next_id[0]] = (d, source)
-    while len(_SHOWN) > _SHOWN_MAX:
-        _SHOWN.popitem(last=False)
-    return _next_id[0]
-
-
-def lookup(href: str):
-    """(Diagram, outline text) behind a ``logic:`` link, or None."""
-    try:
-        return _SHOWN.get(int(href[len(LINK_SCHEME):]))
-    except ValueError:
-        return None
-
-
-def chat_html(lines: list[str], max_width: float, dpr: float) -> str | None:
-    """HTML for a fenced block, if it is a logic tree; None leaves it as text."""
-    source = plain("\n".join(lines))
-    diagrams = parse(source)
-    if not diagrams:
-        return None
-    parts = []
-    for d in diagrams:
-        F = _Fonts()
-        width = _Layout(d, F).width
-        scale = max(MIN_SCALE, min(1.0, max_width / width)) if max_width > 0 else 1.0
-        img, w, h = render(d, scale, dpr)
-        data = base64.b64encode(png_bytes(img)).decode("ascii")
-        parts.append(
-            f'<p style="margin:6px 0 2px 0"><a href="{LINK_SCHEME}{_remember(d, source)}">'
-            f'<img src="data:image/png;base64,{data}" width="{int(w)}" height="{int(h)}">'
-            f'</a></p>')
-    parts.append(
-        '<p style="color:#94a3b8;font-size:11px;margin:0 0 6px 0">'
-        'Drawn from the DCS logic. Click the diagram to enlarge it, or to '
-        'copy it as text.</p>')
-    return "".join(parts)
-
-
-# ── the large view ──────────────────────────────────────────────────────────
-
-def open_viewer(parent, href: str) -> bool:
-    """Open the diagram behind a ``logic:`` link in its own window."""
-    found = lookup(href)
-    if found is None:
-        return False
-    show_viewer(parent, *found)
-    return True
-
-
-def show_viewer(parent, diagram: Diagram, source: str) -> None:
-    """Open diagram in its own window; source is the outline it was read
-    from, for "Copy tree as text". DB Search calls this for a DCS signal."""
-    viewer = _Viewer(parent, diagram, source)
-    viewer.show()
-    viewer.raise_()
-
-
-def _viewer_class():
-    from PySide6.QtCore import QEvent, Qt
-    from PySide6.QtGui import QGuiApplication, QPixmap
-    from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
-                                   QScrollArea, QVBoxLayout)
-
-    class Viewer(QDialog):
-        ZOOMS = (0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 2.5)
-
-        def __init__(self, parent, diagram: Diagram, source: str):
-            super().__init__(parent)
-            self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            self.setWindowTitle("Logic — %s" % (diagram.title or "signal"))
-            self._d, self._source = diagram, source
-            self._zoom = 1.0
-            self._img = None
-
-            lay = QVBoxLayout(self)
-            bar = QHBoxLayout()
-            for caption, slot in (("−", lambda: self._step(-1)),
-                                  ("+", lambda: self._step(1)),
-                                  ("Actual size", lambda: self._set_zoom(1.0)),
-                                  ("Copy image", self._copy_image),
-                                  ("Copy tree as text", self._copy_text)):
-                b = QPushButton(caption)
-                b.clicked.connect(slot)
-                if caption in ("−", "+"):
-                    b.setFixedWidth(34)
-                bar.addWidget(b)
-            self._zoom_lbl = QLabel()
-            bar.addWidget(self._zoom_lbl)
-            bar.addStretch(1)
-            hint = QLabel("Ctrl + wheel to zoom")
-            hint.setStyleSheet("color:#64748b")
-            bar.addWidget(hint)
-            lay.addLayout(bar)
-
-            self._pic = QLabel()
-            self._pic.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            self._scroll = QScrollArea()
-            self._scroll.setWidget(self._pic)
-            self._scroll.setWidgetResizable(False)
-            self._scroll.setStyleSheet("QScrollArea { background:#f8fafc; }")
-            self._scroll.viewport().installEventFilter(self)
-            lay.addWidget(self._scroll, 1)
-
-            self._set_zoom(1.0)
-            screen = QGuiApplication.primaryScreen().availableGeometry()
-            size = self._pic.size()
-            self.resize(min(size.width() + 60, int(screen.width() * 0.9)),
-                        min(size.height() + 110, int(screen.height() * 0.85)))
-
-        def _set_zoom(self, z: float) -> None:
-            self._zoom = z
-            dpr = self.devicePixelRatioF()
-            self._img, w, h = render(self._d, z, dpr)
-            pix = QPixmap.fromImage(self._img)
-            self._pic.setPixmap(pix)
-            self._pic.resize(int(w), int(h))
-            self._zoom_lbl.setText("%d%%" % round(z * 100))
-
-        def _step(self, direction: int) -> None:
-            zs = self.ZOOMS
-            i = min(range(len(zs)), key=lambda k: abs(zs[k] - self._zoom))
-            i = max(0, min(len(zs) - 1, i + direction))
-            self._set_zoom(zs[i])
-
-        def _copy_image(self) -> None:
-            if self._img is not None:
-                QGuiApplication.clipboard().setImage(self._img)
-
-        def _copy_text(self) -> None:
-            QGuiApplication.clipboard().setText(self._source)
-
-        def eventFilter(self, obj, event):
-            if (event.type() == QEvent.Type.Wheel
-                    and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
-                self._step(1 if event.angleDelta().y() > 0 else -1)
-                return True
-            return super().eventFilter(obj, event)
-
-    return Viewer
-
-
-class _ViewerFactory:
-    _cls = None
-
-    def __call__(self, *args):
-        if self._cls is None:
-            self._cls = _viewer_class()
-        return self._cls(*args)
-
-
-_Viewer = _ViewerFactory()

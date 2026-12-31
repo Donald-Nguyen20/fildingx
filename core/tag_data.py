@@ -1,7 +1,7 @@
 """
 core/tag_data.py — what the plant's lists say about one KKS tag.
 
-DB Search shows it beside the preview when the search is a whole tag: for a
+DB Search shows it beside the results when the search is a whole tag: for a
 measurement its set points, for a valve its size and type, for a motor its
 power, for a machine an equipment list gives its capacity. Nothing here is typed in by hand or guessed: every value is a cell of a
 list document in the database -- a set point list, a motor list, a valve list,

@@ -7,22 +7,18 @@ database without those tables (one from the old create_index2.1, or from
 Create DB before pages, revisions and KKS tags were indexed) is not searched
 in part: the tab says it needs rebuilding and offers to drop it from the list.
 
-Selecting a result shows, beside the list, the part of its page where the
-keyword is, boxed in red (core/hit_preview.py), drawn off the UI thread and
-shaped like the panel so it fills it; a resize draws it again to the new
-shape once it stops. Ctrl+wheel zooms it about the mouse, and draws it again
-finer once the wheel stops. Under it, the KKS tags on the page shown
-(core/page_tags.py), the list only as tall as they are: a click marks one and
-shows its card in Properties.
+A click on a result opens its page in a window of its own, the keyword framed in
+red (ui/hit_viewer.py), as a citation opens in Data Brain; while that window is
+open it goes along as the arrow keys move through the list. A DCS signal's logic
+opens in its window the same way. A double-click opens the file itself.
 
-Properties, beside the preview, shows what the lists say about a searched
-KKS tag (core/tag_data.py and the modules it calls), or what a searched
-switchboard feeds (core/board_loads.py). A tag clicked there or under the
-preview shows its own card, and ◀ goes back to what was searched.
+Properties, beside the list, shows what the lists say about a searched KKS tag
+(core/tag_data.py and the modules it calls), or what a searched switchboard feeds
+(core/board_loads.py). A tag clicked there or beside a page shows its own card, and
+◀ goes back to what was searched; a page number opens that page.
 """
 import collections
 import html
-import math
 import os
 import json
 import re
@@ -33,15 +29,16 @@ from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
     QLineEdit, QTreeWidget, QTreeWidgetItem, QFileDialog,
     QMessageBox, QApplication, QLabel, QCheckBox, QStyledItemDelegate,
-    QSplitter, QScrollArea, QTextBrowser,
+    QSplitter, QTextBrowser, QToolTip,
 )
-from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QRect, QSize, QThread, Signal
-from PySide6.QtGui import QAction, QColor, QImage, QPainter, QPixmap, QTextDocument
+from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QRect, QThread, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QImage, QTextDocument
 
 import paths
 from core import (board_loads, doc_category, doc_source, fts_search, hit_preview, kks,
-                  page_tags, tag_data, tag_dcs, tag_measures, tag_sheets)
+                  tag_data, tag_dcs, tag_measures, tag_sheets)
 from ui import logic_panel, themes
+from ui.hit_viewer import Hit, HitViewer
 from ui.hud_widgets import qss_hud_metal_header_feel, qss_white_results
 
 _DB_LIST_FILE = paths.DB_LIST_FILE
@@ -70,11 +67,16 @@ _COLUMNS = ["Name", "System", "Rev", "Pages"]
 _COL_REV = _COLUMNS.index("Rev")
 _COL_PAGES = _COLUMNS.index("Pages")
 _COL_WIDTHS = {0: 460, 1: 80, 2: 110}   # starting widths; Pages takes the rest
+_NAME_SHARE = 5         # Name gets this part of a wide screen, where that is more
+
+_SPLIT = 5, 2           # the results and Properties share the tab's width so
+_NAMES_SEEN = 240       # of the results' width, left beside the page window
+_PAGE_MIN = 1000        # and the least width it is given so
 
 # Pages sorts by how many pages carry the keyword -- the document that mentions
 # it most -- rather than by the text "1–7, 9" (which would compare "1" with "3").
 _PAGE_COUNT_ROLE = Qt.UserRole + 2
-# The _Hit a row shows, for the preview.
+# The _Hit a row shows.
 _HIT_ROLE = Qt.UserRole + 3
 # The DCS signal a row of the "Logic in the DCS" group shows (logic_query's
 # find result: name, cpu, sheet, ref).
@@ -86,22 +88,6 @@ _GROUP_ALL_OPEN = 60
 # Signals of the DCS logic listed for one search; a name as short as "PUMP"
 # would otherwise list thousands.
 _DCS_LIMIT = 60
-# The preview's caption; amber, readable on the light and the dark themes, when
-# the page is shown whole because the hit could not be marked on it.
-_CAPTION_PLAIN = "font-size: 12px;"
-_CAPTION_UNMARKED = "font-size: 12px; font-weight: 600; color: #D97706;"
-# Ctrl+wheel zooms the preview about the mouse, 25% a notch, from 6 notches
-# out (a quarter of the panel's width) to 9 in (about 7.5 times it); counting
-# notches rather than multiplying keeps the way back to the panel's width exact.
-# Once the wheel stops, a picture shown larger than its pixels is drawn again
-# finer, so a drawing's letters come out sharp rather than blurred.
-_ZOOM_STEP = 1.25
-_ZOOM_NOTCHES = (-6, 9)
-_SHARPEN_MS = 250
-# The part of a page drawn round a hit is shaped like the panel; when the
-# panel changes shape -- a splitter dragged, the tag list under it fitted to
-# another page's tags -- it is drawn again once the resizing stops.
-_RESHAPE_MS = 150
 _DIGITS = re.compile(r"(\d+)")
 
 # A file that holds every word of the keyword, but not together, is listed
@@ -310,68 +296,6 @@ def _connect_ro(db_path: str) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 
 
-def _absolute_path(db_path: str, relative_path: str):
-    """Where a result's file is on disk -- the database's BASE_PATH joined to
-    the path stored for it -- or None when the database has no BASE_PATH."""
-    conn = _connect_ro(db_path)
-    try:
-        row = conn.execute("SELECT path FROM files WHERE name = 'BASE_PATH'").fetchone()
-    finally:
-        conn.close()
-    return os.path.join(row[0], relative_path) if row else None
-
-
-def _at_page(spots: list, page: int) -> tuple:
-    """(spots, index of the first on page): an unmarked spot, the page shown
-    whole, goes first when none is on it."""
-    at = next((i for i, s in enumerate(spots) if s.page == page), None)
-    if at is None:
-        return [hit_preview.Spot(page, (), False)] + list(spots), 0
-    return spots, at
-
-
-class _PreviewJob(QThread):
-    """Finds a result's spots and draws one of them, off the UI thread: the
-    page has to be opened, and a large drawing takes a moment to read. With
-    page, the first spot on that page is drawn: a tag's other places may be
-    on other pages, which ◀ ▶ then reach. room, the panel's size, shapes the
-    part of the page drawn round a spot like the panel (hit_preview._crop)."""
-    # seq, spots or None, index, (rgb, w, h) or error, the scale it was drawn
-    # at, the room it was shaped for
-    done = Signal(int, object, int, object, float, object)
-
-    def __init__(self, seq: int, hit, query: str, spots=None, index: int = 0,
-                 whole: bool = False, scale: float = 1.0, page: int = 0, room=None):
-        super().__init__()
-        self.seq, self.hit, self.query = seq, hit, query
-        self.spots, self.index, self.whole, self.scale = spots, index, whole, scale
-        self.page, self.room = page, room
-
-    def run(self):
-        try:
-            path = _absolute_path(self.hit.db, self.hit.path)
-            if not path or not os.path.exists(path):
-                raise FileNotFoundError(path or self.hit.path)
-            with hit_preview.FITZ_LOCK:
-                spots = self.spots
-                if spots is None:
-                    spots = hit_preview.locate(self.hit.db, path, self.hit.path, self.query,
-                                               self.hit.pages, self.hit.loose)
-                    if self.page:
-                        spots, self.index = _at_page(spots, self.page)
-                spot = spots[self.index]
-                if self.whole:                  # every place on the page, not just this one
-                    spot = spot._replace(rects=tuple(
-                        r for s in spots if s.page == spot.page for r in s.rects))
-                image = hit_preview.render(path, spot, self.whole, self.scale, self.room)
-            self.done.emit(self.seq, spots, self.index, image, self.scale, self.room)
-        except FileNotFoundError as e:
-            self.done.emit(self.seq, None, 0, f"File not found: {e}", self.scale, self.room)
-        except Exception as e:
-            self.done.emit(self.seq, None, 0, f"No preview: {type(e).__name__}: {e}",
-                           self.scale, self.room)
-
-
 def _dcs_folder() -> str:
     """The folder of DCS logic databases Data Brain was given (claude_db.json),
     or "" when none is set or it is gone."""
@@ -401,24 +325,6 @@ class _DcsFind(QThread):
         except Exception:
             found = []
         self.done.emit(self.seq, found)
-
-
-class _DcsTree(QThread):
-    """The logic behind one DCS signal, as the outline logic_query tree prints
-    and ui/claude_assistant/logic_diagram.py draws."""
-    done = Signal(int, object, object, str)   # seq, signal, outline or None, error
-
-    def __init__(self, seq: int, folder: str, signal: dict):
-        super().__init__()
-        self.seq, self.folder, self.signal = seq, folder, signal
-
-    def run(self):
-        try:
-            import logic_query
-            tree = logic_query.cmd_tree(self.folder, self.signal["ref"]).get("tree") or ""
-            self.done.emit(self.seq, self.signal, tree, "")
-        except Exception as e:
-            self.done.emit(self.seq, self.signal, None, f"{type(e).__name__}: {e}")
 
 
 class _TagCardJob(QThread):
@@ -530,23 +436,6 @@ class _BoardJob(QThread):
         self.done.emit(self.seq, boards, "; ".join(errors))
 
 
-class _PageTagsJob(QThread):
-    """The KKS tags on the page the preview shows (core/page_tags.py), off
-    the UI thread: a drawing book's file holds many."""
-    done = Signal(int, object)           # seq, PageTags or None
-
-    def __init__(self, seq: int, db: str, path: str, page: int):
-        super().__init__()
-        self.seq, self.db, self.path, self.page = seq, db, path, page
-
-    def run(self):
-        try:
-            found = page_tags.find(self.db, self.path, self.page)
-        except Exception:
-            found = None                # the page is still shown; its list is not
-        self.done.emit(self.seq, found)
-
-
 def _show_html(browser: QTextBrowser, page: str) -> None:
     """Show page, its links in the blue that reads on the theme's own page colour."""
     browser.document().setDefaultStyleSheet(f"a {{ color: {themes.chrome()['nb_blue']} }}")
@@ -590,89 +479,6 @@ class _PropsView(QTextBrowser):
             return picture.scaledToWidth(round(self.picture_width() * self.devicePixelRatioF()),
                                          Qt.SmoothTransformation)
         return super().loadResource(kind, url)
-
-
-class _PreviewCanvas(QWidget):
-    """The preview's picture, painted at whatever size the zoom asks for.
-    Zooming changes the size it is painted at, not the pixmap, so a page shown
-    eight times larger costs no more memory -- only the part in view is drawn.
-    Centred across when narrower than the panel.
-
-    When it is larger than the panel, the left button drags it about (an open
-    hand shows it can). panned says the user moved the view."""
-    panned = Signal()
-
-    def __init__(self, scroll: QScrollArea):
-        super().__init__()
-        self._scroll = scroll
-        self._pixmap = None
-        self._drawn = None                  # the pixmap, shrunk ahead when shown smaller
-        self._shown = QSize()
-        self._grab = None                   # (mouse on screen, scroll x, scroll y) at the press
-
-    def set_picture(self, pixmap, shown: QSize, room: QSize):
-        """Paint pixmap (None: nothing) at size shown, in a panel of size room."""
-        self._pixmap, self._shown = pixmap, QSize(shown)
-        # Shrunk ahead with a smooth scale: painting a large pixmap small in one
-        # step skips pixels, and the thin lines of a drawing break up.
-        self._drawn = (pixmap.scaled(shown, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-                       if pixmap is not None and shown.width() < pixmap.width() else pixmap)
-        self.resize(room.expandedTo(shown) if pixmap is not None else room)
-        if pixmap is None:
-            self._grab = None
-        self._show_hand()
-        self.update()
-
-    def _pannable(self) -> bool:
-        view = self._scroll.viewport()
-        return self._pixmap is not None and (self.width() > view.width()
-                                             or self.height() > view.height())
-
-    def _show_hand(self):
-        if self._grab is not None:
-            self.setCursor(Qt.ClosedHandCursor)
-        elif self._pannable():
-            self.setCursor(Qt.OpenHandCursor)
-        else:
-            self.unsetCursor()
-
-    # The mouse is followed on screen: the canvas itself moves as it scrolls.
-    def mousePressEvent(self, event):
-        if event.button() != Qt.LeftButton or not self._pannable():
-            event.ignore()
-            return
-        self._grab = (event.globalPosition().toPoint(),
-                      self._scroll.horizontalScrollBar().value(),
-                      self._scroll.verticalScrollBar().value())
-        self._show_hand()
-
-    def mouseMoveEvent(self, event):
-        if self._grab is None:
-            event.ignore()
-            return
-        start, x, y = self._grab
-        moved = event.globalPosition().toPoint() - start
-        self._scroll.horizontalScrollBar().setValue(x - moved.x())
-        self._scroll.verticalScrollBar().setValue(y - moved.y())
-        self.panned.emit()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self._grab is not None:
-            self._grab = None
-            self._show_hand()
-        else:
-            event.ignore()
-
-    def picture_rect(self) -> QRect:
-        return QRect(max(0, (self.width() - self._shown.width()) // 2), 0,
-                     self._shown.width(), self._shown.height())
-
-    def paintEvent(self, event):
-        if self._drawn is None:
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        painter.drawPixmap(self.picture_rect(), self._drawn)
 
 
 def _missing_parts(conn: sqlite3.Connection) -> list:
@@ -855,14 +661,19 @@ class IndexSearchWidget(QWidget):
         self._no_embed_reported: set = set()   # databases without a semantic index
         self._last_keyword = ""
         self._last_semantic = False
-        # The DCS signals found for the last search, the search they belong to,
-        # the threads still running, and the diagram on show: (ref, Diagram,
-        # outline). open_logic is a signal double-clicked before it was drawn.
+        # The DCS signals found for the last search, the search they belong to
+        # and the threads still running.
         self._last_dcs: list = []
         self._dcs_seq = 0
         self._dcs_jobs: list = []
-        self._logic_shown = None
-        self._open_logic = None
+        # The windows a row opens, each used again for the next: a result's page
+        # and the sheet that makes a signal (ui/logic_sheet.py). open_soon opens
+        # the page once a click is not a double one.
+        self._viewer = None
+        self._sheet_window = None
+        self._open_soon = QTimer(self)
+        self._open_soon.setSingleShot(True)
+        self._open_soon.timeout.connect(lambda: self._viewer.bring_up())
         # The Properties panel: the tag whose card it shows (the one searched,
         # or one clicked since), its cards once read ([(db, Card)], None while
         # reading), the rows its links point at, and the hit made for the link
@@ -900,50 +711,11 @@ class IndexSearchWidget(QWidget):
         self._measures_on = False           # the tag is a machine, so they are looked for
         self._measures_all = False          # every one shown, not the first few
         self._measure_rows: list = []       # (db, Row, tag to box) the links point at
-        self._linked = None                 # the _Hit of a page opened from the panel
-        self._linked_sheet = False          # ... which is a data sheet's
         self._props_width = 0               # the width they were last drawn at
         self._props_timer = QTimer(self)    # the sheets are drawn again at a new width
         self._props_timer.setSingleShot(True)
         self._props_timer.setInterval(150)
         self._props_timer.timeout.connect(self._refit_props)
-        # The preview: a running job, at most one waiting (the latest asked
-        # for -- keyboard scrolling skips the rows in between), and what the
-        # panel shows. seq tells a stale answer from the one wanted. query is
-        # what is marked: the keyword, or a tag clicked or linked to.
-        self._preview_jobs: list = []
-        self._preview_next = None
-        self._preview_seq = 0
-        self._preview_hit = None
-        self._preview_query = ""
-        # The tags on the page shown: (db, path, page) they are of, and
-        # page_tags.PageTags once read.
-        self._tags_seq = 0
-        self._tags_key = None
-        self._page_tags = None
-        self._spots: list = []
-        self._spot_index = 0
-        self._preview_pixmap = None
-        # Zoom, in wheel notches from the panel's width. scale is how much
-        # finer than first drawn the pixmap is, and scale_cap the finest the
-        # renderer gave. zoom_aim: (mouse, place on the picture) the wheel is
-        # zooming about, until the mouse moves or the user scrolls.
-        self._preview_base = QSize()            # the picture's size as first drawn
-        self._preview_notches = 0.0
-        self._zoom_aim = None
-        self._preview_scale = 1.0
-        self._scale_cap = math.inf
-        self._sharpen_timer = QTimer(self)
-        self._sharpen_timer.setSingleShot(True)
-        self._sharpen_timer.setInterval(_SHARPEN_MS)
-        self._sharpen_timer.timeout.connect(self._sharpen_preview)
-        # The panel's size the picture was shaped for; it is drawn again to the
-        # new shape once a resize of the panel stops.
-        self._preview_room = None
-        self._reshape_timer = QTimer(self)
-        self._reshape_timer.setSingleShot(True)
-        self._reshape_timer.setInterval(_RESHAPE_MS)
-        self._reshape_timer.timeout.connect(self._reshape_preview)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -993,7 +765,7 @@ class IndexSearchWidget(QWidget):
             "Group the results by what each document is for: P&ID, piping, logic,\n"
             "instruments & control, manuals, equipment, electrical, tests, layout.\n"
             "With a DCS folder set in Data Brain, the DCS signals whose name holds\n"
-            "the keyword come too; click one to draw its logic.\n"
+            "the keyword come too; click one to see its logic.\n"
             "Off: one list, closest match first.")
         self.chk_group.setChecked(_saved_flag(_GROUP_KEY))
 
@@ -1033,7 +805,8 @@ class IndexSearchWidget(QWidget):
         self.result_table.setHeaderLabels(_COLUMNS)
         head = self.result_table.headerItem()
         sort_tip = "\nClick to sort; click again to reverse."
-        head.setToolTip(0, "Double-click to open; hover for the file's path" + sort_tip)
+        head.setToolTip(0, "Click to see where it is on its page; double-click to open the file;\n"
+                           "hover for the file's path" + sort_tip)
         head.setToolTip(1, "System code" + sort_tip)
         head.setToolTip(_COL_REV, "Revision, marked when a later one of the same "
                                   "document is indexed" + sort_tip)
@@ -1047,64 +820,7 @@ class IndexSearchWidget(QWidget):
         header.setStretchLastSection(True)
         for col, width in _COL_WIDTHS.items():
             header.resizeSection(col, width)
-
-        # ── Preview: where the keyword is on the selected result's page ──
-        self.preview = QWidget()
-        pv = QVBoxLayout(self.preview)
-        pv.setContentsMargins(0, 0, 0, 0)
-        pv.setSpacing(4)
-        bar = QHBoxLayout()
-        self.lbl_preview = QLabel("")
-        self.lbl_preview.setWordWrap(True)
-        self.lbl_preview.setStyleSheet(_CAPTION_PLAIN)
-        self.btn_prev_spot = QPushButton("◀")
-        self.btn_next_spot = QPushButton("▶")
-        # As tall as the toolbar's buttons: the themes pad a button by 8 px top
-        # and bottom and 14 px each side, which cut the text off at 28 px.
-        for b, tip in ((self.btn_prev_spot, "Previous place"), (self.btn_next_spot, "Next place")):
-            b.setFixedSize(46, 38)
-            b.setToolTip(tip)
-        self.btn_whole = QPushButton("Whole page")
-        self.btn_whole.setCheckable(True)
-        self.btn_whole.setFixedHeight(38)
-        self.btn_whole.setToolTip("Show the whole page, every place marked")
-        bar.addWidget(self.lbl_preview, 1)
-        bar.addWidget(self.btn_prev_spot)
-        bar.addWidget(self.btn_next_spot)
-        bar.addWidget(self.btn_whole)
-        self.preview_scroll = QScrollArea()
-        # Sized by _fit_preview, not the scroll area.
-        self.preview_image = _PreviewCanvas(self.preview_scroll)
-        self.preview_image.setToolTip(
-            "Double-click to open the file; Ctrl+wheel to zoom; drag to move it")
-        self.preview_scroll.setWidget(self.preview_image)
-        # The user moving the view ends a zoom's aim: actionTriggered is the
-        # scroll bars moved by wheel, drag or keys (setValue does not emit it).
-        for scroll_bar in (self.preview_scroll.horizontalScrollBar(),
-                           self.preview_scroll.verticalScrollBar()):
-            scroll_bar.actionTriggered.connect(lambda _action: setattr(self, "_zoom_aim", None))
-        self.preview_image.panned.connect(lambda: setattr(self, "_zoom_aim", None))
-        pv.addLayout(bar)
-        pv.addWidget(self.preview_scroll, 1)
-        self.preview_scroll.viewport().installEventFilter(self)
-        self.preview_image.installEventFilter(self)
-        self._clear_preview()
-
-        # ── Under it, the KKS tags on the page shown, by what they are; a
-        # click marks one and shows its card. Hidden when the page has none,
-        # and only as tall as its tags (_fit_page_tags): a window made taller
-        # gives the room to the page ──
-        self.page_tags = QTextBrowser()
-        self.page_tags.setOpenLinks(False)
-        self.page_tags.anchorClicked.connect(self._on_page_tag)
-        self.page_tags.setVisible(False)
-        self.preview_split = QSplitter(Qt.Vertical)
-        self.preview_split.addWidget(self.preview)
-        self.preview_split.addWidget(self.page_tags)
-        self.preview_split.setStretchFactor(0, 1)
-        self.preview_split.setStretchFactor(1, 0)
-        self.preview_split.setChildrenCollapsible(False)
-        self.preview_split.setSizes([600, 200])
+        header.resizeSection(0, max(_COL_WIDTHS[0], self.screen().size().width() // _NAME_SHARE))
 
         # ── Properties: what the lists say about a KKS tag, and its data
         # sheets, or what a switchboard feeds; shown only when there is one ──
@@ -1116,12 +832,10 @@ class IndexSearchWidget(QWidget):
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.addWidget(self.result_table)
-        self.splitter.addWidget(self.preview_split)
         self.splitter.addWidget(self.props)
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 2)
-        self.splitter.setStretchFactor(2, 2)
-        self.splitter.setSizes([620, 460, 380])
+        for i, share in enumerate(_SPLIT):
+            self.splitter.setStretchFactor(i, share)
+        self.splitter.setSizes([200 * share for share in _SPLIT])
 
         main_layout.addLayout(h_layout)
         main_layout.addWidget(self.lbl_semantic_hint)
@@ -1135,11 +849,10 @@ class IndexSearchWidget(QWidget):
         self.chk_group.toggled.connect(self._on_group_toggled)
         self.copy_name_btn.clicked.connect(self._copy_name)
         self.result_table.itemDoubleClicked.connect(self._open_file)
+        self.result_table.itemClicked.connect(self._on_click)
         self.result_table.currentItemChanged.connect(
-            lambda current, _previous: self._preview_item(current))
-        self.btn_prev_spot.clicked.connect(lambda: self._step_spot(-1))
-        self.btn_next_spot.clicked.connect(lambda: self._step_spot(1))
-        self.btn_whole.toggled.connect(lambda _checked: self._render_spot())
+            lambda current, _previous: self._on_current(current))
+        self.result_table.installEventFilter(self)
 
     # ── private ──────────────────────────────────────────────────
 
@@ -1164,7 +877,6 @@ class IndexSearchWidget(QWidget):
                 stack.extend(item.child(i) for i in range(item.childCount()))
         table.header().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         table.setSortingEnabled(True)
-        self._preview_item(None)
 
     def _stripe_rows(self):
         """Alternate row colours on a light results page only. No theme sets the
@@ -1190,36 +902,18 @@ class IndexSearchWidget(QWidget):
 
     def eventFilter(self, obj, event):
         """The ✕ in the database list: hover turns it red, a click on it takes
-        that database off the list instead of selecting it. Also the preview:
-        it is fitted to the panel's width, and drawn again to its new shape
-        once a resize stops; Ctrl+wheel zooms it, and a double-click opens the
-        file; and the data sheets in Properties, fitted to its width."""
-        scroll = getattr(self, "preview_scroll", None)   # filters run before it is built
-        if scroll is not None and obj is scroll.viewport() and event.type() == QEvent.Resize:
-            self._fit_preview(*(self._zoom_aim or ()))   # a scroll bar coming or going too
-            self._reshape_timer.start()
-            return False
-        if scroll is not None and event.type() == QEvent.Wheel and \
-                obj in (scroll.viewport(), self.preview_image) and \
-                event.modifiers() & Qt.ControlModifier:
-            pos = event.position().toPoint()
-            if obj is self.preview_image:
-                pos = self.preview_image.mapTo(scroll.viewport(), pos)
-            self._zoom_preview(event.angleDelta().y(), pos)
-            return True
-        if obj is getattr(self, "preview_image", None) and \
-                event.type() == QEvent.MouseButtonDblClick:
-            hit = self._preview_hit             # a list page opened from Properties, too
+        that database off the list instead of selecting it. Also the results' keys,
+        Enter to open a row's window and Esc to close it, and the data sheets in
+        Properties, fitted to its width."""
+        if obj is getattr(self, "result_table", None) and event.type() == QEvent.KeyPress:
             item = self.result_table.currentItem()
-            shown = self._logic_shown           # a drawing, from a row or from Properties
-            if shown is not None and self._preview_pixmap is not None:
-                from ui.claude_assistant import logic_diagram
-                logic_diagram.show_viewer(self, shown[1], shown[2])
-            elif hit is not None:
-                self._open_path(hit.db, hit.path)
-            elif item is not None:
-                self._open_file(item, 0)
-            return True
+            if event.key() in (Qt.Key_Return, Qt.Key_Enter) and item is not None:
+                if self._show_item(item):
+                    self._viewer.bring_up()
+                return True
+            if event.key() == Qt.Key_Escape and self._page_open():
+                self._viewer.close()
+                return True
         if obj is getattr(self, "props", None) and event.type() == QEvent.Resize:
             self._props_timer.start()           # its sheets are fitted to its width
             return False
@@ -1458,60 +1152,105 @@ class IndexSearchWidget(QWidget):
         item = _Row([sig.get("name") or "", cpu, "", f"sheet {sheet}"])
         item.setData(0, _LOGIC_ROLE, sig)
         item.setToolTip(0, f"Controller {cpu}, sheet {sheet}\n{sig.get('ref')}\n"
-                           "Click to draw the logic behind it; double-click to open it large.")
+                           "Click to see the logic behind it.")
         return item
 
-    def _preview_logic(self, sig: dict):
-        """Draw the logic behind a DCS signal in the preview panel."""
-        self._hide_page_tags()
-        folder = _dcs_folder()
-        if not folder:
-            self._clear_preview("No DCS folder is set in Data Brain any more.")
-            return
-        self._clear_preview(f"Drawing the logic behind {sig.get('name')}…")
-        self._logic_shown = None
-        self._start_job(_DcsTree(self._preview_seq, folder, sig), self._on_logic_tree)
+    # ── The windows a row opens ──────────────────────────────────
 
-    def _on_logic_tree(self, seq: int, sig: dict, tree, error: str):
-        if seq != self._preview_seq:
-            return                              # the selection has moved on
-        name = sig.get("name")
-        if not tree:
-            self._clear_preview(f"No logic to draw for {name}: " + (
-                error or "nothing on its sheet produces it - it is an input "
-                         "or comes from another sheet."))
+    def _on_current(self, item):
+        """Another row is selected: a signal's card shows in Properties, and a window
+        that is open goes along with the arrow keys. The mouse says what it wants when
+        its button is let go (_on_click)."""
+        self._open_soon.stop()
+        if item is None:
             return
-        try:
-            from ui.claude_assistant import logic_diagram
-            diagrams = logic_diagram.parse(tree)
-        except Exception:                       # Data Brain's package failed to load
-            logic_diagram, diagrams = None, None
-        if not diagrams:
-            lines = tree.splitlines()
-            self._clear_preview(f"{name} - the logic could not be drawn; as text:\n"
-                                + "\n".join(lines[:14]) + ("\n…" if len(lines) > 14 else ""))
+        sig = item.data(0, _LOGIC_ROLE)
+        if sig is not None:
+            self._logic_panel.show_found(_dcs_folder(), sig["ref"])
+        if not QApplication.mouseButtons():
+            self._show_item(item, opening=False)
+
+    def _on_click(self, item, _column: int):
+        """A click opens the row's window. One not open yet waits until the click cannot be
+        the first of two: it would open under the mouse, and take the second."""
+        if self._show_item(item) and not self._viewer.isVisible():
+            self._open_soon.start(QApplication.doubleClickInterval())
+
+    def _show_item(self, item, opening: bool = True) -> bool:
+        """Turn a window to a row: a result's page with the keyword framed, or a signal's
+        logic; without opening, only one that is open. True when the page window has been
+        given a page, for the caller to bring it up."""
+        sig, hit = item.data(0, _LOGIC_ROLE), item.data(0, _HIT_ROLE)
+        if sig is not None:
+            self._draw_logic(sig, opening)
+        if hit is None or not opening and not self._page_open():
+            return False
+        ext = os.path.splitext(hit.path)[1].lower()
+        if ext not in hit_preview.PDF + hit_preview.IMAGES:
+            if opening:
+                QToolTip.showText(QCursor.pos(), f"No page to show of {ext or 'this'} files: "
+                                                 "double-click to open it.", self.result_table)
+            return False
+        self._page_window().show_hit(Hit(
+            hit.db, hit.path, self._last_keyword, hit.pages, hit.loose,
+            unmarked="a meaning match has no single place to frame" if self._last_semantic else "",
+            superseded=(hit.revision or "") if hit.superseded else None))
+        return True
+
+    def _page_window(self) -> HitViewer:
+        if self._viewer is None:
+            # A child of the main window, or the theme's stylesheet repaints it.
+            self._viewer = HitViewer(self.window())
+            self._viewer.tag_clicked.connect(self._show_card)
+            self._stand(self._viewer)
+        return self._viewer
+
+    def _stand(self, window):
+        """Put the page window over the results: clear of Properties, which is read along
+        with the page, of the names the results begin with and of the search line above
+        them. Where there is no room for that it opens in the middle, as any window does."""
+        area, corner = self.screen().availableGeometry(), self.splitter.mapToGlobal(QPoint())
+        edge = corner.x() + self.splitter.width() * _SPLIT[0] // sum(_SPLIT) - 16   # for its border
+        width = min(max(window.width(), area.width() // 2), edge - corner.x() - _NAMES_SEEN)
+        if width >= _PAGE_MIN:
+            lowest = area.bottom() - window.height() - 40                           # and its title
+            window.resize(width, window.height())
+            window.move(edge - width, max(area.y(), min(corner.y(), lowest)))
+
+    def _page_open(self) -> bool:
+        return self._viewer is not None and self._viewer.isVisible()
+
+    def _logic_open(self) -> bool:
+        return self._sheet_window is not None and self._sheet_window.isVisible()
+
+    def _sheet(self):
+        """The window a signal's sheet shows in, made the first time; None when its module
+        cannot be loaded, which is told."""
+        if self._sheet_window is None:
+            try:
+                from ui.logic_sheet import LogicSheetWindow
+            except Exception as e:              # noqa: BLE001 -- a broken install
+                QMessageBox.warning(self, "DCS logic", f"The logic sheet window could not be loaded: {e}")
+                return None
+            # A child of the main window, as the page window is, or the theme's stylesheet repaints it.
+            self._sheet_window = LogicSheetWindow(self.window())
+            self._sheet_window.card.connect(lambda ref: self._logic_panel.show_found(_dcs_folder(), ref))
+            self._sheet_window.settled.connect(self.unsetCursor)
+            self._stand(self._sheet_window)
+        return self._sheet_window
+
+    def _draw_logic(self, sig: dict, opening: bool = True):
+        """Show the sheet that makes a DCS signal, the signal marked on it; without opening,
+        only in a window that is open."""
+        folder = _dcs_folder()
+        if not folder or not sig.get("ref") or not opening and not self._logic_open():
             return
-        diagram = diagrams[0]
-        image, _w, _h = logic_diagram.render(diagram, 1.0, 2.0)
-        image.setDevicePixelRatio(1.0)
-        # A white page under the drawing, which is transparent: the panel is
-        # dark under most themes.
-        page = QImage(image.size(), QImage.Format_RGB32)
-        page.fill(Qt.white)
-        painter = QPainter(page)
-        painter.drawImage(0, 0, image)
-        painter.end()
-        self._preview_pixmap = QPixmap.fromImage(page)
-        self._preview_base = self._preview_pixmap.size()
-        self._preview_notches, self._zoom_aim = 0.0, None
-        self._preview_scale, self._scale_cap = 1.0, math.inf
-        self._fit_preview()
-        self._logic_shown = (sig.get("ref"), diagram, tree)
-        self.lbl_preview.setText(f"{name} - {sig.get('cpu')}, sheet {sig.get('sheet')}. "
-                                 "Ctrl+wheel to zoom; double-click to open it large.")
-        if self._open_logic == sig.get("ref"):
-            self._open_logic = None
-            logic_diagram.show_viewer(self, diagram, tree)
+        window = self._sheet()
+        if window is None:
+            return
+        if opening and not window.isVisible():
+            self.setCursor(Qt.BusyCursor)       # it opens once drawn, a second the first time
+        window.show_signal(folder, sig["ref"], sig.get("name") or "", bring_up=opening)
 
     # ── Properties ───────────────────────────────────────────────
 
@@ -1540,7 +1279,6 @@ class IndexSearchWidget(QWidget):
                 if self._logic_on:
                     self._start_job(_TagLogicJob(self._card_seq, folder, tag), self._on_logic)
         self._render_props()
-        self._render_page_tags()            # the tag shown is marked in the page's list
 
     def _stash_card(self):
         """Keep the card shown for the rest of the search, once all of it is in."""
@@ -1587,15 +1325,10 @@ class IndexSearchWidget(QWidget):
         trail = self._logic_panel.trail
         return trail[-1] if trail else self._logic_view if self._card_tag else None
 
-    def _draw_signal(self, signal, name: str):
-        """Draw the logic of a signal named in Properties in the preview."""
+    def _draw_signal(self, signal, name: str, opening: bool):
+        """Draw the logic of a signal named in Properties."""
         cpu, _, sheet = signal.sheet.partition(" ")
-        self._draw_logic({"name": name, "ref": signal.ref, "cpu": cpu, "sheet": sheet})
-
-    def _draw_logic(self, sig: dict):
-        self._preview_seq += 1
-        self._preview_next, self._open_logic, self._linked = None, None, None
-        self._preview_logic(sig)
+        self._draw_logic({"name": name, "ref": signal.ref, "cpu": cpu, "sheet": sheet}, opening)
 
     def _on_sheets(self, seq: int, sheets: list):
         if seq != self._card_seq:
@@ -1649,7 +1382,7 @@ class IndexSearchWidget(QWidget):
         return f"<p style='margin:0'><a href='back:'>{html.escape(label)}</a></p>"
 
     def _go(self, db: str, row, box: str, text: str) -> str:
-        """A link that opens row's page in the preview with box marked on it."""
+        """A link that opens row's page with box framed on it."""
         self._go_rows.append((db, row, box))
         tip = html.escape(_list_title(row.doc), quote=True)
         return f"<a href='go:{len(self._go_rows) - 1}' title='{tip}'>{html.escape(text)}</a>"
@@ -1762,7 +1495,7 @@ class IndexSearchWidget(QWidget):
     def _logic_html(self) -> str:
         """The DCS logic of the tag: what stops, inhibits or starts a motor,
         opens or closes a valve, a measurement's alarm settings and limits. A
-        click draws the logic in the preview."""
+        click draws the logic."""
         if not self._logic_on:
             return ""
         esc = html.escape
@@ -1782,8 +1515,7 @@ class IndexSearchWidget(QWidget):
             ink = ("#DC2626" if c.label.startswith("Forced") else
                    "#D97706" if "inhibited" in c.label or c.label.startswith("DCS alarm") else "")
             style = f" style='color:{ink}'" if ink else ""
-            link = (f"<a href='dcs:{i}' title='Draw the logic in the preview'>logic</a>"
-                    if c.ref else "")
+            link = f"<a href='dcs:{i}' title='Draw the logic'>logic</a>" if c.ref else ""
             rows.append(f"<tr><td{style}><b>{esc(c.label)}</b></td>"
                         f"<td>{esc(c.text)}<br>{muted(f'{c.cpu}, sheet {c.sheet}')}</td>"
                         f"<td align='right'>{link}</td></tr>")
@@ -1848,7 +1580,7 @@ class IndexSearchWidget(QWidget):
                 "<table width='100%' cellspacing='0' cellpadding='4'>" + "".join(rows) + "</table>")
 
     def _sheets_html(self) -> str:
-        """The first page of each data sheet; a click opens it in the preview."""
+        """The first page of each data sheet; a click opens it."""
         if not self._sheets:
             # Said while they are looked for; nothing when there are none.
             return (f"<p><span style='color:{_LOOSE_INK}'>Looking for data sheets…</span></p>"
@@ -1918,10 +1650,10 @@ class IndexSearchWidget(QWidget):
         return "".join(out)
 
     def _on_props_link(self, url):
-        """A value's page, a data sheet, a board's or a load's row: show it in
-        the preview, the tag boxed, whether or not the document is among the
-        results. A load's tag shows its card; ◀ goes back to what was searched.
-        What a link of the logic does, ui/logic_panel.py says."""
+        """A value's page, a data sheet, a board's or a load's row: open it, the
+        tag framed, whether or not the document is among the results. A load's
+        tag shows its card; ◀ goes back to what was searched. What a link of the
+        logic does, ui/logic_panel.py says."""
         kind, _, number = url.toString().partition(":")
         if kind == "back":
             if not self._logic_panel.back():
@@ -1937,7 +1669,8 @@ class IndexSearchWidget(QWidget):
                 db, load = self._board_loads[int(number)]
             except (ValueError, IndexError):
                 return
-            self._open_row(db, load.rows[0], load.tag)
+            if self._page_open():               # the card is what was asked for
+                self._open_row(db, load.rows[0], load.tag)
             self._show_card(load.tag)
             return
         if kind == "more":
@@ -1964,29 +1697,13 @@ class IndexSearchWidget(QWidget):
         self._open_row(db, source, box, kind == "sheet")
 
     def _open_row(self, db: str, source, box: str, is_sheet: bool = False):
-        """Show a list row's page, or a data sheet, in the preview, box marked:
-        on the row's own page, though the tag may have a place on another."""
+        """Open a list row's page, or a data sheet's first, box framed on it: on that
+        page, though the tag may have a place on another."""
         page = source.spots[0].page if is_sheet else source.page
-        hit = _Hit(source.doc, source.path, ".pdf", "", 0, None, 0, db, "", False, str(page))
-        self._preview_seq += 1
-        self._preview_next, self._open_logic = None, None
-        self._leave_page_tags(hit)
-        self._clear_preview(f"Opening page {page} of {_list_title(source.doc)}…")
-        self._preview_hit, self._linked, self._linked_sheet = hit, hit, is_sheet
-        self._preview_query = box
-        self._queue_preview(_PreviewJob(self._preview_seq, hit, box,
-                                        list(source.spots) if is_sheet else None,
-                                        whole=self._whole(), page=0 if is_sheet else page,
-                                        room=self._crop_room()))
-
-    def _on_sheet(self) -> bool:
-        """Whether the preview holds a data sheet opened from the panel; ◀ ▶
-        then turn its pages."""
-        return self._linked_sheet and self._preview_hit is not None \
-            and self._preview_hit is self._linked
-
-    def _whole(self) -> bool:
-        return self.btn_whole.isChecked() or self._on_sheet()
+        window = self._page_window()
+        window.show_hit(Hit(db, source.path, box, str(page), page=page, spots=tuple(
+            s for s in source.spots if s.marked) or tuple(source.spots[:1]) if is_sheet else ()))
+        window.bring_up()
 
     def _on_mode_changed(self):
         semantic_mode = self.mode_selector.currentData() == "semantic"
@@ -2090,23 +1807,15 @@ class IndexSearchWidget(QWidget):
             self.lbl_count.setText("Select a file first.")
 
     def _open_file(self, item: QTreeWidgetItem, _column: int):
-        sig = item.data(0, _LOGIC_ROLE)
-        if sig is not None:
-            shown = self._logic_shown
-            if shown is not None and shown[0] == sig.get("ref"):
-                from ui.claude_assistant import logic_diagram
-                logic_diagram.show_viewer(self, shown[1], shown[2])
-            else:
-                self._open_logic = sig.get("ref")   # opened once it is drawn
-            return
+        self._open_soon.stop()                  # two clicks: the file, not its page
         db_path = item.data(0, Qt.UserRole)
         if not db_path:
-            return  # a group's header: nothing to open
+            return  # a group's header, or a signal: the first click drew it
         self._open_path(db_path, item.data(0, _PATH_ROLE))
 
     def _open_path(self, db_path: str, relative_path: str):
         try:
-            abs_path = _absolute_path(db_path, relative_path)
+            abs_path = hit_preview.absolute_path(db_path, relative_path)
             if abs_path:
                 if os.path.exists(abs_path):
                     os.startfile(abs_path)
@@ -2116,328 +1825,6 @@ class IndexSearchWidget(QWidget):
                 QMessageBox.warning(self, "Error", "BASE_PATH not found in database.")
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to open file: {e}")
-
-    # ── Preview ──────────────────────────────────────────────────
-
-    def _clear_preview(self, text: str = "Select a result to see where the keyword is "
-                                         "on its page."):
-        self._preview_hit, self._spots, self._spot_index = None, [], 0
-        self._preview_pixmap, self._zoom_aim = None, None
-        self._logic_shown, self._preview_room = None, None
-        self._sharpen_timer.stop()
-        self._reshape_timer.stop()
-        self._fit_preview()
-        self.lbl_preview.setStyleSheet(_CAPTION_PLAIN)
-        self.lbl_preview.setText(text)
-        self.btn_prev_spot.setEnabled(False)
-        self.btn_next_spot.setEnabled(False)
-        self.btn_whole.setEnabled(False)
-
-    def _preview_item(self, item):
-        """Show where the keyword is on the page of the row just selected."""
-        self._preview_seq += 1                  # whatever is still drawing is stale now
-        self._preview_next = None               # and so is whatever was waiting
-        self._open_logic = None
-        sig = item.data(0, _LOGIC_ROLE) if item is not None else None
-        if sig is not None:
-            self._preview_logic(sig)
-            self._logic_panel.show_found(_dcs_folder(), sig["ref"])
-            return
-        hit = item.data(0, _HIT_ROLE) if item is not None else None
-        if hit is None:                         # nothing selected, or a group header
-            self._clear_preview()
-            self._hide_page_tags()
-            return
-        ext = os.path.splitext(hit.path)[1].lower()
-        if ext not in hit_preview.PDF + hit_preview.IMAGES:
-            self._clear_preview(f"No preview for {ext or 'this'} files - double-click to open.")
-            self._hide_page_tags()
-            return
-        self._leave_page_tags(hit)
-        self._clear_preview("Finding the keyword on the page…")
-        self._preview_hit, self._preview_query = hit, self._last_keyword
-        self._queue_preview(_PreviewJob(self._preview_seq, hit, self._last_keyword,
-                                        whole=self.btn_whole.isChecked(),
-                                        room=self._crop_room()))
-
-    def _step_spot(self, step: int):
-        if len(self._spots) > 1:
-            self._spot_index = (self._spot_index + step) % len(self._spots)
-            self._render_spot()
-
-    def _render_spot(self):
-        """Draw the current spot again: another place, Whole page toggled, or
-        the panel's new shape."""
-        if self._preview_hit is None or not self._spots:
-            return
-        self._preview_seq += 1
-        self._queue_preview(_PreviewJob(self._preview_seq, self._preview_hit,
-                                        self._preview_query, self._spots,
-                                        self._spot_index, self._whole(),
-                                        room=self._crop_room()))
-
-    def _crop_room(self) -> tuple:
-        """The (width, height) a crop is shaped for: the panel as it is without
-        scroll bars, less the margin _preview_shown keeps."""
-        size = self.preview_scroll.maximumViewportSize()
-        return (size.width() - 4, size.height() - 4)
-
-    def _reshape_preview(self):
-        """Once a resize of the panel stops, draw the crop again shaped like
-        the panel, so it fills it again. Not a whole page, which has no more
-        to show, nor a view zoomed in, which keeps its zoom."""
-        room = self._preview_room
-        if room is None or self._preview_pixmap is None or self._preview_hit is None \
-                or not self._spots or self._whole() or self._preview_notches \
-                or not self._spots[self._spot_index].marked:
-            return
-        now = self._crop_room()
-        if abs(now[0] - room[0]) > 4 or abs(now[1] - room[1]) > 4:
-            self._render_spot()
-
-    def _queue_preview(self, job: _PreviewJob):
-        """Start job, or keep it as the next one while another runs. PyMuPDF
-        is used from one thread at a time."""
-        self._preview_jobs = [j for j in self._preview_jobs if not j.isFinished()]
-        if self._preview_jobs:
-            self._preview_next = job
-            return
-        job.done.connect(self._on_preview)
-        job.finished.connect(self._on_preview_job_finished)
-        self._preview_jobs.append(job)
-        job.start()
-
-    def _on_preview_job_finished(self):
-        job, self._preview_next = self._preview_next, None
-        if job is not None:
-            QTimer.singleShot(0, lambda: self._queue_preview(job))
-
-    def _on_preview(self, seq: int, spots, index: int, image, scale: float, room):
-        if seq != self._preview_seq:
-            return                              # the selection has moved on
-        if spots is None:
-            hit = self._preview_hit
-            self._clear_preview(str(image))
-            self._preview_hit = hit
-            self._hide_page_tags()
-            return
-        self._spots, self._spot_index = spots, index
-        data, w, h = image
-        pixmap = QPixmap.fromImage(QImage(data, w, h, 3 * w, QImage.Format_RGB888).copy())
-        if scale > 1 and self._preview_pixmap is not None:
-            # The same picture drawn finer for the zoom: same place, same size.
-            self._preview_scale = w / self._preview_base.width()
-            if self._preview_scale < scale * 0.97:      # the renderer's limit
-                self._scale_cap = self._preview_scale
-            self._preview_pixmap = pixmap
-            self._fit_preview()
-            return
-        self._preview_pixmap = pixmap
-        self._preview_base = pixmap.size()
-        self._preview_room = room               # drawn finer later, the same part
-        self._preview_notches, self._zoom_aim = 0.0, None
-        self._preview_scale, self._scale_cap = 1.0, math.inf
-        self._fit_preview()
-        self.btn_prev_spot.setEnabled(len(spots) > 1)
-        self.btn_next_spot.setEnabled(len(spots) > 1)
-        self.btn_whole.setEnabled(not self._on_sheet())     # always whole
-        # A page shown unmarked looks like a fault unless the reason stands out.
-        self.lbl_preview.setStyleSheet(_CAPTION_PLAIN if spots[index].marked or self._on_sheet()
-                                       else _CAPTION_UNMARKED)
-        caption = self._caption(spots[index], index, len(spots))
-        if self._linked is not None and self._preview_hit is self._linked:
-            # Not the row selected: say whose page it is.
-            caption = f"{_list_title(self._linked.name)} - {caption}"
-        elif self._preview_query != self._last_keyword:
-            caption = f"{self._preview_query} - {caption}"      # a tag clicked under it
-        self.lbl_preview.setText(caption)
-        hit = self._preview_hit
-        self._update_page_tags(hit.db, hit.path, spots[index].page)
-
-    def _caption(self, spot, index: int, count: int) -> str:
-        if self._on_sheet():
-            return f"Page {spot.page}" + (f" ({index + 1} of {count})" if count > 1 else "")
-        if spot.marked:
-            where = f"Page {spot.page}"
-            return where + (f" - place {index + 1} of {count}" if count > 1 else "")
-        if self._last_semantic and self._preview_query == self._last_keyword:
-            why = "a meaning match has no single place to mark"
-        elif not self._preview_hit.pages:
-            why = "it matched the file name"
-        elif kks.search_globs(self._preview_query):
-            why = ("this tag was read by OCR and the database has no position for it - "
-                   "rebuild it (with OCR drawings for drawings) to mark it")
-        else:
-            why = ("this page's text was read by OCR, where only KKS tags keep "
-                   "their position")
-        return f"Page {spot.page}, not marked: {why}."
-
-    # ── The tags on the page shown ───────────────────────────────
-
-    def _update_page_tags(self, db: str, path: str, page: int):
-        """List the tags of the page the preview now shows; read again only
-        for another page."""
-        if (db, path, page) == self._tags_key:
-            return
-        self._tags_seq += 1
-        self._tags_key, self._page_tags = (db, path, page), None
-        self._start_job(_PageTagsJob(self._tags_seq, db, path, page), self._on_page_tags)
-
-    def _leave_page_tags(self, hit):
-        """A file other than the list's is being opened: the list is emptied
-        until its page is shown, so no tag is taken for one on the new page.
-        It keeps its room meanwhile: the new page's crop is shaped for the
-        panel above it, which then changes only if the new list is taller or
-        shorter."""
-        if self._tags_key is not None and self._tags_key[:2] != (hit.db, hit.path):
-            self._tags_seq += 1
-            self._tags_key, self._page_tags = None, None
-            self.page_tags.clear()
-
-    def _hide_page_tags(self):
-        self._tags_seq += 1
-        self._tags_key, self._page_tags = None, None
-        self.page_tags.setVisible(False)
-
-    def _on_page_tags(self, seq: int, found):
-        if seq != self._tags_seq:
-            return                              # the preview has moved on
-        self._page_tags = found
-        self.page_tags.verticalScrollBar().setValue(0)
-        self._render_page_tags()
-        if not self.page_tags.isHidden():
-            self._fit_page_tags()
-        # A list taller or shorter than the last changes the page's room: its
-        # crop is drawn again now rather than once the resize timer runs out.
-        QTimer.singleShot(0, self._reshape_preview)
-
-    def _fit_page_tags(self):
-        """The list only as tall as its tags, a third of the column at most and
-        scrolled beyond; the rest is the page's, whose crop is then drawn again
-        to fill it (_reshape_preview). Fitted for a new page only, so a list
-        dragged taller keeps its height while its tags are clicked."""
-        tb = self.page_tags
-        frame = 2 * tb.frameWidth()
-        doc = tb.document().clone()
-        doc.setTextWidth(max(1, self.preview_split.width() - frame))
-        total = sum(self.preview_split.sizes())
-        need = min(math.ceil(doc.size().height()) + frame + 2, total // 3)
-        self.preview_split.setSizes([total - need, need])
-
-    def _render_page_tags(self):
-        """The page's tags by what they are, the one Properties shows marked."""
-        found = self._page_tags
-        if not found or not found.total:
-            self.page_tags.setVisible(False)
-            return
-        esc = html.escape
-        parts = [f"<p style='margin:0'><b>Tags on page {found.page}</b> "
-                 f"<span style='color:{_LOOSE_INK}'>{found.total} - click one to mark it "
-                 "and see what the lists say</span></p>"]
-        for label, tags in found.groups:
-            links = []
-            for tag in tags:
-                text = esc(tag)
-                if tag == self._card_tag:
-                    text = f"<span style='background-color:#FDE68A; color:#111827'>{text}</span>"
-                links.append(f"<a href='ptag:{tag}'>{text}</a>")
-            parts.append(f"<p style='margin:6px 0 0 0'><b>{esc(label)}</b> "
-                         f"<span style='color:{_LOOSE_INK}'>{len(tags)}</span><br>"
-                         + " &nbsp; ".join(links) + "</p>")
-        bar = self.page_tags.verticalScrollBar()
-        where = bar.value()
-        _show_html(self.page_tags, "".join(parts))
-        bar.setValue(where)
-        self.page_tags.setVisible(True)
-
-    def _on_page_tag(self, url):
-        """A tag under the preview: mark it on the page shown, and show its card."""
-        kind, _, tag = url.toString().partition(":")
-        hit = self._preview_hit
-        if kind != "ptag" or not tag or self._tags_key is None or hit is None \
-                or self._tags_key[:2] != (hit.db, hit.path):
-            return
-        page = self._tags_key[2]
-        shown = hit._replace(pages=str(page), loose=False)
-        linked = self._linked is not None and hit is self._linked
-        self._preview_seq += 1
-        self._preview_next, self._open_logic = None, None
-        self._preview_hit, self._preview_query = shown, tag
-        if linked:                              # still a list page opened from Properties
-            self._linked, self._linked_sheet = shown, False
-        self._queue_preview(_PreviewJob(self._preview_seq, shown, tag,
-                                        whole=self.btn_whole.isChecked(), page=page,
-                                        room=self._crop_room()))
-        self._show_card(tag)
-
-    def _preview_shown(self) -> QSize:
-        """The size the picture is painted at: the panel's width, never
-        enlarged, times the zoom."""
-        base = self._preview_base
-        room = self.preview_scroll.viewport().width() - 4
-        fit = min(1.0, room / base.width()) if room > 0 else 1.0
-        zoom = _ZOOM_STEP ** self._preview_notches
-        return (base * (fit * zoom)).expandedTo(QSize(1, 1))
-
-    def _fit_preview(self, anchor=None, at=None):
-        """Lay the picture out at its zoom. With anchor, a point of the panel,
-        the place at of the picture (fractions across and down) is scrolled
-        under it."""
-        room = self.preview_scroll.viewport().size()
-        if self._preview_pixmap is None:
-            self.preview_image.set_picture(None, QSize(), room)
-            return
-        self.preview_image.set_picture(self._preview_pixmap, self._preview_shown(), room)
-        if anchor is not None:
-            r = self.preview_image.picture_rect()
-            self.preview_scroll.horizontalScrollBar().setValue(
-                round(r.x() + at[0] * r.width() - anchor.x()))
-            self.preview_scroll.verticalScrollBar().setValue(
-                round(r.y() + at[1] * r.height() - anchor.y()))
-
-    def _zoom_preview(self, delta: int, anchor):
-        """Ctrl+wheel: zoom about the mouse; draw finer once the wheel stops.
-
-        The place under the mouse is taken once and kept until the mouse moves
-        or the user scrolls. Taken afresh each notch, it drifts: a picture
-        shorter than the panel sits at its top and cannot be scrolled to hold
-        it, and a scroll bar appearing narrows the panel and clamps the scroll."""
-        if self._preview_pixmap is None or not delta:
-            return
-        lo, hi = _ZOOM_NOTCHES
-        notches = min(max(self._preview_notches + delta / 120, lo), hi)
-        if abs(notches) < 0.1:
-            notches = 0.0                       # back to the panel's width exactly
-        if notches == self._preview_notches:
-            return
-        if self._zoom_aim is not None and self._zoom_aim[0] == anchor:
-            at = self._zoom_aim[1]
-        else:
-            r = self.preview_image.picture_rect()
-            h = self.preview_scroll.horizontalScrollBar().value()
-            v = self.preview_scroll.verticalScrollBar().value()
-            at = ((anchor.x() + h - r.x()) / max(1, r.width()),
-                  (anchor.y() + v - r.y()) / max(1, r.height()))
-        self._preview_notches = notches
-        self._zoom_aim = (QPoint(anchor), at)
-        self._fit_preview(anchor, at)
-        self._sharpen_timer.start()
-
-    def _sharpen_preview(self):
-        """Draw the picture again finer when it is shown larger than its pixels:
-        a whole A1 sheet is first drawn 1600 px across, where a tag's letters
-        are a few pixels tall."""
-        if self._preview_pixmap is None or self._preview_hit is None or not self._spots:
-            return
-        want = self._preview_shown().width() / self._preview_base.width()
-        if want <= self._preview_scale * 1.1 or self._preview_scale >= self._scale_cap:
-            return
-        self._preview_seq += 1
-        self._queue_preview(_PreviewJob(self._preview_seq, self._preview_hit,
-                                        self._preview_query, self._spots,
-                                        self._spot_index, self._whole(),
-                                        scale=math.ceil(want * 2) / 2,
-                                        room=self._preview_room))
 
 
 class IndexSearchWindow(QDialog):
