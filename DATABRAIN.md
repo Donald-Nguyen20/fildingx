@@ -40,7 +40,8 @@ CREATE TABLE files (
     system_code   TEXT,           -- Ví dụ: HNC, HLB, LAC ... (xem mục System codes)
     revision      TEXT,           -- Đã chuẩn hoá, viết hoa: A, B, D, B1, 0, 1, AB0 ...
     is_scanned    INTEGER,        -- 1 = at least half the pages are scans, 0 = mainly text layer
-    ocr           INTEGER,        -- how many pages were read by OCR; 0 = none (text layer, or scans NOT OCR'd)
+    ocr           INTEGER,        -- how many pages were read by OCR, whole or only a picture on them; 0 = none
+                                  --     (text layer, or scans NOT OCR'd); for Word, how many pictures
                                   --     (missing in databases built before 2026-10-23)
     page_count    INTEGER,
     file_size_kb  INTEGER,
@@ -493,5 +494,6 @@ Báo cáo vận hành VP1 gồm các phần:
 - Lấy thông số từ bản revision mới nhất; khi trích bản đã bị thay thế thì nói rõ
 - File `ocr > 0` có trang đọc bằng OCR (`ocr` = số trang) — nội dung các trang đó có thể có lỗi nhận dạng ký tự. `is_scanned = 1 AND ocr = 0` là bản scan **chưa** OCR: chỉ tên file tìm được, nội dung trống — đừng kết luận "tài liệu không nhắc tới X". Database cũ chưa có cột `ocr`: khi đó dùng `is_scanned`
 - A drawing sheet OCR'd with Create DB's "OCR drawings" (P&IDs whose labels are AutoCAD SHX strokes, scanned drawings) ends its page text with a `[KKS] 10MAW85 AA001 | 10MAW65 AA001 | ...` line: the tags read off the drawing, two-line labels (system part over or beside the equipment part) put back together by position. A P&ID with a real text layer ends in the same line for the tags it writes as two labels; those were not read by OCR, so their characters are exact. All these tags are in `kks_tags` with the page, so a tag lookup finds the sheet; a tag can still be missing if OCR could not read its label
+- A line `[IMG]` opens what OCR read of a picture pasted on a page that has text of its own, a table on a drawing or a screen on a slide, down to `[/IMG]` or the end of the page. The text before it is the page's own and exact; what is in the picture was read by OCR
 - Khi trích dẫn trong báo cáo, ghi rõ: `Doc: [doc_number] Rev [revision], p. [page], Section: [heading]`. Lấy trang từ `page_start`–`page_end` của chunk, hoặc `kks_tags.page`; bỏ phần trang khi nó là NULL (Word/Excel), đừng tự đoán
 - DB không chứa hình ảnh — nếu cần bản vẽ P&ID thì phải mở file gốc

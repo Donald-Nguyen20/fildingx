@@ -22,7 +22,7 @@ Qt-free; the database is only read.
 import re
 from typing import NamedTuple
 
-from core import kks, tag_data
+from core import kks, picture_pages, tag_data
 
 ALIKE = 0.6             # of the parts of either system, how many stand in both
 FEWEST = 12             # parts in common: two short pipes with three valves are no twins
@@ -94,17 +94,21 @@ def _named(body: str, tag: str) -> str:
 def lines(conn, tag: str, latest_only: bool = True) -> list:
     """[Line] in which a document's text says what a tag is, each wording once.
     Pages read by OCR are left out: the words beside a tag on a drawing are
-    another label's as often as its own."""
-    out, seen = [], set()
+    another label's as often as its own. Of one with only a picture read, its own
+    text stands."""
+    out, seen, mark = [], set(), picture_pages.MARK
     for body, doc, path, page in conn.execute(
             f"""SELECT c.content, f.name, f.path, k.page
                 FROM kks_tags k JOIN chunks c ON c.id = k.chunk_id JOIN files f ON f.id = k.file_id
                 WHERE k.tag_norm = ? AND k.page IS NOT NULL AND f.name != 'BASE_PATH'
-                  AND NOT EXISTS (SELECT 1 FROM tag_boxes b
-                                  WHERE b.file_id = k.file_id AND b.page = k.page)
+                  AND (NOT EXISTS (SELECT 1 FROM tag_boxes b
+                                   WHERE b.file_id = k.file_id AND b.page = k.page)
+                       OR EXISTS (SELECT 1 FROM chunks i WHERE i.file_id = k.file_id
+                                  AND i.page_start = k.page AND i.id >= c.id
+                                  AND instr(i.content, ?) > 0))
                   {tag_data.latest_sql(latest_only)}
-                ORDER BY f.name, k.page LIMIT 200""", (tag[:12],)):
-        text = _named(body, tag[:12])
+                ORDER BY f.name, k.page LIMIT 200""", (tag[:12], mark)):
+        text = _named(body.partition(mark)[0], tag[:12])
         wording = " ".join(_WORD.findall(text)[:SAME_WORDS]).upper()
         if text and wording not in seen:
             seen.add(wording)

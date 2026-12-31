@@ -344,18 +344,19 @@ def find_lines(img) -> list:
              max(p[0] for p in box), max(p[1] for p in box)) for box in boxes or []]
 
 
-def read_regions(width, height, render, on_tile=None) -> list:
+def read_regions(width, height, render, on_tile=None, overlap=TILE_OVERLAP) -> list:
     """OCR a width x height px area in overlapping tiles, drawing each with
     render(x0, y0, x1, y1) -> RGB array -- so a sheet rendered at 600 dpi (an
     A1 sheet is 19,867 x 14,034 px, about 800 MB as one image) never exists
     whole. Each tile keeps only the boxes whose centre lies in its own share of
     the overlaps: a line read twice is kept once, and a line cut by a tile
-    edge is taken from the tile that holds it. on_tile(done, of) follows along.
+    edge is taken from the tile that holds it, which one no longer than overlap
+    always finds. on_tile(done, of) follows along.
     Returns boxes (x0, y0, x1, y1, text, score) in the area's coordinates."""
-    step = TILE - TILE_OVERLAP
-    ys = list(range(0, max(height - TILE_OVERLAP, 1), step))
-    xs = list(range(0, max(width - TILE_OVERLAP, 1), step))
-    half = TILE_OVERLAP / 2
+    step = TILE - overlap
+    ys = list(range(0, max(height - overlap, 1), step))
+    xs = list(range(0, max(width - overlap, 1), step))
+    half = overlap / 2
     out = []
     n = 0
     for yi, y0 in enumerate(ys):
@@ -375,12 +376,12 @@ def read_regions(width, height, render, on_tile=None) -> list:
     return out
 
 
-def _read_tiled(img) -> list:
+def _read_tiled(img, overlap=TILE_OVERLAP) -> list:
     """OCR an image whole when it fits SINGLE_MAX, else in tiles."""
     H, W = img.shape[:2]
     if max(H, W) <= SINGLE_MAX:
         return _read(img)
-    return read_regions(W, H, lambda x0, y0, x1, y1: img[y0:y1, x0:x1])
+    return read_regions(W, H, lambda x0, y0, x1, y1: img[y0:y1, x0:x1], overlap=overlap)
 
 
 def _vertical_share(boxes) -> float:
@@ -403,15 +404,15 @@ def reading_order(boxes) -> list:
     return sorted(boxes, key=lambda b: (round(((b[1] + b[3]) / 2) / line), b[0]))
 
 
-def _read_upright(img):
+def _read_upright(img, overlap=TILE_OVERLAP):
     """(boxes in reading order, k): the image read as it stands, or turned by
     np.rot90(img, k) when most of it reads vertically and turning reads better;
     the boxes are then in the turned image's frame."""
     import numpy as np
-    boxes, k = _read_tiled(img), 0
+    boxes, k = _read_tiled(img, overlap), 0
     if len(boxes) >= 8 and _vertical_share(boxes) >= 0.6:
         for turn in (1, 3):
-            turned = _read_tiled(np.ascontiguousarray(np.rot90(img, turn)))
+            turned = _read_tiled(np.ascontiguousarray(np.rot90(img, turn)), overlap)
             if _weight(turned) > _weight(boxes):
                 boxes, k = turned, turn
     return reading_order(boxes), k
@@ -424,14 +425,15 @@ def ocr_image_boxes(pil_img) -> list:
     return _read_upright(np.array(pil_img.convert("RGB")))[0]
 
 
-def ocr_image_read(pil_img) -> tuple:
+def ocr_image_read(pil_img, overlap=TILE_OVERLAP) -> tuple:
     """(boxes, place): ocr_image_boxes's reading, and place(x0, y0, x1, y1),
     which gives a rectangle in the boxes' frame as fractions (0-1) of pil_img
-    as it was handed in -- turned back, for a page that was read turned."""
+    as it was handed in -- turned back, for a page that was read turned.
+    overlap: what the tiles of an image past SINGLE_MAX share (read_regions)."""
     import numpy as np
     img = np.array(pil_img.convert("RGB"))
     H, W = img.shape[:2]
-    boxes, k = _read_upright(img)
+    boxes, k = _read_upright(img, overlap)
 
     def place(x0, y0, x1, y1):
         if k == 1:      # np.rot90 once: (x, y) on the page is (W - y', x')

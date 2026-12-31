@@ -5,13 +5,14 @@ Shared by the Create DB search (core/create_index_v3.py) and the DB Search tab
 (ui/index_search_window.py), so both present a file the same way. Qt-free.
 
 files.is_scanned is 1 when at least half of a PDF's pages are scans; files.ocr
-counts the pages read by OCR. A database built before files.ocr existed has no
+counts the pages read by OCR, whole or only a picture pasted on them, and in a Word
+file, which has no pages, the pictures. A database built before files.ocr existed has no
 such column, and its OCR'd scans cannot be told from un-OCR'd ones -- those get
 their own label rather than a confident wrong one.
 """
 
-SOURCE_HELP = ("OCR = scan read by OCR  |  Text+OCR = text layer, scanned pages "
-               "OCR'd  |  Text = text layer  |  Scanned = scanned, not OCR'd")
+SOURCE_HELP = ("OCR = scan read by OCR  |  Text+OCR = text layer, its scanned pages and "
+               "pictures OCR'd  |  Text = text layer  |  Scanned = scanned, not OCR'd")
 
 # One set per kind of results page: a colour picked against white is unreadable
 # on the dark themes, whose result trees are dark (see ui/themes.light_page).
@@ -30,8 +31,8 @@ def ocr_column(conn, alias=''):
 
 
 def source_label(is_scanned, ocr):
-    """'OCR' (a scan, read by OCR), 'Text+OCR' (text layer, some scanned pages
-    OCR'd), 'Scanned' (scans, not OCR'd), 'Text', or 'Scanned/OCR' for a scan
+    """'OCR' (a scan, read by OCR), 'Text+OCR' (text layer, some scanned pages or
+    pictures OCR'd), 'Scanned' (scans, not OCR'd), 'Text', or 'Scanned/OCR' for a scan
     in a database that did not record OCR (ocr is None)."""
     if ocr is None:
         return 'Scanned/OCR' if is_scanned else 'Text'
@@ -44,7 +45,9 @@ def source_tip(is_scanned, ocr, page_count):
     """Tooltip spelling out the label, with page counts where they are known."""
     return {
         'OCR':         f"{ocr} of {page_count} page(s) read by OCR - may be imperfect",
-        'Text+OCR':    f"Text layer, plus {ocr} of {page_count} scanned page(s) read by OCR",
+        'Text+OCR':    (f"Text layer, plus OCR on {ocr} of {page_count} page(s): scanned "
+                        f"pages, or pictures on them") if page_count else
+                       f"Text, plus {ocr} picture(s) read by OCR",
         'Scanned':     "Scanned, not OCR'd - only the file name is searchable",
         'Scanned/OCR': "Scanned. This database was built before OCR was recorded - "
                        "rebuild it to tell OCR'd files from the rest",

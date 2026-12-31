@@ -797,6 +797,15 @@ del install.cmd</pre>
         For a database built earlier, run Create DB once with <b>Incremental</b> and <b>OCR</b> ticked:
         only the damaged pages are read again, and the Done message says how many.</p>
 
+        <h3>Text in pictures</h3>
+        <p>A table pasted on a drawing as a picture, a slide that is one picture, a screen in a Word or
+        PowerPoint file: a search never found what they say. With <b>OCR</b> ticked, on a computer with an
+        NVIDIA graphics card, Create DB now reads them: on drawings of A3 and larger, on pages that are a
+        picture with a little text beside it, and in Word and PowerPoint files. For a database built
+        earlier, run Create DB once with <b>Incremental</b>, <b>OCR</b> and <b>OCR drawings</b> ticked:
+        what the database holds stays, and what was missing is added. Pictures among the text of smaller
+        pages are not read.</p>
+
         <h3>Reading old scans again</h3>
         <p>Scanned pages are now read by a better OCR model (PP-OCRv6). A database built earlier keeps
         what the older one read until you tick <b>Read old scans again</b> in Create DB, with

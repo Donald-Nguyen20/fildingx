@@ -18,12 +18,14 @@ Cải tiến so với v2.1:
 
 import os, re, sys, io, sqlite3, json, csv, warnings, unicodedata, collections
 from datetime import datetime
+from typing import NamedTuple
 
 try:
-    from core import (build_files, doc_naming, doc_source, fts_search, kks, picture_pages,
-                      text_layer)
+    from core import (build_files, doc_naming, doc_source, fts_search, kks, office_text,
+                      picture_pages, text_layer)
 except ImportError:                  # run as a script from inside core/
-    import build_files, doc_naming, doc_source, fts_search, kks, picture_pages, text_layer
+    import build_files, doc_naming, doc_source, fts_search, kks, office_text
+    import picture_pages, text_layer
 
 # Which files and pages a build reads, kept in build_files so the library
 # report says the same; here under the names this file has always used.
@@ -1074,6 +1076,16 @@ def _layer_tags(page, text, lines=None):
     too. On 19 P&IDs also read by OCR at 300 dpi, OCR added 5 tags to it."""
     if max(page.rect.width, page.rect.height) < SHEET_MIN_SIDE:
         return [], []
+    boxes = _layer_labels(page, lines)
+    spelt = {kks.norm(m.group(0))[:12] for m in kks.KKS_RE.finditer(text)}
+    tags = [t for t in kks.pair_tags(boxes) if kks.norm(t) not in spelt]
+    return (tags, _tag_places(boxes, _page_share(page, 72))) if tags else ([], [])
+
+
+def _layer_labels(page, lines=None):
+    """The labels of a page's text layer as OCR gives them: boxes (x0, y0, x1, y1,
+    text), in points on the page as it is shown, the pieces of one tag in one box.
+    lines as for _layer_tags."""
     import fitz
     if lines is None:
         lines = [(*line['bbox'], ' '.join(span['text'] for span in line['spans']))
@@ -1084,13 +1096,7 @@ def _layer_tags(page, text, lines=None):
         if label.strip():
             r = fitz.Rect(box) * page.rotation_matrix
             boxes.append((r.x0, r.y0, r.x1, r.y1, label.strip()))
-    spelt = {kks.norm(m.group(0))[:12] for m in kks.KKS_RE.finditer(text)}
-    boxes = [(*b[:4], b[4].lstrip('=')) for b in _join_pieces(boxes)]
-    tags = [t for t in kks.pair_tags(boxes) if kks.norm(t) not in spelt]
-    if not tags:
-        return [], []
-    w, h = page.rect.width, page.rect.height
-    return tags, _tag_places(boxes, lambda x0, y0, x1, y1: (x0 / w, y0 / h, x1 / w, y1 / h))
+    return [(*b[:4], b[4].lstrip('=')) for b in _join_pieces(boxes)]
 
 
 def _page_share(page, dpi):
@@ -1199,6 +1205,109 @@ def _large(page):
     return max(page.rect.width, page.rect.height) >= SHEET_MIN_SIDE
 
 
+# ── Pictures pasted on a sheet (picture_pages.insets) ────────────────────────
+# What OCR read of them stands after the page's own text, opened by picture_pages.MARK.
+# By that line such a page is told from one OCR read whole: its layer still stands for
+# the rest of it (_after_layer, _inset_pages).
+# Read as a scanned page is, whole up to ocr_engine.SINGLE_MAX pixels. Table 1 of
+# VP1-C-L2-P-LAB-00001 gave its 58 tags at 100, 150 and 200 dpi alike, and 44 of
+# them at 300 dpi, in tiles: a tag 420 px wide is cut where two of them meet, over
+# 250 px. So a larger picture's tiles share PICTURE_OVERLAP instead, 76 mm of it. One
+# past PICTURE_MAX, 1.5 m of a survey map, is read coarser: it is drawn in one piece.
+PICTURE_DPI = 200
+PICTURE_OVERLAP = 600
+PICTURE_MAX = 12000
+
+
+def _read_picture(image):
+    """What OCR reads of a picture in a Word or PowerPoint file, closed by the "[KKS]"
+    line of the tags in it as _ocr_sheets does; '' for one with next to no text, a
+    photograph or a logo, which only its lines are looked for in."""
+    import numpy as np
+    try:
+        from core import ocr_engine
+    except ImportError:
+        import ocr_engine
+    if len(ocr_engine.find_lines(np.array(image))) < picture_pages.INSET_LINES:
+        return ''
+    boxes = kks.split_labels(ocr_engine.ocr_image_read(image, PICTURE_OVERLAP)[0])
+    tags = sorted(kks.pair_tags(boxes))
+    return (kks.fix_ocr_text('\n'.join(b[4] for b in boxes))
+            + ('\n[KKS] ' + ' | '.join(tags) if tags else ''))
+
+
+def _pasted(pdf, nos, on_page=None):
+    """picture_pages.insets of the pages nos that are large enough for a sheet."""
+    tick = None if on_page is None else (
+        lambda done, of: on_page(done, of, 'looking for pasted pictures, sheet'))
+    return picture_pages.insets(pdf, [no for no in nos if _large(pdf[no - 1])], tick)
+
+
+def _ocr_insets(pdf_path, found, on_page=None, places=None, layer=None, placed=()):
+    """OCR the pictures pasted on sheets that stand by their text layer: {page no:
+    text}, opened by picture_pages.MARK and closed by the "[KKS]" line of the tags in them
+    as _ocr_sheets does. found is picture_pages.insets' answer. What the layer has of a
+    picture already, a label typed over it, is left out.
+
+    places is given {page no: _tag_places} for the pages with tags in their pictures,
+    and with them the places of the layer's own tags, but on the pages placed, where
+    they are known: what goes by the places of a page (tag_supply, on a single line
+    diagram) takes them for all it has. layer: the text_layer.Layer of a damaged one.
+
+    A picture that cannot be read is passed over; an error is raised when none can."""
+    import fitz
+    from PIL import Image
+    try:
+        from core import ocr_engine
+    except ImportError:
+        import ocr_engine
+    out, failed, first_err = {}, 0, None
+    total = sum(map(len, found.values()))
+    done = 0
+    with fitz.open(pdf_path) as pdf:
+        for no in sorted(found):
+            page, texts, tags, spots = pdf[no - 1], [], set(), []
+            words, share = picture_pages.layer_words(page), _page_share(page, 72)
+            for x0, y0, x1, y1 in found[no]:
+                w, h = x1 - x0, y1 - y0
+                try:
+                    zoom = min(PICTURE_DPI / 72, PICTURE_MAX / max(w, h))
+                    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False,
+                                          clip=fitz.Rect(x0, y0, x1, y1), colorspace=fitz.csRGB)
+                    boxes, at = ocr_engine.ocr_image_read(
+                        Image.frombytes('RGB', (pix.width, pix.height), pix.samples),
+                        PICTURE_OVERLAP)
+                except Exception as e:
+                    failed, first_err = failed + 1, first_err or e
+                    continue
+
+                def on_sheet(*box, _at=at, _x=x0, _y=y0, _w=w, _h=h):
+                    a, b, c, d = _at(*box)       # shares of the picture
+                    return _x + a * _w, _y + b * _h, _x + c * _w, _y + d * _h
+
+                boxes = kks.split_labels([
+                    b for b in boxes if not picture_pages.layers_own(on_sheet(*b[:4]), words)])
+                texts += [b[4] for b in boxes]
+                tags.update(kks.pair_tags(boxes))
+                spots += _tag_places(boxes, lambda *box: share(*on_sheet(*box)))
+                done += 1
+                if on_page is not None:
+                    on_page(done, total, 'pasted picture')
+            if not any(t.strip() for t in texts):
+                continue
+            out[no] = (f"{picture_pages.MARK}\n" + kks.fix_ocr_text('\n'.join(texts))
+                       + ('\n[KKS] ' + ' | '.join(sorted(tags)) if tags else ''))
+            if places is not None and spots:
+                if no not in placed:
+                    lines = (layer.lines(page) if layer is not None and no in layer.fixed
+                             else None)
+                    spots += _tag_places(_layer_labels(page, lines), share)
+                places[no] = places.get(no, []) + spots
+    if failed and failed == total:
+        raise first_err
+    return out
+
+
 def _pictured(pdf, layers, drawing_name, dpi, on_page=None):
     """{page no: 'page' or 'scan'} for the pages of layers, {page no: text layer},
     that are a picture of a page (picture_pages): 'scan' for one to read as a drawing
@@ -1273,28 +1382,35 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
     sheet_checks, 'ocr_left' -- the page numbers -- when the OCR cap left pages
     unread, for the skip log, 'layer_rules' when a PDF's text layer was checked
     for damage and nothing of it is left to read, for layer_checks, 'layer', the
-    pages of a damaged one that were (decoded, read by OCR), and 'pictures', the
+    pages of a damaged one that were (decoded, read by OCR), 'pictures', the
     page numbers, when it was looked through for pictures of a page (picture_pages),
-    for picture_checks, or 'pictures_error' when that failed.
+    for picture_checks, 'insets', those of the sheets with a picture pasted on them
+    that was read, and 'pictures_error' when either failed.
 
     A page whose text layer is a font's glyph numbers instead of text is decoded
     where that can be proved right, and read by OCR where it cannot
     (text_layer); with OCR off it keeps the layer as it is. A page that is a
     picture with a little text beside it (picture_pages) is read by OCR as a
-    scanned one is, and keeps that text before what OCR reads.
+    scanned one is, and keeps that text before what OCR reads. So does a sheet with
+    pictures pasted on it, of which only the pictures are read (_ocr_insets).
 
     drawing_dpi, when set (the "OCR drawings" tick), also OCRs whole drawing
     sheets at that resolution -- pages _sheet_kind recognises, including AutoCAD
     sheets whose text is drawn -- and an image's text is read with its tags
     put back together (see _ocr_sheets).
 
+    A Word or PowerPoint file (office_text) gives info 'office_rules', the
+    office_text.RULES it was read under, below 0 when its pictures were not looked
+    at, 'pictures', the slides with a picture that was read, and 'pictures_error'.
+
     is_scanned is 1 when at least half of a PDF's pages are scans (see
     PAGE_TEXT_MIN), and for an image. ocr counts the pages whose text the OCR
     engine produced: the scanned pages of a PDF (all of them, or only those of
-    a mostly-text PDF), 1 for a drawing's title block or an image, and 0 for a
-    text-layer PDF, scans left un-OCR'd, every born-digital format and any
-    extraction error. So is_scanned says "looks scanned", ocr "how much we read
-    by OCR".
+    a mostly-text PDF) and the sheets with a picture on them that was read; 1 for a
+    drawing's title block or an image; the slides with a picture that was read, in Word
+    the pictures; and 0 for a text-layer PDF, scans left un-OCR'd, every other
+    born-digital format and any extraction error. So is_scanned says "looks scanned",
+    ocr "how much we read by OCR".
 
     pages is a list of (page number, text) for PDFs, slide decks and images,
     and None for formats that have no pages or when extraction failed. The
@@ -1309,7 +1425,7 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
     if ext == '.pdf':
         try:
             import fitz
-            sheets, lost, decoded, pictured = {}, {}, {}, {}
+            sheets, lost, decoded, pictured, insets = {}, {}, {}, {}, {}
             with fitz.open(file_path) as pdf:
                 page_count = len(pdf)
                 pages, layer = _layer_pages(pdf, on_page)
@@ -1335,6 +1451,8 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                             pdf, {no: t for no, t in pages if no not in skip},
                             drawing_name, drawing_dpi, on_page)
                         info['pictures'] = sorted(pictured)
+                        insets = _pasted(pdf, [no for no, _ in pages
+                                               if no not in skip and no not in pictured], on_page)
                     except Exception as e:       # the text there is stays, and is indexed
                         info['pictures_error'] = f'{type(e).__name__}: {e}'
                 if drawing_dpi and use_ocr and _paddle_ready():
@@ -1358,7 +1476,7 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
             # typed page was the cover went un-OCR'd and was indexed as 680
             # characters -- seven such files, 1,375 pages, in a single folder.
             scanned = 1 if mostly_scanned(len(thin), page_count) else 0
-            if not thin and not sheets and not lost and not pictured:
+            if not thin and not sheets and not lost and not pictured and not insets:
                 return text, 0, 0, page_count, pages        # text layer throughout
             if not use_ocr:
                 return text, scanned, 0, page_count, pages  # scans left un-OCR'd
@@ -1432,9 +1550,22 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                             if ocrd is not spots:
                                 read = {s[0] for s in ocrd}
                                 places[no] = ocrd + [s for s in spots if s[0] not in read]
+                # Of the sheets that stand by their text layer after all -- the probe
+                # turns some away -- the pictures pasted on them.
+                insets = {no: at for no, at in insets.items() if no not in by_page}
+                pasted = {}
+                if insets:
+                    try:
+                        pasted = _ocr_insets(file_path, insets, on_page, places, layer,
+                                             layer_spots)
+                        info['insets'] = sorted(pasted)
+                    except Exception as e:
+                        info['pictures_error'] = f'{type(e).__name__}: {e}'
                 merged = []
                 for no, layer in pages:
-                    if no not in by_page:
+                    if no in pasted:
+                        merged.append((no, f"{layer.rstrip()}\n{pasted[no]}"))
+                    elif no not in by_page:
                         merged.append((no, layer))
                     elif layer.strip():
                         # Keep the little the layer had (a stamp, a note) verbatim;
@@ -1442,7 +1573,8 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                         merged.append((no, f"{layer.strip()}\n{by_page[no]}"))
                     else:
                         merged.append((no, by_page[no]))
-                n_ocr = sum(1 for t in by_page.values() if not t.startswith('[OCR failed'))
+                n_ocr = len(pasted) + sum(
+                    1 for t in by_page.values() if not t.startswith('[OCR failed'))
                 if info is not None and lost:
                     info['layer'] = (len(decoded), sum(
                         1 for no in lost if not by_page.get(no, '[OCR failed').startswith('[OCR failed')))
@@ -1458,19 +1590,20 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
         except Exception as e:
             return f"[Error: {e}]", 0, 0, 0, None
 
-    # ── WORD ─────────────────────────────────────────────────────────────────
-    elif ext == '.docx':
+    # ── WORD, POWERPOINT ─────────────────────────────────────────────────────
+    elif ext in office_text.EXTENSIONS:
         try:
-            from docx import Document
-            doc = Document(file_path)
-            parts = [p.text for p in doc.paragraphs if p.text.strip()]
-            # Đọc luôn bảng biểu trong docx
-            for table in doc.tables:
-                for row in table.rows:
-                    row_text = ' | '.join(c.text.strip() for c in row.cells if c.text.strip())
-                    if row_text:
-                        parts.append(row_text)
-            return '\n'.join(parts), 0, 0, 0, None
+            read = office_text.read(
+                file_path, _read_picture if use_ocr and _paddle_ready() else None,
+                on_page and (lambda done, of: on_page(done, of, 'picture')))
+            if info is not None:
+                # Below 0: read under these rules, but for the pictures.
+                info['office_rules'] = office_text.RULES * (-1 if read.left else 1)
+                info['pictures'] = read.pictured
+                if read.error:
+                    info['pictures_error'] = read.error
+            return (read.content, 0, len(read.pictured) or read.n_pictures, read.n_slides,
+                    read.pages)
         except Exception as e:
             return f"[Error: {e}]", 0, 0, 0, None
 
@@ -1488,23 +1621,6 @@ def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=N
                     if cells:
                         rows.append('\t'.join(cells))
             return '\n'.join(rows), 0, 0, 0, None
-        except Exception as e:
-            return f"[Error: {e}]", 0, 0, 0, None
-
-    # ── POWERPOINT ───────────────────────────────────────────────────────────
-    elif ext == '.pptx':
-        try:
-            from pptx import Presentation
-            from pptx.util import Pt
-            prs = Presentation(file_path)
-            texts, pages = [], []
-            for no, slide in enumerate(prs.slides, 1):
-                on_slide = [shape.text for shape in slide.shapes
-                            if hasattr(shape, 'text') and shape.text.strip()]
-                if on_slide:         # an empty slide adds nothing, as before
-                    texts.extend(on_slide)
-                    pages.append((no, '\n'.join(on_slide)))
-            return '\n'.join(texts), 0, 0, len(prs.slides), pages
         except Exception as e:
             return f"[Error: {e}]", 0, 0, 0, None
 
@@ -1677,7 +1793,8 @@ def mark_layer(conn, file_id, rules):
 
 def mark_pictures(conn, file_id, rules, pages=()):
     """Record the picture_pages.RULES a PDF was looked through under, 0 = not, and
-    the pages read by OCR for it."""
+    the pages read by OCR for it; of a Word or PowerPoint file the office_text.RULES
+    it was read under, below 0 without its pictures, and the slides with one read."""
     conn.execute("INSERT OR REPLACE INTO picture_checks (file_id, rules, pages) "
                  "VALUES (?, ?, ?)", (file_id, rules, json.dumps(sorted(pages))))
 
@@ -1791,7 +1908,8 @@ def _sheets_missed(conn, full_path, state, dpi):
     labels = first and _has_loose_labels(content)
     # A drawn sheet is read only for its tags, so one that was read has places.
     read = {no for no, in conn.execute(
-        "SELECT DISTINCT page FROM tag_boxes WHERE file_id = ?", (state[3],))}
+        "SELECT DISTINCT page FROM tag_boxes WHERE file_id = ?",
+        (state[3],))} - _inset_pages(conn, state[3])
     missed = []
     try:
         import fitz
@@ -1862,28 +1980,75 @@ def _damaged_layer(conn, full_path, state):
     return False
 
 
+class _Look(NamedTuple):
+    """What add_pictures looks at in a PDF (_maybe_pictures)."""
+    pages: list          # may be a picture of a page
+    sheets: list         # may have a picture pasted on
+    first: bool          # never looked through before
+
+
+def _office_again(state, use_ocr):
+    """Whether an indexed, unchanged Word or PowerPoint file says more than the index
+    holds: read under older office_text.RULES, or without its pictures while OCR was off."""
+    return abs(state[9]) < office_text.RULES or state[9] < 0 and use_ocr and _paddle_ready()
+
+
 def _maybe_pictures(conn, full_path, state, use_ocr, dpi):
-    """The pages of an indexed, unchanged PDF not yet looked through under
-    picture_pages.RULES that may be pictures of a page, for add_pictures to look
-    at: those the index holds little text of. A PDF with none is marked as looked
-    through without being opened. Needs PaddleOCR, which finds the lines, and for
-    a drawing "OCR drawings" at no lower resolution than it was read at."""
+    """What in an indexed, unchanged PDF not yet looked through under
+    picture_pages.RULES may say something in a picture, as a _Look for add_pictures:
+    the pages the index holds little text of -- of a PDF looked through under rules 1
+    only those it holds turned, which they misjudged -- and the sheets with a picture
+    on them. None when there is nothing to look at, and the PDF is then marked as
+    looked through. Needs PaddleOCR, which finds the lines, and for a drawing "OCR
+    drawings" at no lower resolution than it was read at. A Word or PowerPoint file
+    that says more now is read again whole: 'all'."""
+    if full_path.lower().endswith(office_text.EXTENSIONS):
+        return 'all' if _office_again(state, use_ocr) else None
     if (not use_ocr or state[9] >= picture_pages.RULES
             or not full_path.lower().endswith('.pdf') or not _paddle_ready()):
-        return []
+        return None
     was = UNRECORDED_DRAWING_DPI if state[2] < 0 else state[2]
     if dpi < was or not dpi and _is_drawing_file(os.path.basename(full_path)):
-        return []
+        return None
     held = collections.Counter()
     for no, n in conn.execute(
             "SELECT page_start, SUM(LENGTH(content)) FROM chunks WHERE file_id = ? "
             "AND page_start = page_end GROUP BY page_start", (state[3],)):
         held[no] = n
-    # A page in a chunk with others is a page of a few words.
-    look = [no for no in range(1, state[6] + 1) if held[no] < 2 * picture_pages.TEXT_MAX]
-    if not look:
-        mark_pictures(conn, state[3], picture_pages.RULES)
+    look = _Look([], [], not state[9])
+    try:
+        import fitz
+        with fitz.open(_fs_path(full_path)) as pdf:
+            # To the last page there is: the outline drawings of the CCTV system,
+            # VP1-C-L3-I-BOM-00002, claim 31 and have 25.
+            for no, page in enumerate(pdf, 1):
+                # A page in a chunk with others is a page of a few words.
+                if (held[no] < 2 * picture_pages.TEXT_MAX
+                        and (look.first or page.rotation in (90, 270))):
+                    look.pages.append(no)
+                if _large(page) and page.get_images():
+                    look.sheets.append(no)
+    except Exception:
+        return None                      # not marked: looked at again next time
+    if not look.pages and not look.sheets:
+        mark_pictures(conn, state[3], picture_pages.RULES, _pictured_before(conn, state[3]))
+        return None
     return look
+
+
+def _pictured_before(conn, file_id) -> set:
+    """The pages of a file read by OCR as pictures of a page (picture_checks)."""
+    row = conn.execute("SELECT pages FROM picture_checks WHERE file_id = ?",
+                       (file_id,)).fetchone()
+    return set(json.loads(row[0] or '[]')) if row else set()
+
+
+def _inset_pages(conn, file_id) -> set:
+    """The pages that hold what OCR read of a picture pasted on them: the picture was
+    read, not the page."""
+    return {no for no, in conn.execute(
+        "SELECT DISTINCT page_start FROM chunks WHERE file_id = ? AND instr(content, ?) > 0",
+        (file_id, picture_pages.MARK))}
 
 
 def _old_scans(conn, full_path, state, reader):
@@ -2263,10 +2428,39 @@ def _page_chunks(pages, is_drawing=False, head=''):
     its own chunk however short, and only a sheet with almost no text at all
     (under DRAWING_PAGE_MIN) is left out. head is the heading in force before the
     first of the pages, when they are not the document's first.
+
+    A chunk and a heading run on over pages that follow each other, which those
+    added to a file later (_add_read) need not do, and a page with a picture pasted
+    on it shares no chunk: its own are what tells which page that is (_inset_pages).
     """
     out = []                         # head: in force where the next page begins
     pend = None                      # (heading, content, breaks) of short pages still waiting
+    first_out = 0                    # in out, the first of the pages that may share a chunk
+    before = None                    # the page before, and whether it stands alone
+
+    def settle():
+        """Give the short pages still waiting to the page before them, or to none."""
+        nonlocal pend
+        if pend is None:
+            return
+        ph, pc, pb = pend
+        pend = None
+        if len(out) > first_out:
+            h, b, s, _e, br = out[-1]
+            shift = len(b) + 1
+            out[-1] = (h, b + ' ' + pc, s, pb[-1][1],
+                       br + [(off + shift, no) for off, no in pb])
+        else:
+            out.append((ph, pc, pb[0][1], pb[-1][1], pb))
+
     for page_no, text in pages:
+        alone = picture_pages.MARK in (text or '')
+        if before is not None and (alone or before != (page_no - 1, False)):
+            settle()
+            first_out = len(out)
+            if page_no != before[0] + 1:
+                head = ''
+        before = page_no, alone
         units = list(_chunk_units(text or ''))
         if not units:
             continue
@@ -2276,6 +2470,11 @@ def _page_chunks(pages, is_drawing=False, head=''):
             pieces = [(first, joined)]
         else:
             pieces = _split_chunks(text, head=head)
+            # A page that says the heading before it again, slide after slide of one
+            # title, keeps it in its text: a search takes the same heading on the next
+            # chunk for inherited, and would not give the page (fts_search.match_pages).
+            if first in units and first in (head, out[-1][0] if out else head):
+                pieces[0] = (pieces[0][0], f'{first} {pieces[0][1]}')
         head = last
 
         if is_drawing:
@@ -2304,16 +2503,7 @@ def _page_chunks(pages, is_drawing=False, head=''):
                           pb + [(len(pc) + 1, page_no)])
             pend = None
         out.extend(records)
-
-    if pend is not None:
-        ph, pc, pb = pend
-        if out:
-            h, b, s, _e, br = out[-1]
-            shift = len(b) + 1
-            out[-1] = (h, b + ' ' + pc, s, pb[-1][1],
-                       br + [(off + shift, no) for off, no in pb])
-        else:
-            out.append((ph, pc, pb[0][1], pb[-1][1], pb))
+    settle()
     return out
 
 
@@ -2361,8 +2551,8 @@ def insert_chunks(conn, file_id, content, pages=None, is_drawing=False, append=F
     if not content:
         return 0
     if pages:
-        # Pages taking the place of others are kept however short.
-        if not is_drawing and slots is None and len(content.strip()) < CHUNK_MIN:
+        # Pages added to a file or taking the place of others are kept however short.
+        if not is_drawing and not append and len(content.strip()) < CHUNK_MIN:
             return 0
         records = _page_chunks(pages, is_drawing, head)
     else:
@@ -2558,13 +2748,15 @@ def add_sheets(conn, file_id, full_path, nos, dpi, on_page=None):
     for no, tag in conn.execute(
             "SELECT page, tag_norm FROM tag_boxes WHERE file_id = ?", (file_id,)):
         before.setdefault(no, set()).add(tag)
+    # Those OCR read, and not only a picture pasted on them.
+    was_read = set(before) - _inset_pages(conn, file_id)
     sheets, layer = {}, {}
     with fitz.open(path) as pdf:
         for no in nos:
             page = pdf[no - 1]
             t = page.get_text('text')
             kind = _sheet_kind(pdf, page, t, drawing_name)
-            if kind == 'vector' or (kind and no in before):
+            if kind == 'vector' or (kind and no in was_read):
                 sheets[no] = kind
             if _has_loose_labels(t):
                 tags, spots = _layer_tags(page, t)
@@ -2576,7 +2768,7 @@ def add_sheets(conn, file_id, full_path, nos, dpi, on_page=None):
     failed = {no for no, text in read.items() if text.startswith('[OCR failed')}
     pages = []
     for no in sorted(set(read) | set(layer)):
-        parts = [read[no]] if no in read and no not in failed and no not in before else []
+        parts = [read[no]] if no in read and no not in failed and no not in was_read else []
         if no in layer:
             parts.append('[KKS] ' + ' | '.join(layer[no][0]))
             ocrd = places.get(no, [])
@@ -2591,7 +2783,7 @@ def add_sheets(conn, file_id, full_path, nos, dpi, on_page=None):
     if pages:
         text = '\n'.join(t for _, t in pages)
         insert_chunks(conn, file_id, text, pages, drawing_name, append=True)
-        n_ocr = len(set(read) - failed - set(before))
+        n_ocr = len(set(read) - failed - was_read)
         conn.execute(
             "UPDATE files SET content = COALESCE(content, '') || ?, ocr = COALESCE(ocr, 0) + ?, "
             "drawing_dpi = CASE WHEN COALESCE(drawing_dpi, 0) = 0 AND ? > 0 THEN ? "
@@ -2626,13 +2818,24 @@ def add_scanned_pages(conn, file_id, full_path, nos, on_page=None, sheets=(), dp
                                            on_page, places).items()])
         if all(text.startswith('[OCR failed') for _, text in read):
             raise RuntimeError(read[0][1])
+    # A blank page counts as read, a page OCR failed on does not: as extract_pages
+    # counts them. Every page failing raised above, so the next build tries again.
+    n_ocr = sum(1 for _, text in read if not text.startswith('[OCR failed'))
+    if any(no in sheets and not text.startswith('[OCR failed') for no, text in read):
+        conn.execute("UPDATE files SET drawing_dpi = ? WHERE id = ? "
+                     "AND COALESCE(drawing_dpi, 0) = 0", (dpi, file_id))
+    _add_read(conn, file_id, full_path, read, places, n_ocr)
+    return n_ocr
+
+
+def _add_read(conn, file_id, full_path, read, places, n_ocr):
+    """Add read, [(page number, text)], to what the index holds of a file, and leave
+    all of that as it is: their chunks after the file's own, their tags and the tag
+    places, their text at the end of files.content, n_ocr to files.ocr."""
     pages = [(no, text) for no, text in read if text.strip()]
     conn.executemany("INSERT INTO tag_boxes (file_id, page, tag_norm, x0, y0, x1, y1) "
                      "VALUES (?,?,?,?,?,?,?)",
                      [(file_id, no, *spot) for no, spots in places.items() for spot in spots])
-    # A blank page counts as read, a page OCR failed on does not: as extract_pages
-    # counts them. Every page failing raised above, so the next build tries again.
-    n_ocr = sum(1 for _, text in read if not text.startswith('[OCR failed'))
     text = '\n'.join(t for _, t in pages)
     if pages:
         insert_chunks(conn, file_id, text, pages, _is_drawing_file(os.path.basename(full_path)),
@@ -2641,21 +2844,18 @@ def add_scanned_pages(conn, file_id, full_path, nos, on_page=None, sheets=(), dp
         conn.execute("UPDATE files SET content = COALESCE(content, '') || ?, "
                      "ocr = COALESCE(ocr, 0) + ? WHERE id = ?",
                      ('\n' + text if pages else '', n_ocr, file_id))
-    if any(no in sheets and not text.startswith('[OCR failed') for no, text in read):
-        conn.execute("UPDATE files SET drawing_dpi = ? WHERE id = ? "
-                     "AND COALESCE(drawing_dpi, 0) = 0", (dpi, file_id))
     add_placed_tags(conn, file_id)
-    return n_ocr
 
 
 def add_pictures(conn, file_id, full_path, look, dpi, on_page=None):
-    """Look through the pages look (_maybe_pictures) of an indexed, unchanged PDF
-    for pictures of a page that were never read (picture_pages), and add what OCR
-    reads of them to what the index holds (add_scanned_pages). Also the scanned
-    pages of a file its name takes for a drawing, which were passed over when most
-    of it was text (extract_pages). A page OCR has read before is left alone. The
-    file is marked as looked through. Returns how many pages OCR read; committing
-    is the caller's."""
+    """Look through an indexed, unchanged PDF where look (_maybe_pictures) says, for
+    pictures that were never read (picture_pages): pictures of a page, and those
+    pasted on a sheet. What OCR reads of them is added to what the index holds
+    (add_scanned_pages, _add_insets). Also the scanned pages of a file its name takes
+    for a drawing, which were passed over when most of it was text (extract_pages).
+    A page OCR has read before is left alone. The file is marked as looked through.
+    Returns how many pages OCR read, and on how many more the pictures alone;
+    committing is the caller's."""
     import fitz
     drawing_name = _is_drawing_file(os.path.basename(full_path))
     chunks = collections.defaultdict(list)       # of one page: what is held of it alone
@@ -2666,23 +2866,48 @@ def add_pictures(conn, file_id, full_path, look, dpi, on_page=None):
     sheets_read = conn.execute("SELECT COALESCE(drawing_dpi, 0) FROM files WHERE id = ?",
                                (file_id,)).fetchone()[0]
     with fitz.open(_fs_path(full_path)) as pdf:
-        thin, layers = [], {}
-        for no in look:
+        thin, layers, sheets = [], {}, []
+        for no in sorted({*look.pages, *look.sheets}):
             t = pdf[no - 1].get_text('text')
             if len(t.strip()) < PAGE_TEXT_MIN:
-                thin.append(no)
-            elif len(t.strip()) < picture_pages.TEXT_MAX and _after_layer(chunks[no], t) == '':
-                layers[no] = t
+                if look.first and no in look.pages:
+                    thin.append(no)
+            elif _after_layer(chunks[no], t) == '':
+                if len(t.strip()) < picture_pages.TEXT_MAX and no in look.pages:
+                    layers[no] = t
+                if no in look.sheets:
+                    sheets.append(no)
         if (not drawing_name or sheets_read or mostly_scanned(len(thin), len(pdf))
                 or any(len(_stored_text(chunks[no]).strip()) >= PAGE_TEXT_MIN for no in thin)):
             thin = []                            # read, or to a title block alone
         kinds = _pictured(pdf, layers, drawing_name, dpi, on_page)
+        insets = _pasted(pdf, [no for no in sheets if no not in kinds], on_page)
+    whole = set(kinds) | _pictured_before(conn, file_id)
     kinds.update(dict.fromkeys(thin, 'page'))
     n = add_scanned_pages(conn, file_id, full_path, sorted(kinds), on_page,
                           sorted(no for no, kind in kinds.items() if kind == 'scan'),
                           dpi) if kinds else 0
-    mark_pictures(conn, file_id, picture_pages.RULES, set(kinds) - set(thin))
-    return n
+    n_insets = _add_insets(conn, file_id, full_path, insets, on_page) if insets else 0
+    mark_pictures(conn, file_id, picture_pages.RULES, whole)
+    return n, n_insets
+
+
+def _add_insets(conn, file_id, full_path, insets, on_page=None):
+    """OCR the pictures pasted on sheets of an indexed, unchanged PDF (insets, as
+    picture_pages.insets gives them) and add what they say to what the index holds of
+    it, as add_scanned_pages adds pages. Returns how many sheets gained text."""
+    import fitz
+    path, layer, places = _fs_path(full_path), None, {}
+    with fitz.open(path) as pdf:
+        damaged = [no for no in insets if text_layer.page_text(pdf[no - 1])[1]]
+        if damaged:
+            layer = text_layer.Layer(pdf, damaged, _layer_tick(on_page))
+    placed = {no for no, in conn.execute(
+        "SELECT DISTINCT page FROM tag_boxes WHERE file_id = ?", (file_id,))}
+    read = _ocr_insets(path, insets, on_page, places, layer, placed)
+    if read:
+        _add_read(conn, file_id, full_path, sorted(read.items()), places, len(read))
+    return len(read)
 
 
 def _put_pages(conn, file_id, texts, is_drawing):
@@ -2773,9 +2998,12 @@ def _stored_text(chunks):
 
 def _after_layer(chunks, layer):
     """What a page's chunks hold after its text layer: what OCR read of a sheet
-    besides, or '' when nothing. None when there is much more than the layer but
-    where it ends cannot be told. chunks: a page's of _stored_chunks."""
+    besides, or of the pictures pasted on it, or '' when nothing. None when there is
+    much more than the layer but where it ends cannot be told. chunks: a page's of
+    _stored_chunks."""
     text = _stored_text(chunks)
+    if picture_pages.MARK in text:
+        return text[text.index(picture_pages.MARK):]
     at = [i for i, c in enumerate(text) if not c.isspace()]
     have, want = ''.join(text.split()), ''.join(layer.split())
     if len(have) <= max(len(want), 30):                   # less: headings are kept apart
@@ -2935,14 +3163,13 @@ def reread_scans(conn, file_id, full_path, dpi, reader, on_page=None):
         todo = [no for no in scanned_pages(pages) if no not in sheets]
         if is_drawing and not sheets and mostly_scanned(len(todo), len(pages)):
             todo = []                    # only its title block was read, or each page as a sheet
-        row = conn.execute("SELECT pages FROM picture_checks WHERE file_id = ?",
-                           (file_id,)).fetchone()
-        for no in json.loads(row[0] or '[]') if row else ():
+        for no in _pictured_before(conn, file_id):
             if _picture_kind(pdf, no, is_drawing, dpi) == 'page':
                 todo.append(no)          # a scan beside a little text (picture_pages)
             else:
                 sheets.add(no)
         todo = sorted(set(todo) - sheets)[:build_files.ocr_cap(True)]
+        sheets |= _inset_pages(conn, file_id)    # what was read of a picture on them stays
         pages, _spots = _with_layer_tags(pdf, pages, layer)
 
     done = {no: (text, places) for no, text, places in conn.execute(
@@ -3276,6 +3503,8 @@ class IndexWorker(QThread):
             reader   = 0       # "Read old scans again": the reader to do it with
             again    = [0, 0, 0, 0]   # files to look at, looked at, read again; pages
             pictures = [0, 0]  # scanned pages with a little text beside: files, pages
+            insets   = [0, 0]  # sheets with a picture pasted on them: files, sheets
+            office   = [0, 0]  # pictures in Word and PowerPoint: files, slides or pictures
             dirty    = 0       # documents written since the last commit
             import time
             last_preview = 0.0  # throttle the Detail preview so it never slows indexing
@@ -3362,7 +3591,8 @@ class IndexWorker(QThread):
                 left = None          # scanned pages an older OCR cap left unread, to add
                 damaged = False      # pages stored as a font's glyph numbers, to read again
                 scans = False        # scanned pages an older reader read, to read again
-                look = []            # pages that may be a scan with a little text beside
+                look = None          # where a picture may say something never read
+                whole = False        # an unchanged file, read again from beginning to end
                 if self.incremental and _is_unchanged(full_path, state):
                     finer = _finer_drawings(full_path, state, self.drawing_dpi)
                     missed = (None if finer
@@ -3385,9 +3615,10 @@ class IndexWorker(QThread):
                                 and time.monotonic() - last_commit >= COMMIT_SECONDS):
                             commit()
                         continue
+                    whole = finer or 'all' in (missed, scans, look)
                     if finer or missed == 'all':
                         what = [f"Drawings again at {self.drawing_dpi} dpi"]
-                    elif scans == 'all':
+                    elif whole:
                         what = ["Read again whole"]
                     else:
                         what = ([f"{len(missed)} sheets passed over before at "
@@ -3397,7 +3628,7 @@ class IndexWorker(QThread):
                                 ["Checking a damaged text layer"] if damaged else []) + (
                                 [f"Old scans, file {again[1] + 1:,} of {again[0]:,}"]
                                 if scans else []) + (
-                                ["Looking for scanned pages passed over"] if look else [])
+                                ["Looking for pictures never read"] if look else [])
                     self.progress.emit(idx + 1, total, f"{', '.join(what)} · {name}")
 
                 # A file the app quit on CRASHES_TO_SKIP times is left out until
@@ -3419,8 +3650,8 @@ class IndexWorker(QThread):
                 _mark(marker, started=started, file=rel_path, phase='read',
                       n=idx + 1, total=total)
 
-                if scans != 'all' and (isinstance(missed, list) or left or damaged or scans
-                                       or look):
+                if not whole and (isinstance(missed, list) or left or damaged or scans
+                                  or look):
                     # Only those sheets and pages, added to the file or put in
                     # place of what it holds of them. What the
                     # batch holds is committed first, so a failure takes back this
@@ -3457,10 +3688,13 @@ class IndexWorker(QThread):
                                 failures.append((full_path, (
                                     f"{len(unread)} scanned page(s) not read again, the first "
                                     f"page {unread[0]}: they keep their old text")))
-                        n_pictures = add_pictures(conn, state[3], full_path, look,
-                                                  self.drawing_dpi, on_page) if look else 0
+                        n_pictures, n_insets = add_pictures(
+                            conn, state[3], full_path, look, self.drawing_dpi,
+                            on_page) if look else (0, 0)
                         pictures[0] += n_pictures > 0
                         pictures[1] += n_pictures
+                        insets[0] += n_insets > 0
+                        insets[1] += n_insets
                         if rel_path in suspects:     # read through this time
                             cur.execute("DELETE FROM interrupted_reads WHERE path = ?",
                                         (rel_path,))
@@ -3469,7 +3703,7 @@ class IndexWorker(QThread):
                                   n=idx + 1, total=total)
                             embed(state[3], idx + 1, name)
                         if (isinstance(missed, list) or left or n_dec or n_read or n_again
-                                or n_pictures):
+                                or n_pictures or n_insets):
                             added += 1
                         else:
                             skipped += 1             # looked at, and nothing to repair
@@ -3510,6 +3744,12 @@ class IndexWorker(QThread):
                     # indexed as if it were the document. Still index it -- the
                     # row has to exist -- but say so in the report.
                     if content.startswith('[Error:') or content.startswith('[OCR Error:'):
+                        if whole:                # what the index holds of it is better
+                            skipped += 1
+                            failures.append((full_path, (
+                                f"not read again, it keeps the text it had: "
+                                f"{content[:200].strip()}")))
+                            continue
                         failures.append((full_path, content[:200].strip()))
 
                     file_id = insert_file(
@@ -3528,20 +3768,28 @@ class IndexWorker(QThread):
                         insert_tag_boxes(conn, file_id, places)
                         add_placed_tags(conn, file_id)
                         mark_sheets(conn, file_id, info.get('sheet_rules', 0))
-                        if ext == '.pdf':
+                        if info.get('pictures_error'):
+                            failures.append((full_path, (
+                                f"indexed, but not looked through for text in pictures; "
+                                f"the next build with Incremental does: "
+                                f"{info['pictures_error']}")))
+                        if ext in office_text.EXTENSIONS:
+                            mark_pictures(conn, file_id,
+                                          info.get('office_rules', office_text.RULES),
+                                          info.get('pictures', ()))
+                            office[0] += ocr > 0
+                            office[1] += ocr
+                        elif ext == '.pdf':
                             mark_layer(conn, file_id, info.get('layer_rules', 0))
                             layers.add(info.get('layer', (0, 0)))
-                            if info.get('pictures_error'):
-                                failures.append((full_path, (
-                                    f"indexed, but not looked through for scanned pages with "
-                                    f"a little text on them; the next build with Incremental "
-                                    f"does: {info['pictures_error']}")))
                             found = info.get('pictures')
                             mark_pictures(conn, file_id,
-                                          0 if found is None else picture_pages.RULES,
-                                          found or ())
+                                          0 if found is None or info.get('pictures_error')
+                                          else picture_pages.RULES, found or ())
                             pictures[0] += bool(found)
                             pictures[1] += len(found or ())
+                            insets[0] += bool(info.get('insets'))
+                            insets[1] += len(info.get('insets') or ())
                         mark_reader(conn, file_id, _ocr_reader() if ocr else 0)
                         if scans == 'all':
                             again[1] += 1
@@ -3641,6 +3889,14 @@ class IndexWorker(QThread):
                 build_notes.append(
                     f"Scanned pages with a stamp, a title or a page number beside the picture, "
                     f"read by OCR: {pictures[1]:,} page(s) in {pictures[0]:,} document(s).")
+            if insets[0]:
+                build_notes.append(
+                    f"Pictures pasted on drawings of A3 and larger, a table or a legend, read "
+                    f"by OCR: on {insets[1]:,} sheet(s) in {insets[0]:,} document(s).")
+            if office[0]:
+                build_notes.append(
+                    f"Pictures in Word and PowerPoint files read by OCR: {office[1]:,} slide(s) "
+                    f"or picture(s) in {office[0]:,} document(s).")
             if again[0]:
                 to_go = again[0] - again[1]
                 build_notes.append(
@@ -3928,6 +4184,10 @@ class MainWindow(QMainWindow):
         btn_scan.clicked.connect(self.scan_folder)
         self.chk_ocr  = QCheckBox("OCR for scanned PDFs")
         self.chk_ocr.setChecked(True)
+        self.chk_ocr.setToolTip(
+            "Read scanned pages by OCR, and on an NVIDIA graphics card also the text in\n"
+            "pictures: a page that is a picture with a little text beside it, a table pasted\n"
+            "on a drawing of A3 or larger, the pictures in Word and PowerPoint files.")
         self.chk_incr = QCheckBox("Incremental")
         self.chk_incr.setChecked(True)
         self.chk_semantic = QCheckBox("Semantic")
