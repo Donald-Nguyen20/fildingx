@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass
 
 from ui.claude_assistant import answer_check, citations
 
@@ -57,12 +58,14 @@ _HEADINGS = {
 }
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
-_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
-_ORDERED_RE = re.compile(r"^(\s*)\d+[.)]\s+(.*)$")
+# An item of a list: its number, none for a bullet, and its text.
+_ITEM_RE = re.compile(r"^\s*(?:[-*+]|(\d{1,9})[.)])\s+(.*)$")
 _RULE_RE = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
 _FENCE_RE = re.compile(r"^\s*```")
 # A separator row under a table header: only dashes, colons and spaces.
 _SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
+# <br>, as it stands once the text is escaped.
+_BR_RE = re.compile(r"\s*&lt;br\s*/?&gt;\s*", re.IGNORECASE)
 
 # Link target of a citation (citations.href). Read back by the widget, which
 # shows the page it names.
@@ -117,9 +120,10 @@ def _marks(text: str, cites: list) -> str:
     """Escape one line, then apply the inline marks.
 
     Order matters: escaping first means a ``<`` in the answer can never open a
-    tag, and every mark added after it is ours. Code spans are pulled out before
-    the emphasis passes so that ``**`` inside backticks stays literal, and web
-    links before everything, so the emphasis passes cannot rewrite anything
+    tag, and every mark added after it is ours. Only ``<br>`` is given its meaning
+    back: a table cell has no other way to end a line. Code spans are pulled out
+    before the emphasis passes so that ``**`` inside backticks stays literal, and
+    web links before everything, so the emphasis passes cannot rewrite anything
     inside an ``href``. The citations were taken out before all of it
     (citations.read) and go back in last: an answer writes a document code in
     backticks far more often than bare, and it has to be a link there too.
@@ -144,7 +148,7 @@ def _marks(text: str, cites: list) -> str:
     out = re.sub(r"`([^`]+)`", _stash, text)
     out = _MD_LINK_RE.sub(_stash_md_link, out)
     out = _BARE_URL_RE.sub(_stash_bare_url, out)
-    out = _esc(out)
+    out = _BR_RE.sub("<br>", _esc(out))
     out = re.sub(r"\*\*(.+?)\*\*", rf'<b style="color:{_STRONG}">\1</b>', out)
     out = re.sub(r"__(.+?)__", rf'<b style="color:{_STRONG}">\1</b>', out)
     # Single ``*`` only when it is not part of a ``**`` pair and not mid-word,
@@ -344,30 +348,104 @@ def _render_code_block(lines: list[str],
     )
 
 
-def _render_list(items: list[tuple[int, str]], ordered: bool,
-                 cites: citations.Reader) -> str:
-    """A list, nested by the indent each item was written with.
+def _indent(line: str) -> int:
+    line = line.expandtabs(4)
+    return len(line) - len(line.lstrip())
 
-    Qt renders ``<ul>``/``<ol>`` but ignores CSS list nesting, so depth is built
-    by actually opening a nested list -- two spaces of indent per level, which is
-    what markdown writers produce.
+
+def _list_end(lines: list[str], i: int) -> int:
+    """The line after the list that begins at line ``i``. A blank line ends a list
+    only when neither an item nor text indented under one comes after it."""
+    end = i
+    while i < len(lines):
+        line = lines[i]
+        if _FENCE_RE.match(line) or _RULE_RE.match(line) or line.lstrip().startswith("|"):
+            break
+        i += 1
+        if not line.strip():
+            continue
+        if not _ITEM_RE.match(line) and _indent(line) < 2:
+            break
+        end = i
+    return end
+
+
+@dataclass
+class _Level:
+    """A list that is open in the HTML being written."""
+    indent: int
+    tag: str
+    alike: int | None   # the number written at every item so far, while it is the same
+    shown: int          # the number its last item shows
+
+
+def _render_list(lines: list[str], cites: citations.Reader) -> str:
+    """A list with its sub-lists and the text under its items.
+
+    Qt renders ``<ul>``/``<ol>`` but ignores CSS list nesting, so a sub-list is a
+    list opened within the list, where an item is indented two spaces or more past
+    the one above it.
+
+    An item shows the number it was written with, for the steps of a procedure are
+    spoken of by number. Qt counts an ``<ol>`` by itself, so where the written
+    number is not the next one the list is closed and opened anew at it. So is a
+    list that a table or a paragraph cuts in two, which comes here in parts. Only
+    one written ``1. 1. 1.`` is counted, as every reader of markdown counts it.
     """
-    tag = "ol" if ordered else "ul"
     out: list[str] = []
-    depth = 0
-    for indent, text in items:
-        level = min(indent // 2, 3)
-        while depth < level + 1:
-            out.append(f'<{tag} style="margin:4px 0 6px 0">')
-            depth += 1
-        while depth > level + 1:
-            out.append(f"</{tag}>")
-            depth -= 1
-        out.append(
-            f'<li style="margin-bottom:3px;color:{_TEXT}">'
-            f"{_inline(text, cites)}</li>"
-        )
-    out += [f"</{tag}>"] * depth
+    levels: list[_Level] = []
+
+    def begin(indent: int, tag: str, number: int) -> None:
+        start = f' start="{number}"' if number != 1 else ""
+        out.append(f'<{tag}{start} style="margin:4px 0 6px 0">')
+        levels.append(_Level(indent, tag, number, number - 1))
+
+    def close() -> None:
+        out.append(f"</{levels.pop().tag}>")
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not line.strip():
+            continue
+        item, indent = _ITEM_RE.match(line), _indent(line)
+        text = [item.group(2) if item else line.strip()]
+        while i < len(lines) and lines[i].strip() and not _ITEM_RE.match(lines[i]):
+            text.append(lines[i].strip())
+            i += 1
+        # Qt leaves an item with nothing in it out, and out of the count.
+        body = "<br>".join(_inline(t, cites) for t in text if t) or "&nbsp;"
+        gap = 6 if i < len(lines) and not lines[i].strip() else 3
+
+        if not item:                # one more paragraph of the item it is indented under
+            while len(levels) > 1 and indent < levels[-1].indent + 2:
+                close()
+            out.append(f'<p style="color:{_TEXT};margin:0 0 {gap}px 0">{body}</p>')
+            continue
+
+        # A bullet goes as a list written 1. 1. 1.: always the next one.
+        tag, number = ("ol", int(item.group(1))) if item.group(1) else ("ul", 1)
+        while len(levels) > 1 and indent < levels[-2].indent + 2:
+            close()
+        if not levels and indent >= 2:
+            begin(0, tag, 1)        # what it stands under came before this list
+        level = levels[-1] if levels else None
+        if level is None or (indent >= level.indent + 2 and len(levels) < 4):
+            begin(indent, tag, number)
+        else:
+            if tag == level.tag and number == level.alike:
+                number = level.shown + 1
+            else:
+                level.alike = None
+            if tag != level.tag or number != level.shown + 1:
+                close()
+                begin(level.indent, tag, number)
+        levels[-1].shown = number
+        out.append(f'<li style="margin-bottom:{gap}px;color:{_TEXT}">{body}</li>')
+
+    while levels:
+        close()
     return "".join(out)
 
 
@@ -437,19 +515,10 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
             i += 1
             continue
 
-        bullet = _BULLET_RE.match(line)
-        ordered = _ORDERED_RE.match(line)
-        if bullet or ordered:
-            is_ordered = ordered is not None
-            pattern = _ORDERED_RE if is_ordered else _BULLET_RE
-            items: list[tuple[int, str]] = []
-            while i < len(lines):
-                m = pattern.match(lines[i])
-                if not m:
-                    break
-                items.append((len(m.group(1)), m.group(2)))
-                i += 1
-            parts.append(_render_list(items, is_ordered, cites))
+        if _ITEM_RE.match(line):
+            end = _list_end(lines, i)
+            parts.append(_render_list(lines[i:end], cites))
+            i = end
             continue
 
         if line.strip():
