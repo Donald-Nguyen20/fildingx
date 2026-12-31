@@ -192,6 +192,18 @@ class SignalMap:
                 out.append((text, scores[i]))
         return out
 
+    def spelled(self, text: str) -> str:
+        """A question, or a name, in the one spelling; a word no list knows keeps its accents."""
+        return self._in_one_spelling(names.norm_question(text))
+
+    def spelling_of(self, name: str) -> str:
+        """The one spelling of a name as `find` gives it."""
+        return self._con.execute("SELECT one FROM name WHERE text = ?", (name,)).fetchone()[0]
+
+    def names_spelled(self, spelling: str) -> list:
+        """Every name that reads so in the one spelling: TURB TRIP and TURBINE TRIP."""
+        return [name for (name,) in self._con.execute("SELECT text FROM name WHERE one = ?", (spelling,))]
+
     def places(self, name: str) -> list:
         """[(cpu, sheet label, database, sheet, net)] of a name as `find` gives it."""
         return self._con.execute(

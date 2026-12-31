@@ -90,8 +90,8 @@ HOT | hot | nóng
 O2 | oxygen | oxy, ôxy
 HIGH, HI | high | cao, tăng cao
 LOW, LO | low | thấp, tụt, giảm thấp
-HIHI, HI HI, HIGH HIGH, HH | very high, high high | quá cao, rất cao, cao cao
-LOLO, LO LO, LOW LOW, LL | very low, low low | quá thấp, rất thấp, thấp thấp
+HIHI, HI HI, HIGH HIGH, HH | very high, high high | quá cao, rất cao, cao cao, tăng cao cao
+LOLO, LO LO, LOW LOW, LL | very low, low low | quá thấp, rất thấp, thấp thấp, giảm thấp thấp
 DMD, DEMAND | demand | nhu cầu, yêu cầu
 FDBK, FEEDBACK | feedback, feed back | phản hồi, hồi tiếp
 SETP, SET POINT, SETPOINT | set point, setpoint | giá trị đặt, điểm đặt
@@ -112,7 +112,7 @@ BLOCK, BLK | block |
 MODE, MOD | mode | chế độ
 
 # --- Positions ---
-I/L, INL, INLET | inlet, suction | đầu vào, đầu hút, cửa vào, vào
+I/L, INL, INLET | inlet, suction | đầu vào, đầu hút, cửa vào, vào, hút
 O/L, OTL, OUTLET | outlet | đầu ra, cửa ra, ra
 DSCH, DISCHARGE | discharge | đầu đẩy, xả ra, đầu xả
 UPR, UPPER | upper | phía trên, bên trên, trên
@@ -278,6 +278,7 @@ EXTRN, EXTRACTION | extraction, bleed | cửa trích, trích hơi
 EXTRNSTM, EXTRN STM | extraction steam, bleed steam | hơi trích, cửa trích hơi
 EXH HOOD, EXHD | exhaust hood | chụp thoát hơi, khoang thoát hơi, thân thoát hơi, thoát hơi
 THRUST POSN | thrust position, axial position | di trục, độ di trục
+DIF EXP, DIFF EXP, DIF EXPANSION | differential expansion | giãn nở vi sai, dãn nở vi sai, giãn nở tương đối, dãn nở tương đối
 OVERSPEED, OVRSPD, OVSP | over speed | vượt tốc, quá tốc
 T GEAR | turning gear | quay trục, bộ quay trục, via trục
 THERMAL STRESS, TERMAL STRESS | thermal stress | ứng suất nhiệt

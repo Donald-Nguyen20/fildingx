@@ -48,7 +48,7 @@ from core.logic_limits import alarm_pins, curve_input, limits, never
 from core.logic_net import _GLOBAL, ANY, Block
 from ui.dcs_logic import dbreader
 
-VERSION = 8                          # raise when what the file holds, or a rule behind it, changes
+VERSION = 9                          # raise when what the file holds, or a rule behind it, changes
 _PREFIX = "dcs_logic_"
 _PASSES = ("pass", "point")          # blocks whose output is their input, under another name
 _HANDS_ON = (*_PASSES, "alarm")      # an alarm too, beside its levels: the operator knows the
@@ -893,6 +893,12 @@ def _says(name: str, other: str) -> bool:
     words, wanted = _WORD.findall(name.upper()), _WORD.findall(other.upper())
     wanted = [word for word in wanted if word not in _KIND_WORDS] or wanted
     return all(any(_same_word(a, b) for a in words) for b in wanted)
+
+
+def besides(name: str, other: str) -> list:
+    """The words of a name that another does not say: ["CONDT"] of "MFT CONDT" beside "MFT"."""
+    said = _WORD.findall(other.upper())
+    return [word for word in _WORD.findall(name.upper()) if not any(_same_word(word, one) for one in said)]
 
 
 def _same_word(a: str, b: str) -> bool:

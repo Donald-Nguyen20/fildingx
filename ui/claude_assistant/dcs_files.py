@@ -66,7 +66,7 @@ class DcsFiles(QObject):
         path = logic_table.ready(self.folder)
         if not path:
             self.making.emit()
-            made = subprocess.run(paths.logic_query_args("table", self.folder), capture_output=True,
+            made = subprocess.run(paths.helper_args("--logic-query", "table", self.folder), capture_output=True,
                                   stdin=subprocess.DEVNULL, creationflags=_QUIETLY, timeout=_LONGEST)
             path = logic_table.ready(self.folder)
             if not path:

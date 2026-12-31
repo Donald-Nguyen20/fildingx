@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import heapq
 from collections import deque
+from copy import copy
 from dataclasses import dataclass, field, replace
 from math import ceil, floor, inf
 
@@ -119,10 +120,21 @@ class _Settle:
                 self.put(source, lb.flip(value) if inverted and value in (0, 1) else value)
 
 
-def rest(net, facts: dict, held=()) -> Rest:
+def rest(net, facts: dict, held=(), since: Rest = None) -> Rest:
     """The steady state that follows from `facts` {signal: value}. The signals in
     `held` keep their value whatever the logic makes of them: a load or a level the
-    user gives, which the plant and not the logic decides."""
+    user gives, which the plant and not the logic decides. `since` is the state that
+    followed from fewer of these facts: the others are worked in from there. Knowing more
+    changes nothing that is known, so it comes to the same, but where something does not
+    fit: which value is kept then hangs on the order, and all is worked out anew."""
+    if since is not None and not since.clashes:
+        work = _Settle(net, {}, held)
+        work.values = since.values.copy()
+        for signal, value in facts.items():
+            work.put(signal, value)
+        work.run()
+        if not work.clashes:
+            return Rest(work.values, frozenset(held), [])
     work = _Settle(net, facts, held)
     for number, block in enumerate(net.blocks):
         if not block.ins or lb.kind(block) in lb.PULSES:
@@ -271,6 +283,15 @@ class Run:
         held = self.start.held - self._plants - self.ramps.keys() - self.lags.keys()
         self._takes = {s: ((False, 0, self.values[s]),) for s in held}
         self._own = {s: self.values[s] for s in held}                  # what the logic makes of it
+
+    def copy(self) -> "Run":
+        """The run as far as it has got, to go on by itself: whatever a run changes is a
+        list, a dict or a set of things that do not change."""
+        new = copy(self)
+        for name, held in vars(self).items():
+            if isinstance(held, (list, dict, set)):
+                setattr(new, name, held.copy())
+        return new
 
     # ── what is asked of the plant ──
     def at(self, when: float, signal: int, value, text: str = "", hold: bool = False,

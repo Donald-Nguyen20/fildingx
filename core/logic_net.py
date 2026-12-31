@@ -36,7 +36,7 @@ from ui.dcs_logic import dbreader, sheet_render, signal_graph
 
 _LOG = logging.getLogger(__name__)
 
-VERSION = 4                          # raise when what is stored changes, or how signals are joined
+VERSION = 5                          # raise when what is stored changes, or how signals are joined
 ANY = "ANY"                          # one signal sent by several controllers
 _GLOBAL = re.compile(r"^(?:[AD][IQ]\d{4}|[A-Z]{2}\d{4})$")   # an I/O point or a register
 _NO_SHEET = 0                        # the sheet of a net that is one per controller
@@ -256,11 +256,13 @@ class _Builder:
         return makers[0] if len(makers) == 1 else self._any(key, makers)
 
     def _any(self, key: tuple, makers: list) -> tuple:
-        """A signal several controllers send, as one block that is on when any is."""
+        """A signal several controllers send, as one block that is on when any is. It stands on
+        the sheet of the first of them."""
         joined = (key[0], _NO_SHEET, "+".join("%d.%s.%s" % m for m in sorted(makers)))
         if joined not in self.index:
+            dbi, sheet, net = makers[0]
             self.blocks.append(Block(
-                ANY, (makers[0][0], makers[0][1]),
+                ANY, (dbi, sheet if sheet != _NO_SHEET else dcs_links.written(self.dbs[dbi]).get(net, sheet)),
                 tuple((i + 1, self.number(m), False) for i, m in enumerate(makers)),
                 ((len(makers) + 1, self.number(joined)),), {}))
         return joined
@@ -327,6 +329,20 @@ def _load(path: str, dbs: list, stamp: str):
         return net
     except (sqlite3.Error, ValueError, KeyError, TypeError):
         return None                          # damaged or half written: built again
+
+
+def stored(folder: str) -> bool:
+    """Whether the network of the folder, as its files are now, is there to be read."""
+    dbs = lq._dcs_dbs(folder)
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % store_path(folder).replace("\\", "/"), uri=True)
+        try:
+            row = con.execute("SELECT body FROM part WHERE name = 'stamp'").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+    return bool(dbs) and row is not None and row[0] == _stamp(dbs)
 
 
 _OPEN: dict = {}

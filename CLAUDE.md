@@ -45,7 +45,7 @@ python logic_query.py tree  <dcs_folder> <signal> [depth] [inputs]   # the logic
 python logic_query.py uses  <dcs_folder> <signal> [depth]   # what it does, and what holding it at 1 or 0 forces
 python logic_query.py trace <dcs_folder> <signal>
 python logic_query.py about   <dcs_folder> "<device, tag or signal; another>" [rows]   # from the logic table: what stops, blocks and starts a device; what makes a signal and what it makes
-python logic_query.py whatif  <dcs_folder> "<NAME=1; MWD=430; DEVICE=stopped>" ["<so already>"] [rows]   # what follows for certain, and what follows from that
+python logic_query.py whatif  <dcs_folder> "<NAME=1; MWD=430; DEVICE=stopped>" ["<so already>"] [rows]   # what follows for certain, and what follows from that; DEVICE=tripped also calls for the one in reserve
 python logic_query.py compare <dcs_folder> "<device or signal>" "<another, or a proposal: [A] OR [B] for 5 s>"
 python logic_query.py table   <dcs_folder>            # makes the logic table, about a minute; the app does it by itself
 python page_image.py "<db path>" <file id|doc_number> <page> [RxC:n]   # a page as a PNG for the agent's Read

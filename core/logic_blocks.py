@@ -349,13 +349,17 @@ def compare(side: str, value, limit, back, held):
     return held
 
 
-def points(block) -> list:
-    """The points [(x, y), …] of a function generator; none when one of them is not set."""
-    count, first = _CURVES[block.code]
-    count = count if isinstance(count, int) else int(number(block.par.get(count, "")) or 0)
-    spots = [(number(block.par.get(str(first + 2 * i), "")), number(block.par.get(str(first + 1 + 2 * i), "")))
-             for i in range(count)]
-    return [] if any(None in spot for spot in spots) else spots
+def points(block) -> tuple:
+    """The points ((x, y), …) of a function generator; none when one of them is not set.
+    Read from the drawing once and kept on the block: a run asks for them 100,000 times."""
+    kept = vars(block)
+    if "points" not in kept:
+        count, first = _CURVES[block.code]
+        count = count if isinstance(count, int) else int(number(block.par.get(count, "")) or 0)
+        spots = tuple((number(block.par.get(str(first + 2 * i), "")), number(block.par.get(str(first + 1 + 2 * i), "")))
+                      for i in range(count))
+        kept["points"] = () if any(None in spot for spot in spots) else spots
+    return kept["points"]
 
 
 def _curve(block, x):

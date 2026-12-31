@@ -18,21 +18,35 @@ findings, what happens second by second, and what follows when a pump still
 running after it is lost too. A case that cannot be tried has an "error" of its
 own; failures of the whole are {"error": ...} with a non-zero exit. The DCS
 databases are only read; the first run on a folder takes a minute or so and
-leaves its network in paths.DATA_DIR.
+leaves its network in paths.CACHE_DIR.
+
+Several cases are worked out side by side: this program starts others like it, each
+for one case, as far as the computer has processors and memory for them.
 """
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import paths                            # noqa: E402 -- beside this file, as core is
+from core.computer import free_memory   # noqa: E402
+
 _CASES = 8                              # in one call
+_AT_ONCE = 4                            # programs that work on them, this one among them
+_ROOM = 800 << 20                       # bytes of free memory asked for each: it takes about 420 MB
+_LONGEST = 280                          # s a case may take in a program of its own
+_QUIETLY = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _LINES = 60                             # of one timeline
 _CAUSES = 3                             # signals named behind a line; a finding names all
 _LISTED = 6                             # alarms or commands named in one line
 _QUIET = ("alarm", "command")           # lines left out first when there are too many
+_SAID_ONCE = ("assumed", "not_looked_at")      # said for all the cases together where they agree
 
 
 def _where(net, signal: int) -> dict:
@@ -97,7 +111,7 @@ def _case(checker, text: str) -> dict:
 def _shared(cases: list) -> dict:
     """What every case assumes and leaves out, said once; a case keeps what is its own."""
     out, tried = {}, [case for case in cases if "error" not in case]
-    for name in ("assumed", "not_looked_at"):
+    for name in _SAID_ONCE:
         common = [x for x in (tried[0][name] if tried else ()) if all(x in case[name] for case in tried)]
         if common:
             out[name] = common
@@ -108,10 +122,49 @@ def _shared(cases: list) -> dict:
     return out
 
 
+def _others(cases: int) -> int:
+    """How many programs are started to work beside this one."""
+    return max(0, min(cases, _AT_ONCE, (os.cpu_count() or 1) // 2, free_memory() // _ROOM) - 1)
+
+
+def _apart(folder: str, text: str):
+    """The case worked out in a program of its own, or None when that went wrong."""
+    try:
+        done = subprocess.run(paths.helper_args("--proposal-check", folder, text), capture_output=True,
+                              stdin=subprocess.DEVNULL, creationflags=_QUIETLY, timeout=_LONGEST)
+        said = json.loads(done.stdout.decode("utf-8"))
+        case = said["cases"][0]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+    return case if "error" in case else {**case, **{name: said.get(name, []) for name in _SAID_ONCE}}
+
+
+def _all(folder: str, texts: list) -> list:
+    """The answers in the order of the cases, whichever program worked them out."""
+    from core import logic_net, proposal_case as pc
+    others = _others(len(texts))
+    if others and not logic_net.stored(folder):
+        logic_net.open_net(folder)      # made here once, and not by each of them
+    waiting, cases = deque(enumerate(texts)), [None] * len(texts)
+
+    def take(work) -> None:
+        while True:
+            try:
+                number, text = waiting.popleft()
+            except IndexError:
+                return
+            cases[number] = work(text)
+
+    with ThreadPoolExecutor(others or 1) as pool:
+        for _ in range(others):
+            pool.submit(take, lambda text: _apart(folder, text))
+        checker = pc.checker(folder)
+        take(lambda text: _case(checker, text))
+    return [case or _case(checker, text) for case, text in zip(cases, texts)]
+
+
 def check(folder: str, texts: list) -> dict:
-    from core import proposal_case as pc
-    checker = pc.checker(folder)
-    cases = [_case(checker, text) for text in texts]
+    cases = _all(folder, texts)
     shared = _shared(cases)
     return {"dcs_folder": folder, "cases": cases, **shared}
 

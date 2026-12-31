@@ -527,7 +527,7 @@ def model(net, state: State, place=None) -> pr.Model:
     start = logic_sim.rest(net, given, held)
     while clear := _cleared(net, start, given):          # one memory may stand behind another
         given.update(clear)
-        start = logic_sim.rest(net, given, held)
+        start = logic_sim.rest(net, given, held, start)
     start = _kept(net, start)
     load = {at(_DEMAND): tuple((at(s), 1.0) for s in _FOLLOW), at(_COAL_PROGRAM): ((at(_COAL), 1.0),)}
     return pr.Model(net, place or logic_sim.order(net), start, _rules(net, state), _watches(net),

@@ -88,6 +88,9 @@ _OP_WORDS = {"VÀ": "AND", "HOẶC": "OR", "KHÔNG-VÀ": "NAND", "KHÔNG-HOẶC"
              "đảo": "NOT", "chốt SR": "SR latch", "hằng số": "constant",
              "đệm": "buffer", "trễ": "delay", "so sánh": "compare"}
 _NOTE_WORDS = {"gioi han do sau": "depth limit reached", "vong lap": "loop"}
+# The address of a signal two controllers make, "3.293.01+4.293.01": the first of its makers,
+# as (database, sheet, net) of logic_net._any.
+_BY_BOTH = re.compile(r"(\d+)\.(\d+)\.([^+]+)\+\d+\.\d+\.")
 _LEAF_KINDS = {
     "cross": "cross-reference", "source": "source", "opaque": "unresolved",
     "const-empty": "unconnected", "button": "operator button",
@@ -185,6 +188,11 @@ def _resolve(folder: str, target: str) -> dict:
         db = file_named(dbs, fname)
         if db is None:
             raise LookupError("No such database in this folder: %s" % fname)
+        both = _BY_BOTH.match(net)
+        if both and int(both[1]) < len(dbs):
+            from core import dcs_links
+            db, sheet, net = dbs[int(both[1])], both[2], both[3]
+            sheet = str(dcs_links.written(db).get(net, sheet)) if sheet == "0" else sheet
         return {"name": signal_graph._name_of(db, int(sheet), net) or net,
                 "ref": _ref(db, sheet, net), "_db": db, "_sheet": int(sheet), "_net": net,
                 "_dbs": dbs, "also_at": [], "also_at_omitted": 0}

@@ -52,16 +52,20 @@ class Device(NamedTuple):
 class Stage(NamedTuple):
     devices: tuple                   # (("CEP A", "stopped"), …): what has happened by now; () at first
     effects: list                    # [Effect] from then on
+    still: frozenset = frozenset()   # the numbers of the devices that have stopped by now
 
 
 _FAMILY = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]|\d)(?![A-Za-z0-9])")    # the letter or figure that tells twins apart
 _ONE_OF = re.compile(r"[A-Z]?(?: (?:[A-D]|[RL]|(?:[RL] ?)?\d))?")    # what a transmitter's name adds: " A", " 2", " L 1"; "E A" to "G-SID"
+_PUT_OUT = re.compile(                                              # what a machine puts out is low: "CBP OTL WTR PRESS LO LO"
+    r"(.+?) (?:OL|OTL|OUTLET|DSCH|DISCH) (?:.* )?(?:PRESS|PRS|FLW|FLOW) (?:LO|LOW)\b(?!.*SIM).*")
 _ASIDE = re.compile(                                                # what a name adds of how the figure is come by
     r" ?\((?:MC-[ABC]|BALANCING|MVG|(?:AFR|BFR) (?:LAG|RATE LM)|FOR DCS|TSQ-[AB]|MPag|kPaa|%)\)$")
 # What a device does for certain: by a pin that forces it, or by the command it is given.
 _FORCED = {"forced_stop": "stopped", "outside_stop": "stopped", "forced_close": "closed", "forced_open": "opened"}
 _COMMANDS = {"start_cmd": "running", "stop_cmd": "stopped", "open_cmd": "opened", "close_cmd": "closed"}
 _EVENT = 200                         # moving so many signals is an event of the unit: MFT 3,233, a turbine trip 473
+_AT_ONCE = 500                       # signals read by one query
 
 
 def _same_measurement(name: str, other: str) -> bool:
@@ -130,20 +134,23 @@ class Table:
 
     # ── which signal ──
     def signal(self, signal: int) -> Signal:
-        found = self._seen.get(signal)
-        if found is None:
-            found = self._seen[signal] = self._signal(signal)
-        return found
+        if signal not in self._seen:
+            self._read([signal])
+        return self._seen[signal]
 
-    def _signal(self, signal: int) -> Signal:
-        rows = self._rows(
-            "SELECT s.id, COALESCE(s.called, s.name, ''), COALESCE(t.label, c.name), c.file, s.sheet, s.net, s.logic "
-            "FROM signal s JOIN controller c ON c.id = s.controller "
-            "LEFT JOIN sheet t ON t.controller = s.controller AND t.sheet = s.sheet WHERE s.id = ?", (signal,))
-        if not rows:
-            return Signal(signal, "", "", "", 0, "", True)
-        *found, logic = rows[0]
-        return Signal(*found, bool(logic), logic == logic_table._SHOWN)
+    def _read(self, signals: list) -> None:
+        """Take in what some signals are, many at a time: an MFT moves thousands."""
+        wanted = [signal for signal in dict.fromkeys(signals) if signal not in self._seen]
+        for at in range(0, len(wanted), _AT_ONCE):
+            some = wanted[at:at + _AT_ONCE]
+            for signal in some:
+                self._seen[signal] = Signal(signal, "", "", "", 0, "", True)
+            for *found, logic in self._rows(
+                    "SELECT s.id, COALESCE(s.called, s.name, ''), COALESCE(t.label, c.name), c.file, s.sheet, s.net, "
+                    "s.logic FROM signal s JOIN controller c ON c.id = s.controller "
+                    "LEFT JOIN sheet t ON t.controller = s.controller AND t.sheet = s.sheet "
+                    "WHERE s.id IN (%s)" % ",".join("?" * len(some)), some):
+                self._seen[found[0]] = Signal(*found, bool(logic), logic == logic_table._SHOWN)
 
     def at(self, file: str, sheet: int, net: str):
         """The signal at an address, None when there is none."""
@@ -263,6 +270,7 @@ class Table:
              [s for s in self.readers(level) if run.stands(s) is None]) for level, (source, limit) in left.items()]
 
     def _named(self, answer) -> list:
+        self._read([effect.signal for effect in answer.effects])
         return [effect for effect in answer.effects if self.signal(effect.signal).name]
 
     def course(self, facts: dict, given: dict = None, before: dict = None, most: int = 4) -> list:
@@ -270,17 +278,20 @@ class Table:
         stop, start, open or close have done so, and so on."""
         run = logic_gates.Run(self.gates, given)
         out, came, coming, stands, told = [], (), facts, {}, set()
+        still = {device for fact in facts.items() for device, in self._rows(
+            "SELECT device FROM contact WHERE signal = ? AND value = ? AND state = 'stopped'", fact)}
         while True:
             effects = self._named(run.come(coming, before if not out else None))
             fresh = [e for e in effects if (e.signal, e.value) not in told]
             told.difference_update((e.signal, 1 - e.value) for e in fresh if e.value in (0, 1))
             told.update((e.signal, e.value) for e in fresh)
             if fresh or not out:
-                out.append(Stage(came, fresh))
+                out.append(Stage(came, fresh, frozenset(still)))
             obeyed = {number: way for number, way in self._told_to(
                 fresh if came else [*(Effect(s, v, 0.0, 0.0) for s, v in facts.items()), *fresh]).items()
                 if stands.get(number) != way}
             stands.update(obeyed)
+            still = {number for number in {*still, *stands} if stands.get(number, "stopped") == "stopped"}
             devices, coming = sorted(((self.device(number), way) for number, way in obeyed.items()),
                                      key=lambda one: (one[0].name, one[0].kks)), {}
             for device, way in devices:
@@ -290,6 +301,23 @@ class Table:
             if not coming or len(out) >= most:
                 return out
             came = tuple((self.known_by(device), way) for device, way in devices)
+
+    def runs_dry(self, still) -> list:
+        """[(signal, [the machines])] of the signals that say that the pressure or the flow
+        behind some machines is low, once all of these are among those that stand `still`: CBP
+        OTL WTR PRESS LO LO behind CBP A and CBP B. No wire leads there, the plant does it, so
+        it goes by the names alone, and tells those that bring something about."""
+        if not hasattr(self, "_put_out"):
+            machines, self._put_out = {}, []
+            for number, name in self._rows("SELECT id, name FROM device WHERE kind = 'motor' AND name <> '' ORDER BY name"):
+                machines.setdefault(re.sub(r"[ \d][A-Z\d]$", "", _plain(name)), {})[number] = name
+            low = [signal for signal, in self._rows("SELECT DISTINCT same FROM signal WHERE logic = 1 AND name LIKE '% LO%'")]
+            self._read(low)
+            for signal in low:
+                named = _PUT_OUT.fullmatch(_plain(self.signal(signal).name))
+                if named and named[1] in machines and self.brings(signal, 1) and not self.never_moves(signal):
+                    self._put_out.append((signal, machines[named[1]]))
+        return [(signal, [*machines.values()]) for signal, machines in self._put_out if machines.keys() <= set(still)]
 
     def _told_to(self, effects: list) -> dict:
         """{device number: "stopped", …} of the devices some effects command for certain."""
@@ -521,6 +549,11 @@ class Table:
         return self._rows("SELECT d.id, d.name, p.name FROM pin p JOIN device d ON d.id = p.device "
                           "WHERE p.signal = ? AND p.output = 0 AND p.inverted = ? ORDER BY d.id",
                           (signal, 1 - value)) if value in (0, 1) else []
+
+
+def _plain(name: str) -> str:
+    """A name in letters, figures and single spaces: "M-BFP O/L" is "MBFP OL"."""
+    return " ".join(re.sub(r"[^A-Z0-9 ]", "", name.upper()).split())
 
 
 def _unpacked(body: bytes) -> dict:

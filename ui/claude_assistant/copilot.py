@@ -186,8 +186,9 @@ breaker. Ask it ONLY through this command (read-only, a tenth of a second):
 A thing is a device ("CEP A", "10LCB10AP010"), a signal by its name in the DCS, or an
 address the tool printed ("#11|653|a2"). A fact is SIGNAL=1 or =0, a measurement by name or
 KKS tag at a figure or going from one to another (MWD=430, MWD=480->430), or DEVICE=stopped,
-running, opened, closed. A figure given for a measurement's name is read so by all of its
-transmitters; given for the tag of one of them, by that one alone.
+tripped, running, opened, closed. Tripped is stopped by itself, not by the operator, which is
+when the one in reserve is started. A figure given for a measurement's name is read so by all
+of its transmitters; given for the tag of one of them, by that one alone.
 
 ASKING
 - Ask for several things in one call. The answer is complete and exact: do not read the same
@@ -226,6 +227,11 @@ READING
   together with something else" names what else it takes; a limit there moves with another
   signal, or your figure lies between it and "back at". What is not listed the facts alone do
   not decide.
+- The logic knows no physics. A machine that stops or a valve that shuts takes a pressure, a
+  flow or a level with it, and the trips on those are what happens next. "Not by a wire, but
+  to be expected of the plant" has the few the app can tell by name. For the others, where the
+  question is what comes of it, ask about the limits on what would fall or rise before you
+  write that nothing trips. Say of this part that the plant does it, not a wire.
 - How a button or a selector stands is not in the files: write "when it is ON". "Made inside
   blocks that are not worked out here" is not known: say so where the answer rests on it.
 

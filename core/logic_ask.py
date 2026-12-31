@@ -19,10 +19,11 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from typing import NamedTuple
 
 from core import kks, logic_compare, logic_conditions as lc, logic_devices
 from core.logic_lookup import Device, Table
-from core.logic_words import Card, Group, Words, figure, places
+from core.logic_words import EXPECTED, PARTLY, Card, Group, Words, figure, places
 
 ROWS = 14                            # lines of a list before "… and 30 more"
 BEHIND = 24                          # conditions read on behind the ones asked for
@@ -43,6 +44,15 @@ _STATES = {"stopped": "stopped", "running": "running", "started": "running", "op
 _OF_A_BREAKER = {"stopped": "opened", "running": "closed"}
 
 
+class Follows(NamedTuple):
+    """What follows from some facts."""
+    taken: str                       # "Taken as: …", what the names typed were read as; "" when that is plain
+    left_out: bool                   # another signal of a name typed would have done something else
+    stages: list                     # [(what the devices have done by then, rows)], the first with ()
+    expected: tuple                  # rows of what the plant does then, though no wire tells it
+    partly: list                     # rows of what comes only together with something else
+
+
 def _mark(signal: int, begins: bool = False) -> str:
     return "%s\x02%d\x03" % ("\x01" if begins else "", signal)
 
@@ -55,8 +65,8 @@ class Ask:
     """The questions put to one table. `nearest(text)` gives the signals closest to a text,
     each {"name": …}, for a name nothing bears."""
 
-    def __init__(self, table: Table, nearest=lambda _text: []):
-        self.table, self.words, self.nearest = table, Words(table), nearest
+    def __init__(self, table: Table, nearest=lambda _text: [], words: Words = None):
+        self.table, self.words, self.nearest = table, words or Words(table), nearest
 
     # ── what a text names ──
     def told(self, text: str) -> list:
@@ -69,7 +79,7 @@ class Ask:
         _title, pins = logic_compare.command_pins(self.table, things[0], title)
         return [self.table.signal(things[0].pins[pin][0]).ref for pin in pins]
 
-    def _things(self, text: str) -> list:
+    def things(self, text: str) -> list:
         """The devices (Device) or the signals (numbers) of a name, a tag or an address."""
         text = " ".join(text.split())
         found = self._found(text)            # as written first: a name may end in a bracket
@@ -116,9 +126,9 @@ class Ask:
                     if _letters(name) == _letters(text) != ""])      # "M-BFP" is MBFP
 
     def _signal(self, text: str) -> int:
-        thing = self._things(text)[0]
+        thing = self.things(text)[0]
         if isinstance(thing, Device):
-            raise LookupError("%s is a device: name one of its signals, or say \"%s=stopped\" (running, opened, closed)"
+            raise LookupError("%s is a device: name one of its signals, or say \"%s=stopped\" (tripped, running, opened, closed)"
                               % (thing.name or thing.kks, text.strip()))
         return thing
 
@@ -126,7 +136,7 @@ class Ask:
     def about(self, text: str, rows: int = ROWS) -> str:
         out, told = [], set()
         for part in filter(None, map(str.strip, text.split(";"))):
-            things = self._things(part)
+            things = self.things(part)
             if len(things) > 3:
                 out.append("%s stands for %d things: %s" % (part, len(things), "; ".join(
                     self._called(thing) for thing in things[:40])))
@@ -289,51 +299,54 @@ class Ask:
         return ". ".join(said)
 
     # ── what if ──
-    def what_if(self, facts: str, given: str = "", rows: int = ROWS) -> str:
-        """`facts` come together; `given` is so before them and stays so."""
+    def supposed(self, facts: str, given: str = "") -> Follows:
+        """What follows when `facts` come together; `given` is so before them and stays so."""
         come, before, typed = self._facts(facts)
         stays, _before, typed_too = self._facts(given) if given else ({}, {}, {})
         if not come:
             raise LookupError("say what comes: \"NAME=1; NAME=0; MWD=430; CEP A=stopped\"")
         (come, before), (stays, _before) = self.words.as_told(come, before), self.words.as_told(stays, {})
         stages = self.table.course(come, stays, before)
-        lines = self._taken({**typed_too, **typed}, {**stays, **come}, {
-            (effect.signal, effect.value) for stage in stages for effect in stage.effects})
-        for i, stage in enumerate(stages):
-            if stage.devices:
-                there = ["%s %s" % one for one in stage.devices]
-                lines.append("Once this has happened: %s%s" % (", ".join(there[:12]), " and %d more" % (
-                    len(there) - 12) if len(there) > 12 else ""))
-            else:
-                lines.append("For certain:")
-            told = self.words.follows(stage.effects, come)
-            lines += ["- " + self._row(row) for row in told[:rows]]
+        certain = {(effect.signal, effect.value) for stage in stages for effect in stage.effects}
+        taken, left_out = self._taken({**typed_too, **typed}, {**stays, **come}, certain)
+        return Follows(taken, left_out, [(stage.devices, self.words.follows(stage.effects, come)) for stage in stages],
+                       self.words.expected(stages), [row for row in self.words.partly(come, stays, before)
+                                                     if (row.bits[0].signal, row.value) not in certain])
+
+    def what_if(self, facts: str, given: str = "", rows: int = ROWS) -> str:
+        """`supposed` as text."""
+        return self.follows(self.supposed(facts, given), rows)
+
+    def follows(self, found: Follows, rows: int = ROWS) -> str:
+        lines, lists = [found.taken] if found.taken else [], []
+        for devices, told in found.stages:
+            there = ["%s %s" % one for one in devices]
+            lists.append(("Once this has happened: %s%s" % (", ".join(there[:12]), " and %d more" % (
+                len(there) - 12) if len(there) > 12 else "") if there else "For certain:", told))
+        lists += [(title + ":", told) for title, told in ((EXPECTED, found.expected), (PARTLY, found.partly)) if told]
+        for title, told in lists:
+            lines += [title, *("- " + self._row(row) for row in told[:rows])]
             if len(told) > rows:
                 lines.append("- … and %d more" % (len(told) - rows))
             if not told:
                 lines.append("- nothing that has a name")
-        partly = [row for row in self.words.partly(come, stays, before)
-                  if (row.bits[0].signal, row.value) not in {(e.signal, e.value) for s in stages for e in s.effects}]
-        if partly:
-            lines.append("Only together with something else:")
-            lines += ["- " + self._row(row) for row in partly[:rows]]
-            if len(partly) > rows:
-                lines.append("- … and %d more" % (len(partly) - rows))
         return self._told_apart("\n".join(lines))
 
-    def _taken(self, typed: dict, facts: dict, follow: set) -> list:
+    def _taken(self, typed: dict, facts: dict, follow: set) -> tuple:
         """The facts as they were understood, where the name typed does not settle it: of a
         figure the signal and its unit, since a measurement goes by the name in the logic, by
         the one on the operator's screen and by its tag, and not always in one unit, and the
         transmitters taken to read the same; of a contact, what it says of its device; and
-        every other signal of that name that would do something and does not `follow`."""
-        said = []
+        every other signal of that name that would do something and does not `follow`. With
+        whether there is such another one."""
+        said, left_out = [], False
         for signal, name in typed.items():
             found, value, called = self.table.signal(signal), facts[signal], self.words.name(signal)
             state = self.table.says(signal, value)[0] if found.logic else ""
             named = self.table.named(name) + ([] if found.logic else self.table.named(called))
             others = [s for s in dict.fromkeys(named) if s not in facts and (s, value) not in follow and (
                 self.table.brings(s, value) if found.logic else self.table.bounds(s))]
+            left_out |= bool(others)
             if found.logic and not others and not state:
                 continue
             units = Counter() if found.logic else Counter(
@@ -348,12 +361,13 @@ class Ask:
                         " @%s (left out, of the same name: %s%s)" % (
                             found.sheet, left, " and %d more" % (len(others) - _TAKEN)
                             if len(others) > _TAKEN else "") if others else ""))
-        return ["Taken as: " + "; ".join(said)] if said else []
+        return "Taken as: " + "; ".join(said) if said else "", left_out
 
     def _facts(self, text: str) -> tuple:
         """({signal: value}, {signal: what it was before}, {signal: the name typed for it}) of
         "A=1; B=0; MWD=480->430; CEP A=stopped". A contact of a device named by its name stands
-        for the device; one named by its address for that contact alone."""
+        for the device; one named by its address for that contact alone. "CEP A=tripped": stopped,
+        and not by the operator, which is when its block calls for the pump in reserve."""
         facts, before, typed, along = {}, {}, {}, {}
         for part in filter(None, map(str.strip, text.split(";"))):
             name, _, value = part.rpartition("=")
@@ -361,14 +375,16 @@ class Ask:
             if not name:
                 raise LookupError("%r says no value: write NAME=1, NAME=0, NAME=430 or DEVICE=stopped" % part)
             if value in _STATES:
-                contacts, state = {}, _STATES[value]
-                for device in self._things(name):        # two valves may bear one name
+                contacts, trips, state = {}, {}, _STATES[value]
+                for device in self.things(name):        # two valves may bear one name
                     if isinstance(device, Device):
                         contacts.update(self.table.contacts(
                             device, _OF_A_BREAKER.get(state, state) if device.kind == "breaker" else state))
+                        if value == "tripped" and value in device.outputs:     # it ran, and nobody stopped it
+                            trips[device.outputs[value]] = 1
                 if not contacts:
                     raise LookupError("%s has no contact that says %r" % (name.strip(), value))
-                facts.update(contacts)
+                facts.update({**contacts, **trips})
                 continue
             signal, figures = self._signal(name), _AT.split(value)
             try:
@@ -399,23 +415,29 @@ class Ask:
 
     # ── compare ──
     def compare(self, one: str, two: str, rows: int = ROWS) -> str:
+        """`compared` as text."""
+        return self.text(self.compared(one, two), rows)
+
+    def text(self, card: Card, rows: int = ROWS) -> str:
+        return self._told_apart("\n".join([card.title, *self._groups(card, rows)]))
+
+    def compared(self, one: str, two: str) -> Card:
         """Two devices or two signals; or one of them against a proposal, a line with its
         signals in [brackets]."""
         if "[" in two:
-            card = self._proposal(one, two)
-        elif _JOINING.search(" %s " % two) and not self._found(two):
+            return self._proposal(one, two)
+        if _JOINING.search(" %s " % two) and not self._found(two):
             raise LookupError("a proposal has each of its signals in [brackets]: "
                               "\"[CEP A TEMP HI HI] OR [CONDR HTWL LVL LO LO] for 3 s\"")
-        else:                                    # "CEP A: stops" stands for all that CEP A is told
-            a, b = (self._things(name if self._found(name) else name.partition(":")[0])[0] for name in (one, two))
-            if isinstance(a, Device) != isinstance(b, Device):
-                raise LookupError("compare two devices or two signals, not one of each")
-            card = logic_compare.twins(self.words, a, b)
-        return self._told_apart("\n".join([card.title, *self._groups(card, rows)]))
+        # "CEP A: stops" stands for all that CEP A is told
+        a, b = (self.things(name if self._found(name) else name.partition(":")[0])[0] for name in (one, two))
+        if isinstance(a, Device) != isinstance(b, Device):
+            raise LookupError("compare two devices or two signals, not one of each")
+        return logic_compare.twins(self.words, a, b)
 
     def _proposal(self, target: str, line: str) -> Card:
         name, _, title = target.partition(":")
-        thing = self._things(name)[0]
+        thing = self.things(name)[0]
         if isinstance(thing, Device):
             title, logic = logic_compare.command(self.table, thing, title)
             title = "%s: %s" % (thing.name or thing.kks, title)

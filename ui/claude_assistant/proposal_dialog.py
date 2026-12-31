@@ -10,8 +10,8 @@ button and the load too (core/proposal_case.system).
 
 The network of the DCS folder is made once, kept in a file of its own and in
 memory, so the first check of a folder takes a minute or so and the next ones a
-second or a few. What follows when a pump or a mill more is lost runs the case again
-for each, so it is filled in after the rest.
+second or a few. What follows when a pump or a mill more is lost goes on from the end
+of the case for each of them, so it is filled in after the rest.
 """
 from __future__ import annotations
 

@@ -300,25 +300,27 @@ class Checker:
             if pick.ref and self.net.by_ref(pick.ref) is None:
                 raise CaseError(f"There is no signal “{pick.ref}”: take the ref logic_query gives")
         with self._lock:
-            model = self._plant(case.state)
-            steps = [system(case.state).step(self.net, case.state, p.key, p.at, p.value, p.lasts, p.ref)
-                     for p in case.picks]
-            return pr.check(model, steps, _end(case) + (after or _settles(case.state)))
+            return pr.check(self._plant(case.state), self._steps(case.state, case.picks),
+                            _end(case.picks) + (after or _settles(case.state)))
+
+    def _steps(self, state, picks) -> list:
+        return [system(state).step(self.net, state, p.key, p.at, p.value, p.lasts, p.ref) for p in picks]
 
     def losses(self, case: Case, result: pr.Result) -> list:
         """What follows when a pump that still runs at the end of the case is lost, each
         and, of three, each two: one after the other and at once, which the logic can take
-        differently (it holds "both T-BFPs run" for 1 s). With the mills, each mill too."""
+        differently (it holds "both T-BFPs run" for 1 s). With the mills, each mill too.
+        `result` is what check() gave for the case: every loss goes on from its end."""
         runs = feed_pumps.running(self.net, result.run.values)
         left = [key for key in NAMES if runs[key]]
         known = {(f.kind, f.text) for f in result.findings}
-        out = [self._loss(case, known, NAMES[key], (key,)) for key in left] if len(left) > 1 else []
+        out = [self._loss(case, result, known, NAMES[key], (key,)) for key in left] if len(left) > 1 else []
         for a, b in itertools.combinations(left, 2) if len(left) > 2 else ():
             first, second = NAMES[a], NAMES[b]
             out += _merged(f"{first} and {second}", (
-                self._loss(case, known, f"{first}, then {second}", (a, b), GAP),
-                self._loss(case, known, f"{second}, then {first}", (b, a), GAP),
-                self._loss(case, known, f"{first} and {second} at once", (a, b))))
+                self._loss(case, result, known, f"{first}, then {second}", (a, b), GAP),
+                self._loss(case, result, known, f"{second}, then {first}", (b, a), GAP),
+                self._loss(case, result, known, f"{first} and {second} at once", (a, b))))
         return out + self._mill_losses(case, result, known)
 
     def _mill_losses(self, case: Case, result: pr.Result, known: set) -> list:
@@ -326,13 +328,14 @@ class Checker:
         if len(on) < 2:
             return []
         return _merged(f"any one of the mills {', '.join(on)}",
-                       tuple(self._loss(case, known, f"Mill {mill}", (mill,)) for mill in on))
+                       tuple(self._loss(case, result, known, f"Mill {mill}", (mill,)) for mill in on))
 
-    def _loss(self, case: Case, known: set, lost: str, keys: tuple, gap: float = 0.0) -> Loss:
-        """The case again with the pumps or the mill `keys` lost after it, `gap` seconds apart."""
-        first = _end(case) + _settles(case.state)
-        got = self.check(Case(case.state, case.picks + tuple(
-            Pick(_LOSS[key], first + i * gap) for i, key in enumerate(keys))), AFTER)
+    def _loss(self, case: Case, result: pr.Result, known: set, lost: str, keys: tuple, gap: float = 0.0) -> Loss:
+        """The pumps or the mill `keys` lost where the case ended, `gap` seconds apart."""
+        first = result.horizon
+        picks = tuple(Pick(_LOSS[key], first + i * gap) for i, key in enumerate(keys))
+        with self._lock:
+            got = pr.check(result.model, self._steps(case.state, picks), _end(picks) + AFTER, result)
         names = tuple(NAMES.get(key, f"Mill {key}") for key in keys)
         return Loss(lost, first + gap * (len(keys) - 1),
                     tuple(line for line in got.lines if line.kind in (pr.TRIP, pr.RUNBACK)
@@ -359,8 +362,8 @@ def _merged(both: str, losses: tuple) -> list:
     return [replace(same[0], lost="; or ".join(loss.lost for loss in same)) for same in alike.values()]
 
 
-def _end(case: Case) -> float:
-    return max(p.at + p.lasts for p in case.picks)
+def _end(picks) -> float:
+    return max(p.at + p.lasts for p in picks)
 
 
 def _settles(state: feed_pumps.State) -> float:

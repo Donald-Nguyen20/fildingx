@@ -214,12 +214,12 @@ def logic_query_cmd() -> str:
     return "python logic_query.py"
 
 
-def logic_query_args(*args) -> list:
-    """The same command for the app to run by itself, as the list subprocess takes. From
-    source it names the interpreter running the app."""
+def helper_args(option: str, *args) -> list:
+    """The command of a helper, named by its key in HELPERS, for the app to run by itself:
+    the list subprocess takes. From source it names the interpreter running the app."""
     if is_frozen():
-        return [program_exe(), "--logic-query", *args]
-    return [sys.executable, os.path.join(APP_DIR, "logic_query.py"), *args]
+        return [program_exe(), option, *args]
+    return [sys.executable, os.path.join(APP_DIR, HELPERS[option]), *args]
 
 
 def page_image_cmd() -> str:

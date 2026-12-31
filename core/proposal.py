@@ -158,6 +158,8 @@ class Result:
     lines: list
     run: object
     model: Model = field(repr=False)
+    runs: object = field(repr=False)             # _Runs, for a check that goes on from this one
+    horizon: float                               # how long the steps were followed, s
 
 
 # ── reading the network ──────────────────────────────────────────────────────
@@ -322,10 +324,11 @@ def _set_out(model: Model):
     return logic_sim.Run(model.net, model.start, model.place, model.rules, model.ramps, model.lags, model.follows)
 
 
-def _run(model: Model, steps, horizon: float, skip=()) -> tuple:
+def _run(model: Model, steps, horizon: float, skip=(), since: tuple = ()) -> tuple:
     """(the run, its step lines, the findings the steps themselves gave). A signal in
-    `skip` is not held against the logic: the run without the hold."""
-    run, lines, findings = _set_out(model), [], []
+    `skip` is not held against the logic: the run without the hold. `since` is what this
+    gave for the steps before these: they go on from its end, and it stays as it is."""
+    run, lines, findings = (part.copy() for part in since) if since else (_set_out(model), [], [])
     for step in sorted(steps, key=lambda s: s.at):
         run.until(step.at)
         done = _perform(run, step, model.net, lines, findings)
@@ -339,6 +342,33 @@ def _run(model: Model, steps, horizon: float, skip=()) -> tuple:
             run.move(step.at, move.valve, move.to, step.text, move.lasts)
     run.until(horizon)
     return run, lines, findings
+
+
+class _Runs:
+    """The runs a check is made of: the steps as they are, the same without one of their
+    holds, and each hold turned over. After an earlier check each goes on from where that
+    one's ended, so nothing before it is worked out twice."""
+
+    def __init__(self, model: Model, steps: tuple, horizon: float, before=None):
+        self.steps = (*before.steps, *steps) if before else steps
+        self._model, self._new, self._horizon = model, steps, horizon
+        self._before, self._made = before._made if before else {}, {}
+
+    def carried_out(self, skip=()) -> tuple:
+        """The steps carried out, as _run gives it."""
+        since = self._before.get(skip, ())
+        self._made[skip] = _run(self._model, self._new if since else self.steps, self._horizon, skip, since)
+        return self._made[skip]
+
+    def turned(self, signal: int, value):
+        """The run in which nothing is done but `signal` held at `value`."""
+        run = self._before[signal, value].copy() if (signal, value) in self._before else None
+        if run is None:
+            run = _set_out(self._model)
+            run.at(1.0, signal, value, hold=True, forced=True)
+        run.until(self._horizon)
+        self._made[signal, value] = run
+        return run
 
 
 def _perform(run, step: Step, net, lines: list, findings: list) -> bool:
@@ -499,14 +529,14 @@ def _meant(run, index: int, steps) -> bool:
                                    for step in steps)
 
 
-def _held_off(model: Model, steps, horizon: float, had: dict) -> list:
+def _held_off(model: Model, runs: _Runs, had: dict) -> list:
     """What each signal held against the logic keeps from happening: in this very
     proposal, and if the signal went to its other side."""
-    out, kept = [], {}
+    out, kept, steps = [], {}, runs.steps
     held = dict.fromkeys((s, i.value) for step in steps for s in step.against
                          for i in step.sets if i.signal == s)
     for signal in dict.fromkeys(s for s, _value in held):
-        free = _effects(_run(model, steps, horizon, skip=(signal,))[0], model, steps)
+        free = _effects(runs.carried_out(skip=(signal,))[0], model, steps)
         kept[signal] = [text for s, (_index, text) in free.items() if s not in had]
         if kept[signal]:
             out.append(Finding(DIFFERS, f"Without the hold on {label(model.net, signal)} the logic would act",
@@ -514,10 +544,8 @@ def _held_off(model: Model, steps, horizon: float, had: dict) -> list:
     for signal, value in held:
         if value not in (0, 1):
             continue
-        run = _set_out(model)
-        run.at(1.0, signal, 1 - value, hold=True, forced=True)
-        run.until(horizon)
-        lost = [text for _index, text in _effects(run, model).values() if text not in kept[signal]]
+        turned = _effects(runs.turned(signal, 1 - value), model)
+        lost = [text for _index, text in turned.values() if text not in kept[signal]]
         if lost:
             out.append(Finding(DIFFERS, f"{label(model.net, signal)} held at {value} takes a protection "
                                f"out of service: at {1 - value} it would give", 0.0, signal, tuple(lost)))
@@ -580,21 +608,25 @@ def _misfits(model: Model) -> list:
                     signal=next(iter(said.values()))[0], detail=tuple(text for _s, text in said.values()))]
 
 
-def check(model: Model, steps, horizon: float = 600.0) -> Result:
-    """The steps tried on the model for `horizon` seconds."""
-    steps = tuple(steps)
-    run, lines, findings = _run(model, steps, horizon)
+def check(model: Model, steps, horizon: float = 600.0, after: Result = None) -> Result:
+    """The steps tried on the model for `horizon` seconds. With `after`, a check of the same
+    model, they come after its own and go on from its end, which saves running it again;
+    the answer is about all of them."""
+    runs = _Runs(model, tuple(steps), horizon, after.runs if after else None)
+    steps = runs.steps
+    run, step_lines, step_findings = runs.carried_out()
+    findings = [*step_findings]
     had = _effects(run, model, steps)
     findings += [Finding(EFFECT, text, run.changes[index].at, signal, _way(run, index))
                  for signal, (index, text) in had.items()]
     findings += _by_itself(run, model, steps)
-    findings += _held_off(model, steps, horizon, had)
+    findings += _held_off(model, runs, had)
     findings += _undecided(run, model)
     findings += _misfits(model)
     findings += _unsettled(run)
     if model.remarks:
         findings += model.remarks(run)
     findings.sort(key=lambda f: (_ORDER.index(f.kind), f.at))
-    lines = _read_out(run, model, sorted(lines + _timeline(run, model), key=lambda line: line.at))
+    lines = _read_out(run, model, sorted(step_lines + _timeline(run, model), key=lambda line: line.at))
     first = findings[0].kind if findings and findings[0].kind != NOTE else CLEAR
-    return Result(first, findings, lines, run, model)
+    return Result(first, findings, lines, run, model, runs, horizon)

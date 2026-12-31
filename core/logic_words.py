@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from typing import NamedTuple
 
 from core import dcs_follow, logic_blocks as lb
@@ -53,6 +54,10 @@ class Card(NamedTuple):
 
 
 ANY_ONE, ALL_TOGETHER = "any one", "all together"
+PARTLY = "Only together with something else"
+EXPECTED = "Not by a wire, but to be expected of the plant"
+_HAS = {"stopped": ("has stopped", "have stopped"), "running": ("is running", "are running"),
+        "opened": ("is open", "are open"), "closed": ("is closed", "are closed"), "tripped": ("has tripped", "have tripped")}
 SWITCHED_OFF = "Switched off in the DCS file"
 CURVES = "Curves and set figures in it"
 NO_LIMIT = "no limit"
@@ -63,6 +68,7 @@ _CURVES = 8                          # curves told behind the limits of one cond
 _INTO = 3                            # signals told that a limit without a name goes into
 _NEEDED = 3                          # signals told that something needs besides the facts
 _EVENTS = 3                          # of what moves the whole unit, told ahead of all else
+_MAKES = 3                           # signals told that one to be expected brings about
 _SHORT = {"high": "≥", "low": "≤"}
 
 # What a device does when a signal on this pin comes, for the list of effects.
@@ -134,6 +140,21 @@ def seconds(time: float) -> str:
     if not time:
         return "short"
     return "%s min" % figure(round(time / 60, 2)) if time >= 120 and not time % 30 else "%s s" % figure(round(time, 2))
+
+
+asking = threading.Lock()            # held for one question at a time: a table keeps what it has read
+_opened: dict = {}                   # {file: Words} of the table opened last
+
+
+def opened(folder: str):
+    """The logic table of a DCS folder in words, None while there is none. It stays open from one
+    question to the next, DB Search's and Data Brain's alike: hold `asking` for as long as one
+    is put to it."""
+    path = logic_table.ready(folder) if folder else ""
+    if path and path not in _opened:
+        _opened.clear()
+        _opened[path] = Words(Table(path))
+    return _opened.get(path)
 
 
 class Words:
@@ -580,6 +601,22 @@ class Words:
                     add(signal, 1, self._needed(item, len(lc.signals(item))), len(lc.signals(item)))
         return self._events_first(rows, facts)
 
+    def expected(self, stages: list) -> tuple:
+        """Rows of what the plant does once machines have stopped, which the logic goes by and
+        no wire tells: "CBP OTL WTR PRESS LO LO, with CBP A and B stopped, which makes CONDR
+        PRTN, MFT and 3051 more". Left unsaid, the loss of both reads as harmless."""
+        told, rows = {(effect.signal, effect.value) for stage in stages for effect in stage.effects}, []
+        for signal, machines in self.table.runs_dry(stages[-1].still):
+            made = () if (signal, 1) in told else self.follows([
+                effect for effect in self.table.brings(signal, 1) if (effect.signal, effect.value) not in told], (signal,))
+            if made:
+                bits = [Bit(self.name(signal), signal), Bit(", with %s stopped, which makes " % in_short(machines))]
+                for row in made[:_MAKES]:
+                    bits += [Bit("NOT ")] * (row.value == 0) + [row.bits[0], Bit(", ")]
+                more = " and %d more" % (len(made) - _MAKES) if len(made) > _MAKES else ""
+                rows.append(Row((*bits[:-1], *([Bit(more)] if more else [])), (self.table.signal(signal).sheet,), 1))
+        return tuple(rows)
+
     def _needed(self, item, count: int) -> tuple:
         """What else a condition needs: all of it, or its first parts and how many signals
         the rest of it speaks of."""
@@ -803,6 +840,16 @@ def _joined(bits: list) -> tuple:
 
 
 # ── as text ──────────────────────────────────────────────────────────────────
+
+def once(devices) -> str:
+    """"Once CEP A, CEP B have stopped and CEP A OTL VLV is closed", of the devices of a stage."""
+    ways: dict = {}
+    for name, way in devices:
+        ways.setdefault(way, []).append(name)
+    return "Once " + " and ".join(
+        ", ".join(names[:6]) + (" and %d more" % (len(names) - 6) if len(names) > 6 else "") + " " + _HAS[way][len(names) > 1]
+        for way, names in ways.items())
+
 
 def text(row: Row, sheets: bool = True) -> str:
     said = "".join(bit.text if not bit.note else " [%s]" % bit.text.strip() for bit in row.bits)

@@ -33,6 +33,7 @@ from core.logic_words import LASTS, LIMIT, Bit, Card, Group, Row, Words, seconds
 MOST = 16                            # signals of which every combination is compared
 _DEEP = 400                          # pairs of signals followed behind two devices
 TAKEN = "Taken as the same signal"      # the group that lists those
+SAME, COMPARED, BEHIND = "The same on both", "Compared", "Behind "      # what others are called, or begin with
 _ALIKE = 0.8                         # names this similar are the same signal, when nothing fits better
 _WORD = re.compile(r"[A-Za-z0-9]+")
 _LETTERED = re.compile(r"(\d*)([A-Z])(\d*)$")          # "A", "1A", "A4"
@@ -378,12 +379,12 @@ def twins(words: Words, a, b) -> Card:
             continue
         one, two = (table.when(s) for s in pair)
         if one != lc.Is(pair[0], 1) or two != lc.Is(pair[1], 1):
-            compare("Behind %s / %s" % tuple(words.name(s) for s in pair), one, two)
+            compare(BEHIND + "%s / %s" % tuple(words.name(s) for s in pair), one, two)
     if limits:
         groups.append(Group("Other limits", tuple(limits)))
     if alike:
-        groups.append(Group("The same on both", (Row((Bit("; ".join(dict.fromkeys(alike))),)),)))
-    groups.append(Group("Compared", (Row((Bit("%s, and %d signals behind them%s" % (
+        groups.append(Group(SAME, (Row((Bit("; ".join(dict.fromkeys(alike))),)),)))
+    groups.append(Group(COMPARED, (Row((Bit("%s, and %d signals behind them%s" % (
         "the commands" if devices else "the two conditions", len(seen), "; there are more" if todo else "")),)),)))
     taken: list = []
     for x, y in matching.taken:              # "valve A is valve B" and the other way round is one thing
@@ -397,15 +398,17 @@ def twins(words: Words, a, b) -> Card:
 
 
 def command_pins(table, device: Device, title: str = "") -> tuple:
-    """(title, its pins) of one thing a device is told: "stops" is the first of "Stops when";
-    its first command when none is named."""
+    """(title, its pins) of one thing a device is told: "stops" is the first of "Stops when",
+    and "starts" is "In Auto, starts when" of a pump that nothing else starts; its first
+    command when none is named."""
     wanted = title.lower().strip().removeprefix("also ").removesuffix(" when").removesuffix(" while").strip()
     pins: dict = {}
     for pin, its_title in logic_devices.ROLES[device.kind]:
         if _command(table, device, pin) != lc.NEVER:
             pins.setdefault(its_title, []).append(pin)
+    said = {its_title: its_title.lower().rpartition(" ")[0] for its_title in pins}
     for its_title in pins:
-        if wanted in ("", its_title.lower().rpartition(" ")[0]):
+        if wanted in ("", said[its_title]) or said[its_title].endswith(", " + wanted) and wanted not in said.values():
             return its_title, pins[its_title]
     raise Refused("%s has no command %r, only: %s" % (device.name or device.kks, title.strip(), "; ".join(pins)))
 
@@ -464,7 +467,7 @@ def proposal(words: Words, title: str, logic, wanted) -> Card:
     if not count and not times:
         groups.append(_same())
     elif count:
-        groups.append(Group("Compared", (Row((Bit("%d of the %d cases of these %d signals differ" % (
+        groups.append(Group(COMPARED, (Row((Bit("%d of the %d cases of these %d signals differ" % (
             count, 1 << len(order), len(order))),)),)))
     return Card(title, "", -1, tuple(groups))
 

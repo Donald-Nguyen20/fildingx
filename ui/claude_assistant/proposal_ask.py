@@ -67,8 +67,9 @@ what the DCS does. It comes before any other reading of the logic there.
   {paths.proposal_check_cmd()} "{dcs_folder}" "<case>" ["<case>" ...]
 
 Give the call a timeout of 300000: the first one on a folder takes a minute or more. Up to
-8 cases in a call; of those with mills 4, each takes up to a minute. A case is the plant
-before it, then the steps, one line:
+8 cases in a call, worked out side by side: put all that the question needs into ONE call,
+the case you would only try next among them. A case is the plant before it, then the steps,
+one line:
 
   "running A,B,M; load 600; 0 a.trip; 300 b.trip"
   "mills A,B,D,E; load 480 net; hold on; 0 u.target 330 net"
