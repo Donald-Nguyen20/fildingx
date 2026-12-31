@@ -31,7 +31,6 @@ its PDFs and the DCS databases are only read.
 """
 import os
 import re
-import sqlite3
 from typing import NamedTuple
 
 from core import kks
@@ -175,10 +174,6 @@ def pid_number(rows) -> str:
 
 
 # ── the logic ────────────────────────────────────────────────────────────────
-
-def _plain(text: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", (text or "").upper())
-
 
 # Fixed alarm blocks: the parameter of each level, and of the unit.
 _ALARM_LEVELS = {
@@ -417,19 +412,6 @@ def _tree(db: str, sheet: int, net: str, paths: dict):
             tidy(child, budget)
     tidy(tree)
     return _fold(tree)
-
-
-def outline(folder: str, signal: str) -> str:
-    """The logic of one signal as `logic_query tree` prints it, with its constants
-    worked out: what a drawing for people needs, not the designer's spare inputs."""
-    import logic_query
-    from ui.dcs_logic import cond_tree
-    at = logic_query._resolve(folder, signal)
-    tree = cond_tree.build(at["_db"], at["_sheet"], at["_net"], depth=6)
-    logic_query._annotate(tree, at["_net"])
-    folded, lines = _fold(tree), []
-    logic_query._render(folded if folded.get("type") == "gate" else tree, lines)
-    return "\n".join(lines)
 
 
 def _ref(db: str, sheet, net: str) -> str:

@@ -21,9 +21,9 @@ import re
 from collections import Counter
 from typing import NamedTuple
 
-from core import kks, logic_compare, logic_conditions as lc, logic_devices
+from core import kks, logic_compare, logic_conditions as lc
 from core.logic_lookup import Device, Table
-from core.logic_words import EXPECTED, PARTLY, Card, Group, Words, figure, places
+from core.logic_words import EXPECTED, PARTLY, Card, Words, figure, places
 
 ROWS = 14                            # lines of a list before "… and 30 more"
 BEHIND = 24                          # conditions read on behind the ones asked for

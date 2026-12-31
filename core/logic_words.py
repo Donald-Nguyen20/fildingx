@@ -13,7 +13,6 @@ breaker, `follows` about a "what if". Qt-free.
 from __future__ import annotations
 
 import math
-import re
 import threading
 from typing import NamedTuple
 

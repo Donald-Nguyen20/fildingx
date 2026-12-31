@@ -26,7 +26,6 @@ from core import logic_blocks as lb
 from core import logic_gates as lg
 
 MOST = 60                            # signals in one expression; past that it is cut
-MOST_CASES = 14                      # signals of which every combination is worked out
 
 
 class Is(NamedTuple):
@@ -346,7 +345,7 @@ class Conditions:
 
     def _switch(self, signal: int, seen: set):
         """The digital switch that settles a signal; None when it is a plain constant."""
-        g, block = self.g, self.g.maker[signal]
+        block = self.g.maker[signal]
         if signal in seen or block < 0:
             return None
         seen.add(signal)

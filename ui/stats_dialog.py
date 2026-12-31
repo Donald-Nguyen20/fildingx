@@ -1,5 +1,4 @@
 # ui/stats_dialog.py
-import os
 from datetime import datetime, timedelta
 from collections import defaultdict
 

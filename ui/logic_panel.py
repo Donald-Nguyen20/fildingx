@@ -147,7 +147,6 @@ class View:
     def html(self) -> str:
         out = []
         for i, card in enumerate(self.cards):
-            size = "h3" if self.signal >= 0 else "p"
             where = card.sheet
             if self.signal >= 0:
                 out.append(f"<h3 style='margin-bottom:0'>{esc(card.title)}</h3>")

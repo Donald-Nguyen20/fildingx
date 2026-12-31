@@ -2,13 +2,8 @@
 ui/themes.py — 7 bộ màu cho toàn app.
 Mỗi theme gồm:
   - name : tên hiển thị
-  - hud  : dict màu cho HudPanel (vẽ bằng Python/QPainter)
   - qss  : stylesheet toàn app
 """
-
-# ── helper ────────────────────────────────────────────────────────────────────
-def _c(r, g, b, a=255):
-    return (r, g, b, a)
 
 # ── 6 THEMES ──────────────────────────────────────────────────────────────────
 THEMES = [
@@ -18,17 +13,6 @@ THEMES = [
         "name": "Metal Blue",
         "light_page": True,   # dark frame, white page
         "ink":  "#0A192D",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(255,255,255,245), _c(248,250,252,245), _c(240,245,250,250)],
-            "sheen":   None,
-            "vig_a":   90,
-            "vig_dark": False,
-            "glow":    [_c(0,220,255,16), _c(0,220,255,42), _c(0,220,255,105)],
-            "glow_w":  [14, 9, 2.7],
-            "hi":      [_c(220,255,255,55), _c(220,255,255,12), _c(220,255,255,0)],
-            "sh":      [_c(0,0,0,0), _c(0,0,0,35), _c(0,0,0,120)],
-            "core":    _c(200,255,255,185),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -96,17 +80,6 @@ QHeaderView::section {
     {
         "name": "Navy Gold",
         "ink":  "#140F05",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(22,28,55,250), _c(18,24,46,250), _c(14,20,38,255)],
-            "sheen":   [_c(255,210,100,22), _c(255,200,80,8), _c(255,180,50,0)],
-            "vig_a":   110,
-            "vig_dark": True,
-            "glow":    [_c(255,200,50,14), _c(255,210,80,38), _c(255,215,100,110)],
-            "glow_w":  [16, 9, 2.5],
-            "hi":      [_c(255,230,150,60), _c(255,215,100,15), _c(255,200,80,0)],
-            "sh":      [_c(0,0,0,0), _c(0,0,0,40), _c(0,0,0,130)],
-            "core":    _c(255,215,100,180),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -174,17 +147,6 @@ QHeaderView::section {
     {
         "name": "Emerald",
         "ink":  "#05140C",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(10,16,14,255), _c(12,20,17,255), _c(8,14,12,255)],
-            "sheen":   [_c(0,200,100,20), _c(0,180,80,8), _c(0,150,60,0)],
-            "vig_a":   130,
-            "vig_dark": True,
-            "glow":    [_c(0,200,100,14), _c(0,220,110,38), _c(0,255,136,115)],
-            "glow_w":  [16, 9, 2.5],
-            "hi":      [_c(100,255,180,55), _c(60,220,140,14), _c(0,180,100,0)],
-            "sh":      [_c(0,0,0,0), _c(0,0,0,45), _c(0,0,0,140)],
-            "core":    _c(0,255,136,175),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -252,17 +214,6 @@ QHeaderView::section {
     {
         "name": "Violet",
         "ink":  "#0C061C",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(22,10,45,255), _c(28,14,58,255), _c(18,8,38,255)],
-            "sheen":   [_c(140,80,255,22), _c(120,60,220,9), _c(100,40,180,0)],
-            "vig_a":   130,
-            "vig_dark": True,
-            "glow":    [_c(130,60,255,14), _c(150,80,255,40), _c(170,100,255,118)],
-            "glow_w":  [16, 9, 2.5],
-            "hi":      [_c(200,160,255,58), _c(170,120,255,15), _c(140,90,255,0)],
-            "sh":      [_c(0,0,0,0), _c(0,0,0,48), _c(0,0,0,145)],
-            "core":    _c(155,90,255,180),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -330,17 +281,6 @@ QHeaderView::section {
     {
         "name": "Rose Gold",
         "ink":  "#1C0C08",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(22,18,22,255), _c(28,23,27,255), _c(18,14,18,255)],
-            "sheen":   [_c(232,160,130,22), _c(210,140,110,9), _c(185,115,90,0)],
-            "vig_a":   135,
-            "vig_dark": True,
-            "glow":    [_c(220,140,110,14), _c(235,155,125,40), _c(248,175,148,115)],
-            "glow_w":  [16, 9, 2.5],
-            "hi":      [_c(255,210,190,58), _c(235,180,158,15), _c(210,155,130,0)],
-            "sh":      [_c(0,0,0,0), _c(0,0,0,50), _c(0,0,0,148)],
-            "core":    _c(232,165,140,178),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -442,17 +382,6 @@ QHeaderView::section {
         """,
         },
         "ink":  "#FFFFFF",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(235,242,252,255), _c(225,235,250,255), _c(212,226,246,255)],
-            "sheen":   [_c(255,255,255,120), _c(220,238,255,55), _c(190,220,255,0)],
-            "vig_a":   30,
-            "vig_dark": False,
-            "glow":    [_c(0,140,255,16), _c(0,160,255,42), _c(0,185,255,120)],
-            "glow_w":  [16, 9, 2.5],
-            "hi":      [_c(255,255,255,200), _c(220,238,255,60), _c(190,220,255,0)],
-            "sh":      [_c(0,60,130,0), _c(0,60,130,25), _c(0,60,130,70)],
-            "core":    _c(0,160,255,160),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -520,17 +449,6 @@ QHeaderView::section {
     {
         "name": "Ghost Purple",
         "ink":  "#140C22",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(26,22,38,255), _c(32,27,46,255), _c(21,17,31,255)],
-            "sheen":   [_c(190,150,255,24), _c(170,130,245,9), _c(150,110,225,0)],
-            "vig_a":   126,
-            "vig_dark": True,
-            "glow":    [_c(166,111,245,14), _c(185,140,250,40), _c(201,169,245,120)],
-            "glow_w":  [16, 9, 2.5],
-            "hi":      [_c(215,190,255,60), _c(190,160,250,15), _c(166,120,245,0)],
-            "sh":      [_c(0,0,0,0), _c(0,0,0,48), _c(0,0,0,145)],
-            "core":    _c(190,150,255,182),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -600,17 +518,6 @@ QHeaderView::section {
         "light": True,
         "light_page": True,
         "ink":  "#13263D",   # icon colour on buttons, matches this theme's button text
-        "hud": {
-            "base":    [_c(255,255,255,250), _c(248,251,254,250), _c(238,245,252,252)],
-            "sheen":   None,
-            "vig_a":   55,
-            "vig_dark": False,
-            "glow":    [_c(16,185,129,16), _c(16,185,129,40), _c(16,185,129,100)],
-            "glow_w":  [14, 9, 2.7],
-            "hi":      [_c(255,255,255,70), _c(255,255,255,16), _c(255,255,255,0)],
-            "sh":      [_c(0,0,0,0), _c(30,50,75,28), _c(30,50,75,90)],
-            "core":    _c(190,250,225,195),
-        },
         "qss": r"""
 QMainWindow, QWidget {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
@@ -690,18 +597,9 @@ def ink() -> str:
     return THEMES[_current_index]["ink"]
 
 
-def get_index() -> int:
-    return _current_index
-
 def set_index(i: int):
     global _current_index
     _current_index = i % len(THEMES)
-
-def next_theme() -> dict:
-    global _current_index
-    _current_index = (_current_index + 1) % len(THEMES)
-    return THEMES[_current_index]
-
 
 # -- Chrome ------------------------------------------------------------------
 # Six surfaces the theme QSS cannot reach. Each sets its own stylesheet when it

@@ -36,7 +36,7 @@ from ui.claude_assistant.cli_locator import INSTALL_HINT, find_claude_cli
 from ui.claude_assistant.worker import OUT_OF_TURNS, AgentWorker
 from ui.claude_assistant.animations import PulsingOrb
 from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
-from ui.claude_assistant.history_popup import HistoryPopup, turn_icon_and_text
+from ui.claude_assistant.history_popup import HistoryPopup
 from ui.claude_assistant import (answer_check, attachments, chat_render, citations,
                                  copilot, dcs_files, file_edit, form_fill, history,
                                  new_files, own_lookup, proposal_ask, sheet_pictures,

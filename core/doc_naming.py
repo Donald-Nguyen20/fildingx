@@ -60,13 +60,6 @@ DISCIPLINES = {
     "PM": "Project Management",
 }
 
-LOTS = {
-    "L1": "Boiler & Fuel",
-    "L2": "Turbine & Generator",
-    "L3": "Balance of Plant",
-    "L4": "Civil / Common",
-}
-
 @dataclass(frozen=True)
 class DocName:
     """The convention fields of one filename. Absent fields are empty strings."""
@@ -83,14 +76,6 @@ class DocName:
         two copies of one document rather than two documents."""
         return "-".join((f"VP1-{self.unit}", self.scope, self.discipline,
                          self.system, self.number)).upper()
-
-    @property
-    def discipline_label(self) -> str:
-        return DISCIPLINES.get(self.discipline.upper(), "")
-
-    @property
-    def lot_label(self) -> str:
-        return LOTS.get(self.scope.upper(), "")
 
 
 def parse(filename: str) -> DocName | None:

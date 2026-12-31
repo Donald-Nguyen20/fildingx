@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QGroupBox, QHeaderView, QStatusBar, QSplitter, QDialog, QListWidget
 )
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor, QFont, QPixmap
+from PySide6.QtGui import QColor, QPixmap
 
 warnings.filterwarnings("ignore")
 
@@ -491,15 +491,6 @@ _DOC_NO_RE = re.compile(
     re.IGNORECASE
 )
 
-DISCIPLINE_MAP = {
-    'A': 'Architectural', 'C': 'Civil/Structural',
-    'E': 'Electrical',    'F': 'Commissioning',
-    'G': 'General',       'I': 'Instrumentation & Control',
-    'M': 'Mechanical',    'P': 'Piping',
-    'Q': 'Quality',       'R': 'Process/PFD',
-    'L': 'Layout',
-}
-
 def parse_metadata(filename):
     """Trả về dict: doc_number, lot, discipline, system_code, revision"""
     stem = os.path.splitext(filename)[0]
@@ -651,7 +642,7 @@ def _page_image(page, dpi):
     This used to go through pdf2image, which is a thin wrapper around the
     poppler binary -- a non-Python install that has to be unpacked and put on
     PATH by hand. PyMuPDF renders the same pages and is already a dependency:
-    extract_content below opens every PDF with it to read the text layer, so
+    extract_pages below opens every PDF with it to read the text layer, so
     dropping poppler removes the only part of this OCR chain that pip could not
     install.
 
@@ -1362,17 +1353,9 @@ def _layer_tick(on_page):
         lambda done, of: on_page(done, of, 'damaged text layer, page'))
 
 
-def extract_content(file_path, use_ocr=True):
-    """
-    Trả về (content_text, is_scanned, page_count)
-    """
-    content, is_scanned, _ocr, page_count, _pages = extract_pages(file_path, use_ocr)
-    return content, is_scanned, page_count
-
-
 def extract_pages(file_path, use_ocr=True, on_page=None, drawing_dpi=0, places=None,
                   info=None):
-    """extract_content plus the text of each page: (content, is_scanned, ocr,
+    """A file's text, whole and page by page: (content, is_scanned, ocr,
     page_count, pages). on_page(done, of[, what]) follows the OCR of a PDF's
     scanned pages and may raise IndexingStopped to abandon the file. places,
     a dict, is given {page number: [(tag_norm, x0, y0, x1, y1)]} -- where each
@@ -3374,7 +3357,6 @@ class IndexWorker(QThread):
     def _emit_preview(self, full_path, ext, content, pages, is_scanned):
         """Render the file's first (or title-block) page and its chunks for the
         Detail panel. Only called while Detail is on, and throttled by the caller."""
-        import io as _io
         name = os.path.basename(full_path)
         is_drawing = _is_drawing_file(name)
         if pages:
@@ -3739,7 +3721,7 @@ class IndexWorker(QThread):
                         failures.append((full_path, 'no extractor for this format'))
                         continue
 
-                    # extract_content reports most trouble as an "[Error: ...]"
+                    # extract_pages reports most trouble as an "[Error: ...]"
                     # string rather than raising, and that string was then
                     # indexed as if it were the document. Still index it -- the
                     # row has to exist -- but say so in the report.
@@ -4090,7 +4072,6 @@ class MainWindow(QMainWindow):
         self.worker         = None
         self.scan_worker    = None
         self.report_worker  = None
-        self._scanned_paths = []
         self._all_scanned   = []   # every file the last scan walked, for File list
         self._detail_dlg    = None  # the live preview dialog, created on first use
         self._build_ui()
@@ -4510,7 +4491,6 @@ class MainWindow(QMainWindow):
         self.lbl_progress.setText(f"{current}/{total}")
 
     def _on_scan_done(self, counts, ocr_needed, scanned_paths, all_files=None):
-        self._scanned_paths = scanned_paths
         self._all_scanned   = all_files or []
 
         total = sum(counts.values())

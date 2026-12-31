@@ -160,16 +160,10 @@ _HEAD_RE = re.compile(
 # sometimes behind a bullet. They are all one entry.
 _NUM_LINE = re.compile(
     r"^[ \t]*[-*•]?[ \t]*[\[(]?(\d{1,2})(?:[\])]|\.(?=\s)|:)[ \t]*(.+)$")
-_MARKER = re.compile(r"\[(\d{1,2})\]")
 _MD_LINK = re.compile(r"\[([^\]\n]{1,200})\]\((https?://[^)\s]+)\)")
 _URL = re.compile(r"https?://[^\s<>\"'`]+")
 _TRIM = " \t*_-–—·|:,.;\"')]“”’"
 _NOTE_HINTS = ("not opened", "search result", "snippet", "không mở", "khong mo")
-
-
-def has_sources(answer: str) -> bool:
-    """True when the answer ends with something that looks like a SOURCES block."""
-    return bool(extract_sources(answer))
 
 
 def _clean_url(url: str) -> str:
@@ -294,14 +288,6 @@ def extract_sources(answer: str, limit: int = MAX_SOURCES) -> list[WebSource]:
         for m in _URL.finditer(answer):
             add(len(found) + 1, "", _clean_url(m.group(0)))
     return found
-
-
-def markers_used(answer: str) -> set[int]:
-    """The [n] markers that appear in the body, above the SOURCES block."""
-    body = answer
-    for m in _HEAD_RE.finditer(answer):
-        body = answer[:m.start()]
-    return {int(x) for x in _MARKER.findall(body)}
 
 
 # --------------------------------------------------------------------------- #

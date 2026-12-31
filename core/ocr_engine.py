@@ -87,10 +87,6 @@ def use_paddle() -> bool:
     return gpu_available() and rapidocr_available()
 
 
-def engine_label() -> str:
-    return "PaddleOCR" if use_paddle() else "Tesseract"
-
-
 def advice() -> tuple:
     """(engine, message) for a UI notice about which OCR will run."""
     if use_paddle():

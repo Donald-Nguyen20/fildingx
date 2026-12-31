@@ -5,10 +5,10 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QDialog, QFormLayout, QLineEdit, QMessageBox, QSplitter,
     QTabWidget, QComboBox, QFileDialog, QToolButton,
-    QScrollArea, QMenu, QCompleter,
+    QMenu, QCompleter,
 )
 from PySide6.QtCore import Qt, QThread, Signal, QUrl
-from PySide6.QtGui import QPixmap, QImage, QTextCharFormat, QFont, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QTextCharFormat, QFont, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
@@ -1139,9 +1139,6 @@ class PdfPreviewWidget(QWidget):
             f"<p style='font-family:sans-serif;color:red;padding:16px'>Mind map error: {msg}</p>")
         self.btn_mind_map.setEnabled(True)
         self.btn_mind_map.setText("🗺 Mind Map")
-
-    def _open_llm_summary(self):
-        LLMSettingsDialog(self).exec()
 
     def closeEvent(self, event):
         if self._path:

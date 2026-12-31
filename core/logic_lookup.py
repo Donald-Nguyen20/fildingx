@@ -245,10 +245,6 @@ class Table:
                                            "GROUP BY cause HAVING count(*) >= ?", (_EVENT,)))
         return self._events
 
-    def brought_by(self, signal: int, value: int) -> list:
-        """[(cause, held)] that bring a signal to a value for certain, each alone."""
-        return self._rows("SELECT DISTINCT cause, held FROM effect WHERE signal = ? AND value = ?", (signal, value))
-
     def what_if(self, facts: dict, given: dict = None, before: dict = None) -> list:
         """[Effect] on named signals when all of `facts` come at once."""
         return self._named(self.gates.what_if(facts, given, before))

@@ -20,7 +20,7 @@ from functools import partial
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QLabel, QLineEdit, QPushButton, QFileDialog,
-    QTreeWidget, QTreeWidgetItem, QListWidget, QListWidgetItem, QMessageBox, QCheckBox,
+    QTreeWidget, QTreeWidgetItem, QMessageBox, QCheckBox,
     QTextEdit, QDialog, QMenu, QApplication,
     QStackedWidget, QSplitter, QTabWidget, QToolButton, QSizePolicy,
 )
@@ -43,7 +43,7 @@ from core.workers import DuplicateSearchWorker
 from ui.hud_widgets import qss_hud_metal_header_feel, qss_white_results
 from ui.tree_sorter import TreeSortHelper
 from ui.help_dialog import HelpDialog
-from ui.index_search_window import IndexSearchWindow, IndexSearchWidget
+from ui.index_search_window import IndexSearchWidget
 from ui.notebooklm_window import NotebookLMWidget
 from ui.list_files_window import show_list_files_window
 from ui.sync_folder_window import show_sync_folder_window
@@ -730,20 +730,7 @@ class FileSearchApp(QMainWindow):
         for widget, name, size in self._themed_icons:
             widget.setIcon(_icons.icon(name, t["ink"], size))
         self.main_widget.repaint()
-        from ui.hud_widgets import HudPanel
-        for panel in self.findChildren(HudPanel):
-            panel.repaint()
         self.statusBar().showMessage(f"Theme: {t['name']}", 3000)
-
-    # ══════════════════════════════════════════════════════════════
-    #  TOGGLE PANELS
-    # ══════════════════════════════════════════════════════════════
-
-    def toggle_hidden_frame(self):
-        self._switch_panel(1, self._sidebar_btns[1])
-
-    def toggle_hidden_frame_2(self):
-        self._switch_panel(2, self._sidebar_btns[2])
 
     # ══════════════════════════════════════════════════════════════
     #  FILE UTILS
@@ -1214,7 +1201,6 @@ class FileSearchApp(QMainWindow):
 
     def eventFilter(self, obj, event):
         from PySide6.QtCore import QEvent
-        from PySide6.QtGui import QMouseEvent, QKeyEvent
         tree_widget = getattr(self, "tree_widget", None)
         if tree_widget is not None and obj is tree_widget and event.type() == QEvent.KeyPress:
             if event.key() == Qt.Key_A and event.modifiers() == Qt.ControlModifier:
@@ -1391,7 +1377,7 @@ class FileSearchApp(QMainWindow):
         self.statusBar().showMessage(f'Deleted {len(deleted_items)} file(s)')
 
     def _add_selected_to_notebooklm(self):
-        from ui.notebooklm_window import is_nlm_logged_in, NLMNotebookPickerDialog, AddSourceWorker, ListSourcesWorker
+        from ui.notebooklm_window import is_nlm_logged_in, NLMNotebookPickerDialog, ListSourcesWorker
         if not is_nlm_logged_in():
             QMessageBox.warning(self, "Not Logged In",
                 "Please log in to NotebookLM first.\n\nGo to the NotebookLM tab and click 🔑 Switch Account.")
@@ -1774,9 +1760,6 @@ class FileSearchApp(QMainWindow):
 
     def check_google_sheet(self):
         show_google_sheet_window(self)
-
-    def open_index_interface(self):
-        IndexSearchWindow(self).exec()
 
     def open_create_db(self):
         """The v3 indexer (core/create_index_v3.py) opened as a window of this app.

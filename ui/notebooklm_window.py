@@ -3,7 +3,6 @@ ui/notebooklm_window.py — NotebookLM integration window.
 """
 import asyncio
 import logging
-import subprocess
 import sys
 import os
 import threading
@@ -163,7 +162,6 @@ from PySide6.QtWidgets import (
     QComboBox, QTreeWidget, QTreeWidgetItem,
 )
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QObject
-from PySide6.QtGui import QFont
 
 
 def _run_async(coro):
@@ -937,7 +935,6 @@ class BatchAddSourceWorker(QThread):
     Tự động làm mới session giữa các batch và retry khi gặp lỗi auth.
     """
     BATCH_SIZE   = 100
-    CONCURRENCY  = 5   # số file upload song song trong 1 batch
     SUPPORTED    = {'.pdf', '.docx', '.doc', '.txt', '.xlsx', '.pptx', '.csv', '.md'}
 
     progress          = Signal(int, int, str, str)  # idx, total, filename, nb_title
@@ -1792,39 +1789,6 @@ class MindMapWorkerOnline(QThread):
             self.error.emit(str(e))
 
 
-class NLMSummarizeWorker(QThread):
-    """Upload file → chat.ask(summarize) → delete source."""
-    done  = Signal(str)
-    error = Signal(str)
-
-    def __init__(self, notebook_id: str, file_path: str):
-        super().__init__()
-        self.notebook_id = notebook_id
-        self.file_path   = file_path
-
-    def run(self):
-        try:
-            async def _work():
-                async with await _nlm_chat_client() as client:
-                    source = await client.sources.add_file(
-                        self.notebook_id, Path(self.file_path), wait=True
-                    )
-                    sid = getattr(source, "source_id", None) or getattr(source, "id", None)
-                    result = await _nlm_ask(
-                        client,
-                        self.notebook_id,
-                        _SUMMARIZE_PROMPT,
-                        source_ids=[sid],
-                    )
-                    await client.sources.delete(self.notebook_id, sid)
-                    return getattr(result, "answer", None) or str(result)
-            text = _run_async(_work())
-            self.done.emit(text)
-        except Exception as e:
-            self.error.emit(str(e))
-
-
-
 class ChatWorker(QThread):
     done  = Signal(str, list)   # answer, deduplicated citations
     error = Signal(str)
@@ -2331,13 +2295,12 @@ class GenerateArtifactWorker(QThread):
     error   = Signal(str)
 
     def __init__(self, notebook_id: str, kind: str, lang: str = "en",
-                 report_format: str = "briefing_doc", instructions: str = "",
+                 instructions: str = "",
                  source_ids: list | None = None):
         super().__init__()
         self.notebook_id    = notebook_id
         self.kind           = kind
         self.lang           = lang
-        self.report_format  = report_format
         self.instructions   = instructions
         self.source_ids     = source_ids or None  # None = dùng tất cả
 
@@ -2704,7 +2667,6 @@ class NotebookLMWidget(QWidget):
         super().__init__(parent)
         self._citation_refs: list = []
         self._current_language: str = "en"
-        self._last_answer: str = ""
         self._last_turn: dict | None = None    # the answer the Obsidian button saves
         self._pending_turn: dict = {}          # question + notebooks being asked now
         self._current_notebook_title: str = ""
@@ -3071,8 +3033,6 @@ class NotebookLMWidget(QWidget):
 
         studio_inner.setSizes([200, 300])
         studio_lay.addWidget(studio_inner, 1)
-
-        right.currentChanged.connect(self._on_right_tab_changed)
 
         # Inner splitter: Chat+Sources tabs | Studio panel
         inner_splitter = QSplitter(Qt.Horizontal)
@@ -3907,7 +3867,6 @@ class NotebookLMWidget(QWidget):
         self._start_worker(w)
 
     def _on_chat_done(self, text: str, citations: list):
-        self._last_answer = text
         self._stop_thinking()
         self._citation_refs = citations
         self._finish_turn(text, citations)
@@ -3957,7 +3916,6 @@ class NotebookLMWidget(QWidget):
 
         if not relevant:
             self._stop_thinking()
-            self._last_answer   = ""
             self._citation_refs = []
             self.btn_send.setEnabled(True)
             self.btn_save_note.setEnabled(False)
@@ -3973,7 +3931,6 @@ class NotebookLMWidget(QWidget):
     def _on_reduce_done(self, text: str):
         """Hiển thị câu trả lời tổng hợp + phần Sources gộp từ các notebook liên quan."""
         self._stop_thinking()
-        self._last_answer = text
         html = self._md_to_html(text)
         self.chat_display.append(
             f"<b style='color:{_ink_green()}'>Mr Finder</b> "
@@ -4033,9 +3990,7 @@ class NotebookLMWidget(QWidget):
             self.btn_send.setEnabled(True)
             self.btn_save_note.setEnabled(False)
             return
-        combined_text = []
         for nb_title, text, citations in relevant:
-            combined_text.append(text)
             self.chat_display.append(
                 f"<b style='color:{_ink_green()}'>Mr Finder</b> <span style='color:{_ink_blue()}'>[📓 {nb_title}]</span>:"
             )
@@ -4060,7 +4015,6 @@ class NotebookLMWidget(QWidget):
                 )
             self.chat_display.append("<br>")
 
-        self._last_answer   = "\n\n---\n\n".join(combined_text)
         self._citation_refs = []
         self._finish_turn(
             "\n\n".join(f"### 📓 {t}\n\n{a}" for t, a, _c in relevant),
@@ -4254,7 +4208,6 @@ class NotebookLMWidget(QWidget):
         """Convert markdown to HTML using markdown-it-py with Pygments and Light Blue Theme."""
         try:
             from markdown_it import MarkdownIt
-            from mdit_py_plugins.ext_table import ext_table # If not available, markdown-it handles basic tables via enable('table')
         except ImportError:
             pass
 
@@ -4451,98 +4404,7 @@ class NotebookLMWidget(QWidget):
             f"<a href='xlsx://{path}' style='color:{_ink_blue()}'>📊 {fname} — Click to open</a><br>"
         )
 
-    def _export_last_answer_to_excel(self):
-        """Parse last Mr Finder answer and export to Excel."""
-        text = getattr(self, "_last_answer", "").strip()
-        if not text:
-            return
-        import re, os
-        import openpyxl
-        from openpyxl.styles import Font, PatternFill, Alignment
-        from PySide6.QtWidgets import QFileDialog
-
-
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save Excel", f"NbLM_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
-            "Excel (*.xlsx)"
-        )
-        if not path:
-            return
-
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "Answer"
-
-        header_font  = Font(bold=True, color="FFFFFF")
-        header_fill  = PatternFill("solid", fgColor="2E75B6")
-        wrap_align   = Alignment(wrap_text=True, vertical="top")
-
-        # ── Detect markdown table ──────────────────────────────────
-        table_lines = [l for l in text.splitlines() if re.match(r"\s*\|", l)]
-        if len(table_lines) >= 2:
-            rows_data = []
-            for line in table_lines:
-                if re.match(r"\s*\|[-:\s|]+\|?\s*$", line):
-                    continue  # skip separator row
-                cells = [c.strip() for c in line.strip().strip("|").split("|")]
-                rows_data.append(cells)
-            if rows_data:
-                # Header row
-                for ci, val in enumerate(rows_data[0], 1):
-                    cell = ws.cell(row=1, column=ci, value=val)
-                    cell.font  = header_font
-                    cell.fill  = header_fill
-                    cell.alignment = wrap_align
-                for ri, row in enumerate(rows_data[1:], 2):
-                    for ci, val in enumerate(row, 1):
-                        ws.cell(row=ri, column=ci, value=val).alignment = wrap_align
-                for col in ws.columns:
-                    ws.column_dimensions[col[0].column_letter].width = 30
-                wb.save(path)
-                os.startfile(path)
-                self.chat_display.append(
-                    f"<i style='color:{_ink_green()}'>✓ Exported table to {os.path.basename(path)}</i><br>"
-                )
-                return
-
-        # ── Detect numbered / bullet list ─────────────────────────
-        items = []
-        for line in text.splitlines():
-            m = re.match(r"^\s*(?:\d+[\.\)]|[-•*])\s+(.+)", line)
-            if m:
-                items.append(m.group(1).strip())
-        if items:
-            ws.cell(row=1, column=1, value="Item").font = header_font
-            ws.cell(row=1, column=1).fill = header_fill
-            ws.cell(row=1, column=1).alignment = wrap_align
-            for ri, item in enumerate(items, 2):
-                ws.cell(row=ri, column=1, value=item).alignment = wrap_align
-            ws.column_dimensions["A"].width = 80
-            wb.save(path)
-            os.startfile(path)
-            self.chat_display.append(
-                f"<i style='color:{_ink_green()}'>✓ Exported {len(items)} items to {os.path.basename(path)}</i><br>"
-            )
-            return
-
-        # ── Fallback: plain paragraphs, 1 per row ─────────────────
-        paras = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
-        ws.cell(row=1, column=1, value="Content").font = header_font
-        ws.cell(row=1, column=1).fill = header_fill
-        ws.cell(row=1, column=1).alignment = wrap_align
-        for ri, para in enumerate(paras, 2):
-            ws.cell(row=ri, column=1, value=para).alignment = wrap_align
-        ws.column_dimensions["A"].width = 100
-        wb.save(path)
-        os.startfile(path)
-        self.chat_display.append(
-            f"<i style='color:{_ink_green()}'>✓ Exported to {os.path.basename(path)}</i><br>"
-        )
-
     # ── Studio ────────────────────────────────────────────────────
-
-    def _on_right_tab_changed(self, _index: int):
-        pass  # reserved for future use
 
     def _toggle_studio_panel(self):
         visible = self._studio_widget.isVisible()
@@ -4883,7 +4745,6 @@ class NotebookLMWidget(QWidget):
             title = tree.get("name", "Mind Map")
             html = _mindmap_to_html(tree, title)
             # Dùng pdf_preview để hiển thị giống mind map local
-            from ui.notebooklm_window import _mindmap_to_html as _mm2html
             _parent = self.window()
             pp = getattr(_parent, "pdf_preview", None)
             if pp and getattr(pp, "_web_view", None):
@@ -4958,7 +4819,6 @@ class NotebookLMWidget(QWidget):
             dlg.exec()
         except ImportError:
             # Fallback: plain text
-            from PySide6.QtWidgets import QTextEdit, QDialog, QVBoxLayout, QDialogButtonBox
             import re
             plain = re.sub(r"<[^>]+>", "", html)
             self._show_text_dialog("Studio", plain)
@@ -5012,10 +4872,6 @@ class NotebookLMWidget(QWidget):
         # Lấy source IDs đang được tick (None = dùng tất)
         checked = self._get_checked_source_ids()
         source_ids = checked if checked else None
-
-        # Lưu lại để dùng khi mở mind map artifact
-        if kind == "mind_map":
-            self._pending_mindmap_source_ids = checked  # [] = all sources
 
         self._set_studio_btns_enabled(False)
         label = {
@@ -5246,7 +5102,6 @@ class NotebookLMWidget(QWidget):
 
     def _update_src_action_bar(self):
         checked = self._get_checked_source_items()
-        has = bool(checked)
         total = self.lst_sources.count()
         if total == 0:
             self.chk_select_all_src.setText("☐ Select All")
@@ -5296,27 +5151,3 @@ class NotebookLMWidget(QWidget):
                 it.setCheckState(new_state)
         self.lst_sources.blockSignals(False)
         self._update_src_action_bar()
-
-
-
-
-# ── Dialog wrapper (backward compat) ─────────────────────────────
-
-class NotebookLMWindow(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("NotebookLM")
-        self.resize(1000, 680)
-        self.setModal(False)
-        self.setStyleSheet("QDialog { background: #1e2030; }")
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(NotebookLMWidget(self))
-
-        from PySide6.QtWidgets import QApplication
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(
-            screen.center().x() - self.width() // 2,
-            screen.center().y() - self.height() // 2,
-        )

@@ -64,7 +64,7 @@ Các method quan trọng:
 - `_add_to_search_folders(paths)` — thêm folder vào danh sách search
 - `list_files_in_folder()` → `show_list_files_window(self)`
 - `sync_folders()` → `show_sync_folder_window(self)`
-- `open_or_create_notes()` — mở `NotesWindow`
+- `open_or_create_notes()` — mở `Notes.xlsm` trong Excel
 - `load_data_from_file()` / `save_data_to_file()` — persist state
 
 ### Dialog / Tool windows
@@ -73,22 +73,21 @@ Các method quan trọng:
 |------|-----------------|---------|
 | `list_files_window.py` | `show_list_files_window(parent)` → `_ListFilesWindow` | Chọn nhiều folder (Windows IFileOpenDialog native), hiển thị cây file/folder có checkbox, nút "Add to Search Folders" |
 | `sync_folder_window.py` | `show_sync_folder_window(parent)` → `_SyncFolderWindow` | Sync Folder A → B; layout 2 panel QSplitter (Source có checkbox, Target read-only); dùng `shutil.copytree/copy2` |
-| `notes_window.py` | `NotesWindow`, `RichTextEdit` | Rich text editor + ảnh, lưu/load note theo file |
+| `notes_window.py` | `RichTextEdit` | Ô ghi chú (rich text + ảnh) trong khung preview |
 | `pdf_preview.py` | `PdfPreviewWidget` | Preview PDF inline trong app |
-| `index_search_window.py` | `IndexSearchWindow`, `IndexSearchWidget` | Tìm kiếm nội dung trong SQLite index databases |
+| `index_search_window.py` | `IndexSearchWidget` | Tìm kiếm nội dung trong SQLite index databases |
 | `notebooklm_window.py` | `NotebookLMWidget` | Tích hợp NotebookLM (async subprocess) |
 | `help_dialog.py` | `HelpDialog` | Cửa sổ trợ giúp |
 | `stats_dialog.py` | — | Thống kê mở file (dùng `file_stats.py`) |
-| `clear_history.py` | — | Xóa lịch sử tìm kiếm |
 
 ### Widgets & Utilities
 
 | File | Vai trò |
 |------|---------|
-| `themes.py` | 6 bộ màu; `get_current()` → `{"name", "hud", "qss"}`; `qss` apply cho toàn app qua `setStyleSheet` |
+| `themes.py` | 6 bộ màu; `get_current()` → `{"name", "qss"}`; `qss` apply cho toàn app qua `setStyleSheet` |
 | `container_tree.py` | `ContainerOrgChartWidget` — hiển thị container 3 chế độ: LIST (mặc định), TB (top-bottom), LR (left-right) |
 | `tree_sorter.py` | `TreeSortHelper` — sort QTreeWidget theo cột, hỗ trợ natural sort (1, 2, 10 thay vì 1, 10, 2) |
-| `hud_widgets.py` | HUD panel vẽ bằng QPainter/QPainterPath; `qss_hud_metal_header_feel`, `qss_white_results` |
+| `hud_widgets.py` | `qss_hud_metal_header_feel`, `qss_white_results` |
 
 ---
 

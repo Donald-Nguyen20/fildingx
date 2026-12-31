@@ -26,7 +26,7 @@ import sqlite3
 from typing import NamedTuple
 
 from PySide6.QtWidgets import (
-    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
+    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
     QLineEdit, QTreeWidget, QTreeWidgetItem, QFileDialog,
     QMessageBox, QApplication, QLabel, QCheckBox, QStyledItemDelegate,
     QSplitter, QTextBrowser, QToolTip,
@@ -39,7 +39,6 @@ from core import (board_loads, doc_category, doc_source, fts_search, hit_preview
                   tag_data, tag_dcs, tag_measures, tag_sheets)
 from ui import logic_panel, themes
 from ui.hit_viewer import Hit, HitViewer
-from ui.hud_widgets import qss_hud_metal_header_feel, qss_white_results
 
 _DB_LIST_FILE = paths.DB_LIST_FILE
 
@@ -598,7 +597,6 @@ def search_database_semantic(db_path: str, keyword: str,
     conn = _connect_ro(db_path)
     try:
         cids = [c for c, _ in pairs]
-        score = dict(pairs)
         marks = ",".join("?" * len(cids))
         chunk_of = {}   # chunk_id -> (file_id, page_start, page_end)
         for cid, fid, ps, pe in conn.execute(
@@ -1825,21 +1823,3 @@ class IndexSearchWidget(QWidget):
                 QMessageBox.warning(self, "Error", "BASE_PATH not found in database.")
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to open file: {e}")
-
-
-class IndexSearchWindow(QDialog):
-    """Dialog wrapper — giữ lại cho backward compatibility."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setStyleSheet(qss_hud_metal_header_feel() + qss_white_results())
-        self.setWindowTitle("Search Indexed Databases")
-        self.resize(960, 560)
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(
-            screen.center().x() - self.width() // 2,
-            screen.center().y() - self.height() // 2,
-        )
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(IndexSearchWidget(self))

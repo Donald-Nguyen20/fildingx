@@ -488,7 +488,6 @@ def _check(answer: str, question: str, index: citations.DocIndex, pages: _Pages,
 # ── the marks ───────────────────────────────────────────────────
 
 _MARK = "\x03{}\x03{}\x04"
-MARK_RE = citations.MARK_RE
 
 
 def faint(mark: dict) -> bool:

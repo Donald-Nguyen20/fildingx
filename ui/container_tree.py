@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsItem,
     QMenu, QInputDialog, QMessageBox, QSplitter, QStackedWidget,
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QListWidget, QListWidgetItem, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QLineEdit,
     QTreeWidget, QTreeWidgetItem,
 )
 from PySide6.QtCore import Qt, Signal, QRectF
@@ -79,7 +79,6 @@ def _fs_icon(expand: bool, size: int = 18) -> QIcon:
             p.drawLine(cx, cy, cx, cy + dy*arm)
     else:
         # 4 góc chữ L hướng vào trong
-        c = size // 2
         for cx, cy, dx, dy in [(m,m,1,1),(e,m,-1,1),(m,e,1,-1),(e,e,-1,-1)]:
             ix, iy = cx + dx*arm, cy + dy*arm
             p.drawLine(ix, cy, ix, iy)
@@ -331,11 +330,6 @@ class ContainerCanvas(QGraphicsView):
             node._dimmed      = bool(q) and q not in name.lower()
             node._highlighted = bool(q) and q in name.lower()
             node.update()
-
-    def fit_all(self):
-        if self._scene.items():
-            self.fitInView(self._scene.sceneRect(), Qt.KeepAspectRatio)
-            self.scale(0.95, 0.95)
 
     def on_node_clicked(self, name: str):
         self.widget.on_container_selected(name)

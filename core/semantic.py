@@ -20,7 +20,6 @@ MODEL_NAME = "intfloat/multilingual-e5-large"
 DIM = 1024
 
 _model = None
-_active_providers = None   # what the loaded model actually got, for device_label()
 
 
 def available() -> bool:
@@ -53,13 +52,6 @@ def using_gpu() -> bool:
     return _cuda_setup().cuda_works()
 
 
-def device_label() -> str:
-    """'GPU' or 'CPU' -- the device the model is actually set up on once loaded,
-    or the device it will try before that."""
-    provs = _active_providers if _active_providers is not None else _providers()
-    return "GPU" if "CUDAExecutionProvider" in provs else "CPU"
-
-
 def advice() -> tuple:
     """(status, message) for a UI notice: whether semantic can run, on what device,
     and whether it is worth using. status is 'GPU', 'CPU' or 'unavailable'."""
@@ -75,18 +67,16 @@ def advice() -> tuple:
 
 
 def _get_model():
-    global _model, _active_providers
+    global _model
     if _model is None:
         _cuda_setup().setup()   # put the CUDA wheel DLLs on PATH before the session
         from fastembed import TextEmbedding
         provs = _providers()
         try:
             _model = TextEmbedding(MODEL_NAME, providers=provs)
-            _active_providers = provs
         except Exception:
             # A broken CUDA runtime should not sink the whole feature.
             _model = TextEmbedding(MODEL_NAME, providers=["CPUExecutionProvider"])
-            _active_providers = ["CPUExecutionProvider"]
     return _model
 
 

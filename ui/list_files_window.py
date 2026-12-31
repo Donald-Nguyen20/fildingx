@@ -7,9 +7,8 @@ import webbrowser
 
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
-    QLineEdit, QTreeWidget, QTreeWidgetItem, QFileDialog,
-    QMessageBox, QApplication, QLabel, QMenu,
-    QTreeWidgetItemIterator,
+    QLineEdit, QTreeWidget, QTreeWidgetItem,
+    QMessageBox, QApplication, QLabel,
 )
 from PySide6.QtCore import Qt
 from ui import themes
