@@ -8,12 +8,13 @@ application, so a dialog looks like the window it came from. A colour is written
 anywhere else only where the colour itself is the message.
 
 The palette in use is kept in ui_state.json. It is changed with the button at the top
-of the bar at the left (ui/main_window.py), or with @colour0 … @colour7 typed as a
+of the bar at the left (ui/main_window.py), or with @colour0 … @colour9 typed as a
 keyword in File Search.
 """
 from __future__ import annotations
 
 import os
+import random
 import re
 from dataclasses import dataclass
 
@@ -68,6 +69,20 @@ _STARS = tuple((x, y, radius, "#ffffff", strength) for x, y, radius, strength in
     (1260, 90, 3, 200), (1330, 560, 3.5, 190), (1400, 330, 2.5, 170), (1470, 780, 3, 180), (1520, 440, 3, 200),
     (1585, 260, 3, 210), (1590, 640, 2.5, 180)))
 
+
+def _milky_way() -> tuple:
+    """The stars of "Galaxy", the same at every start: thick along the band of light that rises
+    from the bottom left to the top right, thin beside it."""
+    sky, out = random.Random(11), []
+    for n in range(150):
+        x = sky.uniform(0, 1600)
+        y = 950 - .6 * x + sky.gauss(0, 90 if n < 110 else 420)
+        if 0 < y < 1000:
+            out.append((x, y, sky.choice((1.6, 1.8, 2.2, 3)), sky.choice(("#ffffff", "#ffe3c4", "#cfd8ff")),
+                        sky.randint(90, 200)))
+    return tuple(out)
+
+
 PALETTES = (
     Palette("dawn", "Dawn", "#2f58c6", "#e3eafc", "#eef2fd", ("#dfeafd", "#e9e6fb"), "#dbe0f0", "#e8ebf6",
             "#17203a", "#50597a", "#666f8f", rail_ink="#50597a", glass=218, bubble=("#7a64d3", "#2f58c6"),
@@ -98,6 +113,21 @@ PALETTES = (
             bubble=("#3a3f8f", "#5a4a9c"), dark=True,
             glow=((1500, 150, 620, "#e9dfc0", 42), (1500, 150, 130, "#fff3cf", 34), (160, 980, 900, "#4a3a9a", 170),
                   (760, -100, 800, "#2b4a9c", 150), *_STARS)),
+    Palette("galaxy", "Galaxy", "#f0a8e4", "#4a2552", "#0c0a1c", ("#1a1136", "#3a1842"), "#43305a", "#33254a",
+            "#f5eefa", "#c3b3d2", "#a596b8", rail_ink="#c3b3d2", rail_on="#4a2552",
+            card="#1f1633", field="#18112a", glass=226, on_accent="#2a0f2c", amber="#f5bd66", amber_bg="#3f2d1d",
+            red="#ff9384", red_bg="#4a1f2a", green="#6fd39a", green_bg="#1b382d", shadow="#000000",
+            bubble=("#5a2f8c", "#96397c"), dark=True,
+            glow=((220, 820, 420, "#7a3fc0", 110), (560, 620, 400, "#b0459c", 80), (820, 450, 330, "#e0a080", 62),
+                  (1100, 290, 400, "#8a4cc8", 90), (1460, 80, 420, "#3f62c8", 110), *_milky_way())),
+    Palette("aurora", "Aurora", "#74e3d8", "#17464f", "#07161f", ("#0a2530", "#123b3c"), "#22454f", "#1a3742",
+            "#e8f6f5", "#a3c0c3", "#86a5a9", rail_ink="#a3c0c3", rail_on="#17464f",
+            card="#10252f", field="#0c1d26", glass=226, on_accent="#06242a", amber="#f5bd66", amber_bg="#3a2e18",
+            red="#ff9384", red_bg="#42212a", green="#8be08f", green_bg="#1b3d28", shadow="#000000",
+            bubble=("#12655f", "#5a4a9c"), dark=True,
+            glow=((120, 300, 420, "#23b98a", 90), (480, 130, 420, "#2fd08f", 95), (800, 250, 330, "#2bc4a4", 70),
+                  (1080, 90, 400, "#35c8b0", 85), (1420, 240, 440, "#7a5ad0", 110), (900, -120, 600, "#8a4cc0", 90),
+                  *_STARS)),
 )
 
 # What answers and cards are written in, as HTML.

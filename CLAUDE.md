@@ -161,7 +161,7 @@ The importer, the Qt UI and the simulators were deliberately left behind; `symbo
 
 ### Theming and icons
 
-In `ui/CLAUDE.md`, which loads when you work under `ui/`: the eight palettes and the one stylesheet made from them, the pieces every window is built from, the pictures, and what Qt and PySide do behind one's back.
+In `ui/CLAUDE.md`, which loads when you work under `ui/`: the ten palettes and the one stylesheet made from them, the pieces every window is built from, the pictures, and what Qt and PySide do behind one's back.
 
 ### The File Search keyword DSL
 
