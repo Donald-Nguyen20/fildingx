@@ -8,7 +8,7 @@ application, so a dialog looks like the window it came from. A colour is written
 anywhere else only where the colour itself is the message.
 
 The palette in use is kept in ui_state.json. It is changed with the button at the top
-of the bar at the left (ui/main_window.py), or with @colour0 … @colour5 typed as a
+of the bar at the left (ui/main_window.py), or with @colour0 … @colour7 typed as a
 keyword in File Search.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRect
+from PySide6.QtCore import QPointF, QRect, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QRadialGradient
 
 import paths
@@ -60,11 +60,24 @@ class Palette:
     dark: bool = False
 
 
+# The stars of "Moon & Star": small lights, most of them in the gaps between the cards.
+_STARS = tuple((x, y, radius, "#ffffff", strength) for x, y, radius, strength in (
+    (118, 300, 3, 210), (60, 420, 2.5, 170), (30, 560, 3, 190), (84, 610, 2.5, 150), (230, 7, 3, 200), (395, 9, 2.5, 160),
+    (560, 180, 3, 190), (640, 420, 2.5, 150), (700, 90, 3.5, 210), (760, 620, 2.5, 150), (860, 200, 3, 190),
+    (905, 760, 3, 170), (980, 110, 2.5, 170), (1040, 480, 2.5, 140), (1120, 240, 3.5, 210), (1190, 690, 3, 170),
+    (1260, 90, 3, 200), (1330, 560, 3.5, 190), (1400, 330, 2.5, 170), (1470, 780, 3, 180), (1520, 440, 3, 200),
+    (1585, 260, 3, 210), (1590, 640, 2.5, 180)))
+
 PALETTES = (
     Palette("dawn", "Dawn", "#2f58c6", "#e3eafc", "#eef2fd", ("#dfeafd", "#e9e6fb"), "#dbe0f0", "#e8ebf6",
             "#17203a", "#50597a", "#666f8f", rail_ink="#50597a", glass=218, bubble=("#7a64d3", "#2f58c6"),
             glow=((180, 60, 900, "#bcd9ff", 235), (1010, -120, 820, "#d9cdfb", 215),
                   (1560, 900, 900, "#ffd3bd", 235), (420, 1060, 760, "#c6efe6", 215))),
+    Palette("dusk", "Dusk", "#94356f", "#f8e3ee", "#fbf0f2", ("#dccdf6", "#fbcfc0"), "#ecd9e1", "#f4e7ec",
+            "#2a1a30", "#64506a", "#7b667d", rail_ink="#5a4661", glass=218, shadow="#3a1838",
+            bubble=("#5b3f9e", "#b0466c"),
+            glow=((160, 40, 900, "#cdbdf6", 225), (1040, -120, 820, "#f6bfd6", 215),
+                  (1560, 920, 950, "#ffc79c", 225), (420, 1080, 760, "#f9cfc4", 215))),
     Palette("ocean", "Ocean", "#0b67c2", "#e2eefa", "#edf3fa", ("#0a2440", "#10497f"), "#d8e3ee", "#e8eff6",
             "#0f1b29", "#4b5b6e", "#667585"),
     Palette("jade", "Jade", "#0a7770", "#dcf0ec", "#edf5f3", ("#04312f", "#0c5f59"), "#d4e4e0", "#e5efec",
@@ -78,6 +91,13 @@ PALETTES = (
             card="#1a242e", field="#141d26", on_accent="#0b1118", amber="#f5bd66", amber_bg="#3b2d14",
             red="#ff9384", red_bg="#43211d", green="#6fd39a", green_bg="#173526", shadow="#000000",
             bubble=("#1d4a70", "#205b8c"), dark=True),
+    Palette("moon", "Moon & Star", "#b4c2ff", "#2d3566", "#0e1230", ("#141a44", "#2a2258"), "#343c6c", "#282f59",
+            "#eef0fc", "#b3bada", "#969ec4", rail_ink="#b3bada", rail_on="#2d3566",
+            card="#1a2047", field="#151a3c", glass=226, on_accent="#10143a", amber="#f5bd66", amber_bg="#3d2f1c",
+            red="#ff9384", red_bg="#46222c", green="#6fd39a", green_bg="#17392f", shadow="#000000",
+            bubble=("#3a3f8f", "#5a4a9c"), dark=True,
+            glow=((1500, 150, 620, "#e9dfc0", 42), (1500, 150, 130, "#fff3cf", 34), (160, 980, 900, "#4a3a9a", 170),
+                  (760, -100, 800, "#2b4a9c", 150), *_STARS)),
 )
 
 # What answers and cards are written in, as HTML.
@@ -134,7 +154,7 @@ def paint_page(p: QPainter, rect: QRect) -> None:
         outer.setAlpha(0)
         light.setColorAt(0, inner)
         light.setColorAt(1, outer)
-        p.fillRect(0, 0, 1601, 1001, light)
+        p.fillRect(QRectF(x - radius, y - radius, 2 * radius, 2 * radius), light)
     p.restore()
 
 
