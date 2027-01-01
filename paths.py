@@ -97,6 +97,7 @@ NLM_SOURCE_MAP = os.path.join(DATA_DIR, "nlm_source_map.json")
 CLAUDE_DB_FILE = os.path.join(DATA_DIR, "claude_db.json")
 # Which Obsidian vault NotebookLM answers are saved to (core/obsidian_note.py).
 OBSIDIAN_CONFIG = os.path.join(DATA_DIR, "obsidian_config.json")
+REPORTS_DIR    = os.path.join(DATA_DIR, "reports")
 MINDMAP_DIR    = os.path.join(DATA_DIR, "mindmaps")
 PARENTS_FILE   = os.path.join(DATA_DIR, "container_parents.json")
 UI_STATE_FILE  = os.path.join(DATA_DIR, "ui_state.json")

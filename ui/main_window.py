@@ -26,7 +26,7 @@ from PySide6.QtGui import QCursor, QAction, QKeySequence, QShortcut
 import paths
 from ui import icons, kit, rows, themes, ui_state
 import core.search_engine    as search_engine
-from core import doc_category, long_paths
+from core import doc_category, long_paths, loto
 import core.container_manager as container_manager
 from core.container_manager import get_file_containers
 from core.file_stats import record_open
@@ -328,6 +328,7 @@ class FileSearchApp(QMainWindow):
         page = kit.Card(margins=(16, 14, 16, 14), gap=12)
         page.col.addWidget(kit.label("Tools", "title"))
         self.search_duplicates_button = dup_btn = self._tool_button("copy", "Duplicates")
+        self._loto_button = self._tool_button("lock", "LOTO Drawings")
         tools = [
             (self._tool_button("list",       "List Files"),      self.list_files_in_folder),
             (self._tool_button("refresh-cw", "Sync Folders"),    self.sync_folders),
@@ -336,6 +337,7 @@ class FileSearchApp(QMainWindow):
             (self._tool_button("link-2",     "Hyperlink Notes"), self.get_hyperlink_from_tree_view),
             (self._tool_button("sheet",      "Google Sheet"),    self.check_google_sheet),
             (self._tool_button("database",   "Create DB"),       self.open_create_db),
+            (self._loto_button,                                  self.mark_loto_drawings),
         ]
         grid = QGridLayout()
         grid.setSpacing(8)
@@ -622,6 +624,35 @@ class FileSearchApp(QMainWindow):
         self._files_shown = False
         self._fill(items or [self._make_heading("No duplicates found")])
         self._count_rows()
+
+    def mark_loto_drawings(self):
+        """An isolation list picked; the drawings with its steps marked on them opened (core/loto.py)."""
+        search = self.db_search_widget
+        db = next((p for p in (search.db_selector.currentData(), *search.db_paths) if p and os.path.isfile(p)), "")
+        if not db:
+            QMessageBox.information(self, "LOTO Drawings", "Add a database in DB Search first: the drawings are found in it.")
+            return
+        source, _ = QFileDialog.getOpenFileName(self, "Isolation list (LOTO)", "", "Isolation list (*.pdf *.xlsx *.xlsm)")
+        if not source:
+            return
+        self._loto_button.setEnabled(False)
+        self._loto_button.setText("Marking…")
+        Job.begin(None, lambda: loto.make(source, db, paths.REPORTS_DIR), self._on_loto_marked)
+
+    def _on_loto_marked(self, _about, made, error: str):
+        self._loto_button.setEnabled(True)
+        self._loto_button.setText("LOTO Drawings")
+        if not error:
+            try:
+                long_paths.start(made.path)
+            except OSError as e:
+                error = f"{made.path}\n\n{e}"
+        if error:
+            QMessageBox.warning(self, "LOTO Drawings", error.removeprefix("ValueError: "))
+            return
+        left = [f"{what}: step {', '.join(map(str, numbers))}"
+                for what, numbers in (("On no drawing", made.missing), ("Without a tag", made.untagged)) if numbers]
+        self._say("  ·  ".join([f"{made.steps} steps, {made.drawings} drawings", *left]), 12000 if left else 5000)
 
     # ══════════════════════════════════════════════════════════════
     #  TREE CONTEXT MENU / OPEN FILE

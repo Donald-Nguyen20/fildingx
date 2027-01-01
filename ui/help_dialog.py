@@ -108,7 +108,8 @@ class HelpDialog(kit.Window):
               <td>The answer has to be put together from several documents, or from the logic</td></tr>
           <tr><td><b>Containers</b></td><td>Keeps the files of one job together, without moving them</td>
               <td>The same documents are needed again and again</td></tr>
-          <tr><td><b>Tools</b></td><td>Duplicates, folder lists, folder sync, notes in Excel, Google Sheet, Create DB</td>
+          <tr><td><b>Tools</b></td><td>Duplicates, folder lists, folder sync, notes in Excel, Google Sheet, Create DB,
+              LOTO drawings</td>
               <td>A folder is to be tidied, or a database is to be made</td></tr>
           <tr><td><b>Add-ons</b></td><td>Opens your own programs</td><td>You use a CAD viewer, a PDF tool… beside the app</td></tr>
           <tr><td><b>Config LLM</b></td><td>The keys and models for translation and Vision AI</td><td>Once, on a new computer</td></tr>
@@ -710,6 +711,11 @@ del install.cmd</pre>
           <tr><td><b>Google Sheet</b></td><td>Compares two tabs of a Google Sheet that anyone with the link can read. With a
               key it lists the tabs by itself</td></tr>
           <tr><td><b>Create DB</b></td><td>Makes the databases that DB Search and Data Brain read</td></tr>
+          <tr><td><b>LOTO Drawings</b></td><td>Choose an isolation list, as the PDF the LOTO system prints or as an Excel list
+              (step, KKS, name, position before, position under LOTO). The app finds the drawings in the database of DB Search,
+              marks the step numbers on them and opens the PDF; it is kept in <code>app_data\\reports</code>. A Unit 2 valve
+              with no drawing of its own is shown on Unit 1's, and the PDF says so; a breaker never is. It only helps to
+              find things: it does not check whether the isolation is complete. A scanned list cannot be read</td></tr>
         </table>
 
         <h3>Add-ons</h3>
