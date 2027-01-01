@@ -8,7 +8,7 @@ application, so a dialog looks like the window it came from. A colour is written
 anywhere else only where the colour itself is the message.
 
 The palette in use is kept in ui_state.json. It is changed with the button at the top
-of the bar at the left (ui/main_window.py), or with @colour0 … @colour9 typed as a
+of the bar at the left (ui/main_window.py), or with @colour0 … @colour16 typed as a
 keyword in File Search.
 """
 from __future__ import annotations
@@ -83,6 +83,14 @@ def _milky_way() -> tuple:
     return tuple(out)
 
 
+def _rising(seed: int, colours: tuple) -> tuple:
+    """Small lights that rise from the bottom of the page, fewer the higher: the sparks of "Ember",
+    the bubbles of "Deep Sea". The same at every start."""
+    draw = random.Random(seed)
+    return tuple((draw.uniform(0, 1600), 1000 - 1000 * draw.random() ** 1.6, draw.choice((2, 2.5, 3, 4)),
+                  draw.choice(colours), draw.randint(90, 210)) for _ in range(90))
+
+
 PALETTES = (
     Palette("dawn", "Dawn", "#2f58c6", "#e3eafc", "#eef2fd", ("#dfeafd", "#e9e6fb"), "#dbe0f0", "#e8ebf6",
             "#17203a", "#50597a", "#666f8f", rail_ink="#50597a", glass=218, bubble=("#7a64d3", "#2f58c6"),
@@ -101,6 +109,21 @@ PALETTES = (
             "#14231a", "#4c5e51", "#627466", rail_ink="#cbe3cf"),
     Palette("indigo", "Indigo", "#4a45bd", "#e8e7fb", "#f1f1fa", ("#1c1a47", "#3a3591"), "#dddcf0", "#eae9f6",
             "#191833", "#525172", "#6a6987", rail_ink="#d5d3f3"),
+    Palette("sakura", "Sakura", "#b02a63", "#fde3ec", "#fff3f6", ("#fbd3e0", "#fce6e4"), "#f2d9e1", "#f8e8ed",
+            "#2e1520", "#6b4a57", "#7d5f6b", rail_ink="#654552", glass=218, shadow="#4a1a2e",
+            bubble=("#c04a78", "#98306e"),
+            glow=((160, 20, 900, "#ffc9da", 225), (1080, -100, 800, "#ffe3ea", 220),
+                  (1560, 900, 900, "#fbc0d3", 205), (420, 1060, 760, "#ffe6d9", 220))),
+    Palette("sand", "Sand", "#6f4a2c", "#f0e3d0", "#f8f2e7", ("#ecdfc9", "#e2cfb3"), "#e6dac6", "#f0e7d8",
+            "#2b2118", "#5f5142", "#6f6150", rail_ink="#57493a", card="#fffdf8", field="#fffefb",
+            amber="#a04400", amber_bg="#ffe6c7", shadow="#3d2c18", bubble=("#8a6240", "#6f4a2c")),
+    Palette("lavender", "Lavender", "#6a4bb0", "#ebe5f8", "#f5f3fa", ("#ddd3f2", "#e6e4ee"), "#e0dbec", "#ece9f4",
+            "#211a33", "#575069", "#6b647d", rail_ink="#544c69", glass=218, shadow="#2a2048",
+            bubble=("#7f61c2", "#6a4bb0"),
+            glow=((160, 20, 900, "#d9ccf7", 225), (1100, -120, 800, "#e6e4f0", 220),
+                  (1560, 920, 900, "#d3c8f0", 210), (420, 1080, 760, "#e3e8f4", 220))),
+    Palette("silver", "Silver", "#0a60c4", "#e3ecf8", "#f4f5f7", ("#e6e8ec", "#d9dce1"), "#dcdfe4", "#eaecef",
+            "#1b1d21", "#54585f", "#666a72", rail_ink="#4d5158", shadow="#202328"),
     Palette("night", "Night", "#62b4ff", "#1c3750", "#111920", ("#0b1118", "#0f1a26"), "#293744", "#22303b",
             "#e9f0f6", "#a5b4c2", "#8799a5", rail_ink="#a5b4c2", rail_on="#1c3750",
             card="#1a242e", field="#141d26", on_accent="#0b1118", amber="#f5bd66", amber_bg="#3b2d14",
@@ -128,6 +151,26 @@ PALETTES = (
             glow=((120, 300, 420, "#23b98a", 90), (480, 130, 420, "#2fd08f", 95), (800, 250, 330, "#2bc4a4", 70),
                   (1080, 90, 400, "#35c8b0", 85), (1420, 240, 440, "#7a5ad0", 110), (900, -120, 600, "#8a4cc0", 90),
                   *_STARS)),
+    Palette("ember", "Ember", "#ff9f5e", "#542c1b", "#170f0d", ("#261411", "#46200f"), "#4a332b", "#392823",
+            "#faf0ea", "#cfb5a9", "#b39a8e", rail_ink="#cfb5a9", rail_on="#542c1b",
+            card="#281b18", field="#1f1512", glass=226, on_accent="#2b1206", amber="#f3d36b", amber_bg="#413417",
+            red="#ff8c9c", red_bg="#4d1f2a", green="#7ed596", green_bg="#21392a", shadow="#000000",
+            bubble=("#8a3420", "#a04a17"), dark=True,
+            glow=((300, 1080, 620, "#d9481c", 120), (900, 1120, 640, "#f07a24", 105), (1450, 1060, 560, "#c23a20", 120),
+                  (1300, -120, 700, "#5a2418", 130), *_rising(5, ("#ffb35c", "#ff8a3c", "#ffd59a")))),
+    Palette("deepsea", "Deep Sea", "#5cd6f0", "#12425e", "#04121f", ("#06203a", "#083a4c"), "#1c4159", "#153349",
+            "#e6f4fa", "#9dbccc", "#90aebf", rail_ink="#9dbccc", rail_on="#12425e",
+            card="#0b2133", field="#081a29", glass=226, on_accent="#04202b", amber="#f5bd66", amber_bg="#392e1a",
+            red="#ff9384", red_bg="#41212a", green="#7fdca0", green_bg="#153a2e", shadow="#000000",
+            bubble=("#0f5a80", "#1b5f6e"), dark=True,
+            glow=((700, -160, 900, "#1a78a8", 130), (240, 760, 300, "#1fb8c8", 75), (1420, 560, 340, "#2f8fe0", 85),
+                  (980, 940, 300, "#5a6ae0", 75), *_rising(7, ("#7ff0e6", "#8fd0ff", "#c8fff6")))),
+    Palette("blackgold", "Black Gold", "#e6c263", "#423719", "#0d0c0a", ("#15130f", "#2a2312"), "#3d382b", "#2e2a21",
+            "#f6f2e8", "#bfb8a6", "#aaa391", rail_ink="#bfb8a6", rail_on="#423719",
+            card="#1b1916", field="#141210", glass=232, on_accent="#1d1704", amber="#ffad66", amber_bg="#452b14",
+            red="#ff8c9c", red_bg="#482029", green="#7fd39a", green_bg="#1b3626", shadow="#000000",
+            bubble=("#5c4716", "#7a5c1a"), dark=True,
+            glow=((1500, -40, 700, "#c79a35", 75), (100, 1040, 700, "#8a6a24", 75))),
 )
 
 # What answers and cards are written in, as HTML.

@@ -84,7 +84,7 @@ Các method quan trọng:
 
 | File | Vai trò |
 |------|---------|
-| `themes.py` | 10 bộ màu (`PALETTES`); một stylesheet cho toàn app; `now()` là bộ màu đang dùng |
+| `themes.py` | 17 bộ màu (`PALETTES`); một stylesheet cho toàn app; `now()` là bộ màu đang dùng |
 | `container_tree.py` | `ContainerOrgChartWidget` — hiển thị container 3 chế độ: LIST (mặc định), TB (top-bottom), LR (left-right) |
 | `kit.py`, `rows.py` | Các mảnh ghép của mọi cửa sổ (nút, thẻ, chip, nút sắp xếp…) và cách vẽ một dòng trong danh sách; xem `ui/CLAUDE.md` |
 

@@ -489,7 +489,7 @@ class FileSearchApp(QMainWindow):
             return
 
         import re as _re
-        _cm = _re.fullmatch(r"@colour(\d)", keyword, _re.IGNORECASE)
+        _cm = _re.fullmatch(r"@colour(\d{1,2})", keyword, _re.IGNORECASE)
         if _cm:
             self._set_colours(themes.PALETTES[int(_cm.group(1)) % len(themes.PALETTES)])
             return

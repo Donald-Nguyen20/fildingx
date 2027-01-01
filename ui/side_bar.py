@@ -101,7 +101,11 @@ class SideBar(QFrame):
 
     def _show_colours(self) -> None:
         menu = QMenu(self)
-        for palette in themes.PALETTES:
+        light = True
+        for palette in themes.PALETTES:             # the light ones first
+            if light and palette.dark:
+                menu.addSeparator()
+                light = False
             action = menu.addAction(_swatch(palette), palette.name)
             action.triggered.connect(lambda _checked=False, p=palette: self.colours_picked.emit(p))
         menu.exec(self._colours.mapToGlobal(self._colours.rect().bottomLeft()))
