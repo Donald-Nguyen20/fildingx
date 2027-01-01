@@ -369,8 +369,8 @@ def build_card_block(db_path: str, dcs_folder: str = "") -> str:
     return f"""
 EQUIPMENT CARD
 For ONE piece of equipment or one instrument -- its ratings, what feeds it, its
-alarm and trip points, what stops it, its data sheet -- run this FIRST, before
-searching with SQL. It reads the plant's own lists (motor, valve, load, cable,
+alarm and trip points, what stops it, its spare parts, its data sheet -- run this
+FIRST, before searching with SQL. It reads the plant's own lists (motor, valve, load, cable,
 set point, IO) and takes a few seconds. This command is allowed beside the DB
 query (read-only):
 
@@ -394,8 +394,16 @@ query (read-only):
   machine's.
 - Two values for one thing come from two lists that disagree: give both, each
   with its source. Never pick one -- someone may isolate by it.
+- "Maker's drawing" of a valve is the number of the drawing its maker made, and its
+  "source" the page that shows it, or the list that gives the number where no such
+  drawing was found.
 - "also_in" are the other list pages that carry the same instrument. A level the
   as-built list (AB0) has is cited from it, not from a vendor's list.
+- "spare_parts" are the first rows of the plant's spare part lists for it: the part,
+  its maker, its drawings with the page that shows it. "quantity" is what the lists
+  call for, for both units: never say it is in the store. "count" is how many there
+  are: for one that is not among the rows shown, search "lists" -- content LIKE
+  '%<the part>%' with that file_id and page_start IN its pages.
 - "named_in_text" is what a document's text calls a tag no list names. "twins" are
   the like machines (fan B beside fan A, one mill beside another), with their names
   when nothing names this one. Documents often write out one of them only: when

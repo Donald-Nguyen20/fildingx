@@ -24,8 +24,10 @@ from core.logic_compare import BEHIND, COMPARED, SAME, TAKEN
 from core.logic_lookup import Device
 from core.logic_words import ALL_TOGETHER, ANY_ONE, CURVES, DOES, EXPECTED, LIMIT, ON_SCREEN, PARTLY, SWITCHED_OFF, Card
 from core.signal_map import SignalMap
+from ui import themes
 from ui.claude_assistant import near_signals
-from ui.logic_panel import badge, esc, muted, row_html
+from ui.logic_panel import badge, row_html
+from ui.paper import esc, grid, muted, picture
 
 LINK_SCHEME = "signal:"
 _ROWS, _FEW = 9, 4                   # lines of a list on the card before "12 more"; of one beside the point
@@ -39,8 +41,7 @@ _BROUGHT = "When it is "             # begins the titles of what a signal brings
 # What a name has besides where it is that of the conditions: MFT CONDT, TURBINE TRIP BUS.
 _BEGINS = {"CONDT", "COND", "CONDITION", "BUS", "INITIATED", "CMD", "COMMAND", "SIG", "SIGNAL", "REQ"}
 _STEPS_BACK = 3
-_CAPTION = "DCS logic, looked up by the app · click a name to open the sheet that makes it"
-_RULE, _GROUND, _NAME = "#5EADA5", "#FFFFFF", "color:#1D4ED8"
+_CAPTION = "DCS logic, looked up by the app. Click a name to open the sheet that makes it."
 _BLOCK = """
 
 [Added by the app, not written by the user]
@@ -118,9 +119,8 @@ class _Lookup:
     def card(self) -> str:
         if not self._parts:
             return ""
-        return (f'<table width="100%" cellspacing="0" cellpadding="0" bgcolor="{_GROUND}"><tr>'
-                f'<td width="4" bgcolor="{_RULE}"></td><td style="font-size:12px;padding:8px 12px 10px 12px">'
-                f'<p style="margin:0;font-size:11px">{muted(_CAPTION)}</p>{"".join(self._parts)}</td></tr></table>')
+        return grid(f'<tr><td style="font-size:13px"><p style="margin:0">{picture("gate", themes.now().accent, 16)}&nbsp; '
+                    f'{muted(_CAPTION)}</p>{"".join(self._parts)}</td></tr>', padding=12)
 
     # ── the lookups ──
     def tell(self, name: str) -> None:
@@ -267,7 +267,7 @@ class _Lookup:
     # ── as HTML ──
     @staticmethod
     def _head(title: str, *where) -> str:
-        return (f'<p style="margin:8px 0 0 0"><b style="font-size:13px">{esc(title)}</b> &nbsp;'
+        return (f'<p style="margin:10px 0 0 0"><b style="font-size:15px">{esc(title)}</b> &nbsp;'
                 f'{muted(" · ".join(filter(None, where)))}</p>')
 
     @staticmethod
@@ -277,8 +277,8 @@ class _Lookup:
 
     def _list(self, title: str, rows, home: str, more: int = 0, most: int = _ROWS) -> str:
         shown = rows if len(rows) <= most + 1 else rows[:most]
-        lines = [f'<tr><td width="18" valign="top">{badge(row.value)}</td><td>'
-                 f'{row_html(self._words.table, row, home, self._link, self._link, _NAME)}</td></tr>' for row in shown]
+        lines = ['<tr><td width="18" valign="top">%s</td><td>%s &nbsp; %s</td></tr>' % (
+            badge(row.value), *row_html(self._words.table, row, home, self._link, self._link)) for row in shown]
         more += len(rows) - len(shown)
         if more or not rows:
             left = f"{'and ' * bool(rows)}{more} more" if more else "nothing for certain that has a name"

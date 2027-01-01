@@ -14,35 +14,51 @@ rather than let it flatten the curve, and a signal that barely moves beside the
 distance to its nearest level is drawn as barely moving, not as noise blown up
 to the height of the lane.
 
-The page is white in every theme, as the drawings and the logic diagrams are.
+It is drawn in the colours in use, and copied as a picture in those of a light page: that
+goes into a document.
 """
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QThread, Signal
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QIcon, QImage,
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QImage,
                            QPainter, QPen, QPixmap, QPolygonF, QRegion)
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QHeaderView,
-                               QInputDialog, QLabel, QMenu, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QInputDialog, QMenu, QMessageBox,
                                QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QToolTip,
                                QVBoxLayout, QWidget)
 
 from core import trend_levels
+from ui import kit, themes
 from ui.claude_assistant import trend_signals
 
 LINK_SCHEME = "trend:"
 
-_PAGE, _INK, _DIM = QColor("#ffffff"), QColor("#191919"), QColor("#666666")
-_GRID, _EDGE = QColor("#eeeeee"), QColor("#d9d9d9")
-_CURVE, _LINK = QColor("#257de0"), "#1d66b8"
+
+class _Look(NamedTuple):
+    """The colours it is drawn in."""
+    page: QColor
+    ink: QColor
+    dim: QColor
+    grid: QColor
+    edge: QColor
+    curve: QColor
+
+
+def _look(c: themes.Palette) -> _Look:
+    return _Look(*map(QColor, (c.card, c.ink, c.ink3, c.line2, c.line, c.accent)))
+
+
+# What a level is, in the same colours on every page, and the ink on each.
 _COLOUR = {"Trip": QColor("#dc3c3d"), "Alarm": QColor("#fbb315"), "Interlock": QColor("#8a8a8a")}
-_ON_COLOUR = {"Trip": _PAGE, "Alarm": _INK, "Interlock": _PAGE}
+_ON_COLOUR = {"Trip": QColor("#ffffff"), "Alarm": QColor("#191919"), "Interlock": QColor("#ffffff")}
 
 _LEFT, _TICKS, _RIGHT = 208, 50, 158        # the name, the scale and the levels beside the plot
 _LANE, _ONOFF, _FLAGS = 88, 34, 17          # heights: a lane, an on/off lane, its row of numbers
 _AXIS = 28
+_TABLE_HEAD, _TABLE_ROW = 32, 28
 _SHARE = .25                                # of a lane, the least the data keeps beside its levels
 _CALM = .15                                 # of the way to the nearest level, the least it spans
 _MIN_SPAN = 10.0                            # seconds: the furthest zoom
@@ -219,6 +235,7 @@ class _Canvas(QWidget):
         self._pictures: dict = {}           # {lane number: it drawn, but for the cursor and name}
         self._links: dict = {}              # {lane number: where "Set KKS tag" stands}
         self.direct = False                 # draw the lanes anew: a picture at another scale
+        self.look = _look(themes.now())
 
     # what is shown -----------------------------------------------------------
 
@@ -305,11 +322,17 @@ class _Canvas(QWidget):
         self._forget()
         super().resizeEvent(event)
 
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.StyleChange:         # other colours are in use
+            self.look = _look(themes.now())
+            self._forget()
+            self.update()
+        super().changeEvent(event)
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         area = event.rect()
-        p.fillRect(area, _PAGE)
         for i, lane in enumerate(self.lanes):
             if lane.top + lane.height >= area.top() and lane.top <= area.bottom():
                 if self.direct:
@@ -322,7 +345,7 @@ class _Canvas(QWidget):
             x = round(self.x_of(t)) + .5
             for lane in self.lanes:
                 if lane.top + lane.height >= area.top() and lane.top <= area.bottom():
-                    p.setPen(QPen(_DIM, 1))     # under the numbers, not through them
+                    p.setPen(QPen(self.look.dim, 1))     # under the numbers, not through them
                     p.drawLine(QPointF(x, lane.top + (_FLAGS if lane.flags else 0)),
                                QPointF(x, lane.top + lane.height))
                     self._paint_dot(p, lane, x, lane.at(t))
@@ -337,7 +360,7 @@ class _Canvas(QWidget):
             ratio = self.devicePixelRatioF()
             pm = QPixmap(math.ceil((self.width() - _LEFT) * ratio), math.ceil(lane.height * ratio))
             pm.setDevicePixelRatio(ratio)
-            pm.fill(_PAGE)
+            pm.fill(Qt.GlobalColor.transparent)
             p = QPainter(pm)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.translate(-_LEFT, -lane.top)
@@ -410,25 +433,25 @@ class _Canvas(QWidget):
                 p.fillRect(QRectF(left, lane.top + 1, right - left, lane.height - 2), c)
 
         # the scale
-        p.setPen(QPen(_GRID, 1))
+        p.setPen(QPen(self.look.grid, 1))
         for t in _time_ticks(*self.view, int((x1 - x0) // 90)):
             x = round(self.x_of(t)) + .5
             p.drawLine(QPointF(x, lane.top), QPointF(x, end))
         p.setFont(self._font(10))
         if lane.signal.digital:
-            wash(_CURVE, m["on"])
+            wash(self.look.curve, m["on"])
         else:
             for v in _ticks(m["low"], m["high"]):
                 y = round(y_of(v)) + .5
-                p.setPen(QPen(_GRID, 1))
+                p.setPen(QPen(self.look.grid, 1))
                 p.drawLine(QPointF(x0, y), QPointF(x1, y))
-                p.setPen(_DIM)
+                p.setPen(self.look.dim)
                 p.drawText(QRectF(_LEFT, y - 8, _TICKS - 6, 16),
                            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                            num(v, m["high"] - m["low"]))
             for kind, bands in m["past"]:
                 wash(_COLOUR[kind], bands)
-        p.setPen(QPen(_EDGE, 1))
+        p.setPen(QPen(self.look.edge, 1))
         p.drawLine(QPointF(_LEFT, end - .5), QPointF(self.width(), end - .5))
         p.drawLine(QPointF(x0 + .5, lane.top), QPointF(x0 + .5, end))
 
@@ -442,12 +465,12 @@ class _Canvas(QWidget):
 
         p.save()
         p.setClipRect(QRectF(x0, lane.top, x1 - x0, lane.height))
-        pen = QPen(_CURVE, 1.6)
+        pen = QPen(self.look.curve, 1.6)
         pen.setJoinStyle(Qt.PenJoinStyle.BevelJoin)
         p.setPen(pen)
         for line in m["lines"]:
             if line.size() == 1:            # a lone sample between two gaps
-                p.setBrush(_CURVE)
+                p.setBrush(self.look.curve)
                 p.drawEllipse(line.first(), 1.5, 1.5)
                 p.setBrush(Qt.BrushStyle.NoBrush)
             else:
@@ -464,7 +487,7 @@ class _Canvas(QWidget):
             x = self.x_of(t)
             if not x0 - 1 <= x <= x1 + 1:
                 continue
-            colour = _COLOUR.get(kind, _DIM)
+            colour = _COLOUR.get(kind, self.look.dim)
             p.setPen(QPen(colour, 1))
             p.drawLine(QPointF(round(x) + .5, lane.top + _FLAGS), QPointF(round(x) + .5, lane.top + lane.height - 2))
             width = 15 if number < 10 else 21
@@ -475,7 +498,7 @@ class _Canvas(QWidget):
             p.setBrush(colour)
             p.drawRoundedRect(box, 7, 7)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(_ON_COLOUR.get(kind, _PAGE))
+            p.setPen(_ON_COLOUR.get(kind, self.look.page))
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, str(number))
 
     def _paint_level_names(self, p: QPainter, m: dict, x1: int, y_of) -> None:
@@ -518,7 +541,7 @@ class _Canvas(QWidget):
                 p.drawLine(QPointF(x1, y), QPointF(x1 + 10, at))
             if kind:
                 p.fillRect(QRectF(x1 + 11, at - 4.5, 3, 9), _COLOUR[kind])
-            p.setPen(_INK)
+            p.setPen(self.look.ink)
             words = fm.elidedText(words, Qt.TextElideMode.ElideRight, _RIGHT - 22)
             p.drawText(QRectF(x1 + 18, at - 8, _RIGHT - 18, 16),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, words)
@@ -534,40 +557,40 @@ class _Canvas(QWidget):
             text, Qt.TextElideMode.ElideRight, w)
         flat = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         far = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        p.setPen(QPen(_EDGE, 1))
+        p.setPen(QPen(self.look.edge, 1))
         p.drawLine(QPointF(0, lane.top + lane.height - .5), QPointF(_LEFT, lane.top + lane.height - .5))
         y = lane.top + 4
         if s.digital:
             p.setFont(self._font(12, True))
-            p.setPen(_INK)
+            p.setPen(self.look.ink)
             p.drawText(QRectF(left, y, width, 14), far, num(value))
             p.drawText(QRectF(left, y, width - 20, 14), flat, elide(bold, s.title, width - 20))
             if s.label:
                 p.setFont(small)
-                p.setPen(_DIM)
+                p.setPen(self.look.dim)
                 p.drawText(QRectF(left, y + 13, width, 14), flat, elide(small, s.name, width))
             return
         p.setFont(bold)
-        p.setPen(_INK)
+        p.setPen(self.look.ink)
         p.drawText(QRectF(left, y + 2, width, 16), flat, elide(bold, s.title, width))
         y += 18
         p.setFont(small)
-        p.setPen(_DIM)
+        p.setPen(self.look.dim)
         if s.label:
             p.drawText(QRectF(left, y, width, 15), flat, elide(small, s.name, width))
             y += 15
         p.setFont(self._font(15, True))
-        p.setPen(_INK)
+        p.setPen(self.look.ink)
         shown = f"{num(value, lane.whole[1] - lane.whole[0])} {s.unit}".strip()
         box = p.boundingRect(QRectF(left, y + 2, width, 20), flat, shown)
         p.drawText(box, flat, shown)
         p.setFont(small)
         if t is None:
-            p.setPen(_DIM)
+            p.setPen(self.look.dim)
             p.drawText(QRectF(box.right() + 6, y + 3, 40, 20), flat, "last")
         if not s.tag:
             link = QRectF(left, y + 22, 90, 16)
-            p.setPen(QColor(_LINK))
+            p.setPen(self.look.curve)
             p.drawText(link, flat, "Set KKS tag…")
             self._links[i] = link
 
@@ -576,8 +599,8 @@ class _Canvas(QWidget):
             return
         m = self._measure(self.lanes.index(lane), lane)
         y = m["bottom"] - (value - m["low"]) / (m["high"] - m["low"]) * (m["bottom"] - m["top"])
-        p.setPen(QPen(_PAGE, 2))
-        p.setBrush(_CURVE)
+        p.setPen(QPen(self.look.page, 2))
+        p.setBrush(self.look.curve)
         p.drawEllipse(QPointF(x, y), 4.5, 4.5)
         p.setBrush(Qt.BrushStyle.NoBrush)
 
@@ -682,9 +705,8 @@ class _Axis(QWidget):
         p.end()
 
     def draw(self, p: QPainter) -> None:
-        c = self._canvas
-        p.fillRect(QRectF(0, 0, self.width(), _AXIS), _PAGE)
-        p.setPen(QPen(_EDGE, 1))
+        c, look = self._canvas, self._canvas.look
+        p.setPen(QPen(look.edge, 1))
         p.drawLine(QPointF(0, _AXIS - .5), QPointF(self.width(), _AXIS - .5))
         if not c.lanes:
             return
@@ -701,9 +723,9 @@ class _Axis(QWidget):
                     text = trend_signals.clock(t, "%d %b ").lstrip("0") + text
                 day = t // 86400
             x = c.x_of(t)
-            p.setPen(QPen(_EDGE, 1))
+            p.setPen(QPen(look.edge, 1))
             p.drawLine(QPointF(round(x) + .5, _AXIS - 5), QPointF(round(x) + .5, _AXIS))
-            p.setPen(_DIM)
+            p.setPen(look.dim)
             p.drawText(QRectF(x - 50, 4, 100, 16), Qt.AlignmentFlag.AlignCenter, text)
         at = c.cursor_time
         if at is not None and a <= at <= b:
@@ -713,10 +735,10 @@ class _Axis(QWidget):
             left = min(max(c.x_of(at) - width / 2, 0), self.width() - width)
             box = QRectF(left, 3, width, 19)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(_INK)
+            p.setBrush(look.ink)
             p.drawRoundedRect(box, 4, 4)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(_PAGE)
+            p.setPen(look.page)
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
 
@@ -740,74 +762,33 @@ class TrendView(QWidget):
         self._seq = 0
         self._rows: list = []               # the events the table shows
 
-        self.setObjectName("trendView")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        # Its own colours: Windows in dark mode would write light on white.
-        self.setStyleSheet("""
-            #trendView, #trendView QSplitter { background:#ffffff; }
-            #trendView QLabel { color:#191919; background:transparent; }
-            #trendView QPushButton { background:#ffffff; color:#191919; border:1px solid #d0d0d0;
-                border-radius:4px; padding:3px 9px; min-height:18px; }
-            #trendView QPushButton:hover { background:#f2f6fb; }
-            #trendView QPushButton:checked { background:#dcebfb; border-color:#9cc4ee; }
-            #trendView QTableWidget { background:#ffffff; color:#191919; border:none;
-                border-top:1px solid #d9d9d9; gridline-color:#eeeeee; alternate-background-color:#ffffff; }
-            #trendView QTableWidget::item { padding:0 6px; }
-            #trendView QTableWidget::item:selected { background:#dcebfb; color:#191919; }
-            #trendView QHeaderView, #trendView QHeaderView::section { background:#ffffff; color:#666666;
-                border:none; border-bottom:1px solid #d9d9d9; padding:3px 6px; font-weight:normal; }
-            #trendView QScrollArea { border:none; background:#ffffff; }""")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
-
-        bar = QHBoxLayout()
-        bar.setContentsMargins(10, 6, 8, 0)
-        bar.setSpacing(6)
-        self._info = QLabel()
-        bar.addWidget(self._info, 1)
-        self._interlocks = QPushButton("Interlock points")
-        self._interlocks.setCheckable(True)
-        self._interlocks.setAutoDefault(False)
-        self._interlocks.setToolTip("Also draw the points that start or stop something")
+        self._info = kit.label("", "2")
+        self._interlocks = kit.button("Interlock points", tip="Also draw the points that start or stop something",
+                                      kind="quiet", checkable=True)
         self._interlocks.toggled.connect(self._on_interlocks)
         self._interlocks.hide()
-        bar.addWidget(self._interlocks)
-        for caption, tip, slot in (
-                ("−", "Zoom out", lambda: self._canvas.zoom(1.6)),
-                ("+", "Zoom in (Ctrl + wheel zooms at the pointer, a drag moves)",
-                 lambda: self._canvas.zoom(1 / 1.6)),
-                ("Whole span", "Show all of the data (double-click)",
-                 lambda: self._canvas.set_view(*self._canvas.span)),
-                ("Copy image", "Copy the chart as a picture", self._copy_image)):
-            b = QPushButton(caption)
-            b.setToolTip(tip)
-            b.setAutoDefault(False)         # Enter is for the dialog's own button
-            b.clicked.connect(lambda _=False, go=slot: go())
-            bar.addWidget(b)
-        lay.addLayout(bar)
-
         self._canvas = _Canvas()
         self._canvas.tagAsked.connect(self._ask_tag)
-        self._scroll = QScrollArea()
+        self._scroll = QScrollArea(widgetResizable=True)
         self._scroll.setWidget(self._canvas)
-        self._scroll.setWidgetResizable(True)
+        self._canvas.setAutoFillBackground(False)       # as the scroll area has just said: the card shows through
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self._scroll.verticalScrollBar().setSingleStep(24)
+        self._axis = _Axis(self._canvas)
         upper = QWidget()
         up = QVBoxLayout(upper)
         up.setContentsMargins(0, 0, 0, 0)
         up.setSpacing(0)
-        self._axis = _Axis(self._canvas)
         up.addWidget(self._axis)
         up.addWidget(self._scroll, 1)
 
         self._table = QTableWidget(0, 7)
+        self._table.setProperty("bare", "true")
         self._table.setHorizontalHeaderLabels(
             ["#", "First passed", "Signal", "What", "Furthest", "Past it for", "Times"])
         self._table.verticalHeader().hide()
-        self._table.verticalHeader().setDefaultSectionSize(24)
+        self._table.verticalHeader().setDefaultSectionSize(_TABLE_ROW)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -818,22 +799,30 @@ class TrendView(QWidget):
         head.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         head.setStretchLastSection(True)
         self._table.itemSelectionChanged.connect(self._on_row)
-
+        self._note = kit.label("", "3", wrap=True)
+        self._note.setContentsMargins(10, 6, 10, 2)
         lower = QWidget()
         low = QVBoxLayout(lower)
         low.setContentsMargins(0, 0, 0, 0)
         low.setSpacing(0)
         low.addWidget(self._table, 1)
-        self._note = QLabel()
-        self._note.setWordWrap(True)
-        self._note.setContentsMargins(10, 4, 10, 4)
-        self._note.setStyleSheet("color:#666666; font-size:11px")
         low.addWidget(self._note)
         self._split = QSplitter(Qt.Orientation.Vertical)
         self._split.addWidget(upper)
         self._split.addWidget(lower)
         self._split.setStretchFactor(0, 1)
         self._split.setCollapsible(0, False)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addLayout(kit.line(
+            (self._info, 1), self._interlocks,
+            *(kit.button("", picture, slot, tip, "quiet") for picture, slot, tip in (
+                ("minus", lambda: self._canvas.zoom(1.6), "Zoom out"),
+                ("plus", lambda: self._canvas.zoom(1 / 1.6), "Zoom in (Ctrl + wheel zooms at the pointer, a drag moves)"),
+                ("expand", lambda: self._canvas.set_view(*self._canvas.span), "Show all of the data (double-click)"),
+                ("copy", self._copy_image, "Copy the chart as a picture"))), gap=4, margins=(10, 4, 4, 0)))
         lay.addWidget(self._split, 1)
 
     # what it shows -----------------------------------------------------------
@@ -917,7 +906,7 @@ class TrendView(QWidget):
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if not known:
-                    item.setForeground(_DIM)
+                    item.setForeground(QColor(themes.now().ink3))
                 if c == 3 and level is not None:
                     item.setToolTip(level.source + (f"\n{level.note}" if level.note else ""))
                     item.setIcon(_swatch(level.kind))
@@ -929,9 +918,13 @@ class TrendView(QWidget):
         self._axis.update()
         self._info.setText(self._heading())
         self._note.setText(self._footnote())
+        QTimer.singleShot(0, self._share)       # once the window has its size: it grows for its first chart
+
+    def _share(self) -> None:
+        """Five rows of the table and what is said under them; the rest is the chart's."""
         rows = min(len(self._rows), 5)
-        low = (30 + 24 * rows if rows else 0) + 30
-        self._split.setSizes([max(200, self._split.height() - low), low])
+        low = (_TABLE_HEAD + _TABLE_ROW * rows if rows else 0) + self._note.heightForWidth(self._split.width())
+        self._split.setSizes([max(200, self._split.height() - self._split.handleWidth() - low), low])
 
     def _time(self, t: float) -> str:
         days = self._canvas.span[0] // 86400 != self._canvas.span[1] // 86400
@@ -943,7 +936,7 @@ class TrendView(QWidget):
             return ""
         a, b = self._canvas.span
         n = len(self.found)
-        parts = [f"<b>{n} signal{'s' if n > 1 else ''}</b>"]
+        parts = [f"<b style='color:{themes.now().ink}'>{n} signal{'s' if n > 1 else ''}</b>"]
         if self.busy:
             parts.append("looking up their alarm and trip levels…")
         else:
@@ -1013,21 +1006,23 @@ class TrendView(QWidget):
         img = QImage(int(c.width() * ratio), int((_AXIS + part.height()) * ratio),
                      QImage.Format.Format_RGB32)
         img.setDevicePixelRatio(ratio)
-        img.fill(_PAGE)
+        look, c.look = c.look, _look(themes.PALETTES[0])
+        img.fill(c.look.page)
         p = QPainter(img)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._axis.draw(p)
         p.end()
         c.direct = True
         c._forget()
-        c.render(img, QPoint(0, _AXIS), QRegion(part))
-        c.direct = False
+        c.render(img, QPoint(0, _AXIS), QRegion(part), QWidget.RenderFlag.DrawChildren)
+        c.direct, c.look = False, look
+        c._forget()
         return img
 
     def _copy_image(self) -> None:
         if self.found:
             QGuiApplication.clipboard().setImage(self.picture())
-            QToolTip.showText(QCursor.pos(), "Copied")
+            kit.say(self, "The chart is copied as a picture")
 
 
 def _swatch(kind: str) -> QIcon:
@@ -1057,14 +1052,10 @@ def open_window(parent, link: str) -> bool:
     """Open the chart a link names. False when it is no longer kept."""
     for number, title, where, shown in _KEPT:
         if link == f"{LINK_SCHEME}{number}":
-            win = QDialog(parent.window())      # beyond the theme's stylesheet
+            win, sheet, view = kit.Window(f"Trend: {title}", parent.window()), kit.Card(margins=(6, 6, 6, 8)), TrendView(*where)
             win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            win.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-            win.setWindowTitle(f"Trend — {title}")
-            view = TrendView(*where)
-            lay = QVBoxLayout(win)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.addWidget(view)
+            sheet.col.addWidget(view)
+            win.col.addWidget(sheet)
             fit(win)
             win.show()
             view.restore(*shown)

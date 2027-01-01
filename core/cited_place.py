@@ -20,8 +20,10 @@ from typing import NamedTuple
 
 try:
     from core import fts_search, hit_preview, kks
+    from core.build_files import fs_path
 except ImportError:                  # run as a script from inside core/
     import fts_search, hit_preview, kks
+    from build_files import fs_path
 
 # A quote is copied by a model: it may drop a word or join two cells. This much
 # of it in one run, and never fewer than three words, is still the quote.
@@ -115,7 +117,7 @@ def find(db_path: str, file_id: int, abs_path: str, page: int = 0,
     tags = tuple(kks.norm(t) for t in tags)
     quotes = [t for t in (_tokens(w) for w in words) if t]
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn, \
-            fitz.open(abs_path) as pdf:
+            fitz.open(fs_path(abs_path)) as pdf:
         count = len(pdf)
         cited = page if 1 <= page <= count else 0
         read = {}

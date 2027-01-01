@@ -2,9 +2,10 @@
 core/tag_data.py — what the plant's lists say about one KKS tag.
 
 DB Search shows it beside the results when the search is a whole tag: for a
-measurement its set points, for a valve its size and type, for a motor its
-power, for a machine an equipment list gives its capacity. Nothing here is typed in by hand or guessed: every value is a cell of a
-list document in the database -- a set point list, a motor list, a valve list,
+measurement its set points, for a valve its size and type and who made it
+(core/tag_maker.py), for a motor its power, for a machine an equipment list
+gives its capacity. Nothing here is typed in by hand or guessed: every value
+is a cell of a list document in the database -- a set point list, a motor list, a valve list,
 an instrument data sheet -- read with the header of the column it sits in, and
 shown with the document and page it came from. Qt-free; the database and the
 PDFs are only read.
@@ -328,38 +329,51 @@ class _Grid:
         at one height that touch are put together. The dotted lines between the
         rows of a list printed from Excel are filled with a pattern, and only
         the clip paths, hair-thin boxes, say where they are."""
-        import fitz
-        mat = page.rotation_matrix
+        # The lines and the page's turn in plain numbers: get_drawings() makes
+        # Rect and Point objects of the thousands of lines of a page, which took
+        # most of a second. get_cdrawings() gives the same as tuples.
+        a, b, c, d, e, f = tuple(page.rotation_matrix)
         across, down = {}, {}
 
-        def add(edges, at, a, b):
-            edges.setdefault(round(at * 2) / 2, []).append((min(a, b), max(a, b)))
+        def add(edges, at, start, end):
+            edges.setdefault(round(at * 2) / 2, []).append((min(start, end), max(start, end)))
 
-        def add_box(r):
-            if r.height <= 1.6 and r.width > 2:             # a line drawn as a thin box
-                add(across, (r.y0 + r.y1) / 2, r.x0, r.x1)
-            elif r.width <= 1.6 and r.height > 2:
-                add(down, (r.x0 + r.x1) / 2, r.y0, r.y1)
-            elif r.width > 2 and r.height > 2:
-                for y in (r.y0, r.y1):
-                    add(across, y, r.x0, r.x1)
-                for x in (r.x0, r.x1):
-                    add(down, x, r.y0, r.y1)
+        def add_box(box):
+            left, top, right, bottom = box
+            x0, x1 = left * a + top * c + e, right * a + bottom * c + e
+            y0, y1 = left * b + top * d + f, right * b + bottom * d + f
+            if x1 < x0:
+                x0, x1 = x1, x0
+            if y1 < y0:
+                y0, y1 = y1, y0
+            width, height = x1 - x0, y1 - y0
+            if height <= 1.6 and width > 2:                 # a line drawn as a thin box
+                add(across, (y0 + y1) / 2, x0, x1)
+            elif width <= 1.6 and height > 2:
+                add(down, (x0 + x1) / 2, y0, y1)
+            elif width > 2 and height > 2:
+                for y in (y0, y1):
+                    add(across, y, x0, x1)
+                for x in (x0, x1):
+                    add(down, x, y0, y1)
 
-        for d in page.get_drawings(extended=True):
-            clip = d["type"] == "clip"
-            for item in d.get("items", ()):
+        for drawing in page.get_cdrawings(extended=True):
+            clip = drawing["type"] == "clip"
+            for item in drawing.get("items", ()):
                 if clip:
-                    if item[0] == "re" and min(item[1].width, item[1].height) <= 1.6:
-                        add_box(fitz.Rect(item[1]) * mat)
+                    if item[0] == "re" and min(abs(item[1][2] - item[1][0]),
+                                               abs(item[1][3] - item[1][1])) <= 1.6:
+                        add_box(item[1])
                 elif item[0] == "l":
-                    a, b = fitz.Point(item[1]) * mat, fitz.Point(item[2]) * mat
-                    if abs(a.y - b.y) < 0.8 and abs(a.x - b.x) > 2:
-                        add(across, a.y, a.x, b.x)
-                    elif abs(a.x - b.x) < 0.8 and abs(a.y - b.y) > 2:
-                        add(down, a.x, a.y, b.y)
+                    (x, y), (u, v) = item[1], item[2]
+                    px, py = x * a + y * c + e, x * b + y * d + f
+                    qx, qy = u * a + v * c + e, u * b + v * d + f
+                    if abs(py - qy) < 0.8 and abs(px - qx) > 2:
+                        add(across, py, px, qx)
+                    elif abs(px - qx) < 0.8 and abs(py - qy) > 2:
+                        add(down, px, py, qy)
                 elif item[0] == "re":
-                    add_box(fitz.Rect(item[1]) * mat)
+                    add_box(item[1])
 
         def joined(edges):
             out = []
@@ -839,13 +853,28 @@ def capacity(rows, tag: str) -> tuple:
     return tuple(out)
 
 
+def whole_texts(cells, wanted) -> list:
+    """The texts of the cells wanted(heading, value) takes, one a column; the columns that are
+    one text cut in two (DESCRIPTION 1, DESCRIPTION 2) put together."""
+    columns = {}
+    for heading, value in cells:
+        value = " ".join(value.split()).strip(" ;,-")
+        if value.upper() not in _NONE and wanted(heading, value):
+            columns.setdefault(re.sub(r"\W*\d+\s*$", "", heading), {})[value] = None
+    return [" ".join(values) for values in columns.values()]
+
+
 def description(rows, tag: str) -> str:
     """What the lists call the tag: from a row of the tag itself before one
     of its signals (10LAB33AA201, not 10LAB33AA201XB01 "... VALVE OPEN")."""
     for row in sorted(rows, key=lambda r: r.tag != tag):
+        named = {}                      # a cable schedule's second EQUIPMENT DESCRIPTION is the tag
         for heading, value in row.cells:
-            if heading and _DESCRIPTION.search(heading) and re.search(r"[A-Za-z]{3}", value):
-                return value
+            if _DESCRIPTION.search(heading) and re.search(r"[A-Za-z]{3}", value):
+                named.setdefault(heading, value)
+        texts = whole_texts(named.items(), lambda _heading, _value: True)
+        if texts:
+            return texts[0]
     return ""
 
 
@@ -866,7 +895,7 @@ def cited(rows) -> tuple:
 def gather(db_path: str, tag: str, latest_only: bool = True) -> Card:
     """Read what the database's lists say about tag (normalised, from tag_of)."""
     import fitz
-    from core import tag_dcs, tag_place, tag_supply     # which take their rows and types from here
+    from core import tag_dcs, tag_maker, tag_place, tag_supply      # which take their rows and types from here
     kind, group = describe(tag)
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -903,8 +932,9 @@ def gather(db_path: str, tag: str, latest_only: bool = True) -> Card:
         io, of = tag_dcs.io_rows(conn, root, tag, rows, latest, Row)
         dcs = tuple(tag_dcs.keys(io, tag, of))
         place = tuple(tag_place.keys(conn, tag, rows, latest, tag_dcs.pid_number(io)))
+        maker = tuple(tag_maker.keys(conn, root, tag, rows, latest)) if group == "valve" else ()
     finally:
         conn.close()
     values = _keys(group, rows) if group == "measurement" else capacity(rows, tag) + _keys(group, rows)
-    return Card(tag, kind, description(rows, tag), values + supply + place + dcs,
+    return Card(tag, kind, description(rows, tag), values + maker + supply + place + dcs,
                 len(pages), scans, cited(rows) if group in _KEYS else ())

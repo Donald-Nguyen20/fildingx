@@ -47,6 +47,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from core.build_files import fs_path                        # noqa: E402
 from paths import DATABRAIN_SCRATCH                          # noqa: E402
 
 # Long side of the picture, in pixels. Kept near what the model is shown of an
@@ -197,7 +198,7 @@ def _resolve(db: str, doc: str) -> tuple[int, str, str]:
                       % (len(rows), doc),
                       candidates=[{"id": i, "name": n, "path": p} for i, n, p in rows])
     fid, name, rel = rows[0]
-    path = rel if os.path.isabs(rel or "") else os.path.join(base, rel or "")
+    path = fs_path(rel if os.path.isabs(rel or "") else os.path.join(base, rel or ""))
     if not os.path.isfile(path):
         raise Failure("The file is listed in the DB but is not on this machine: %s"
                       % path, file_id=fid)

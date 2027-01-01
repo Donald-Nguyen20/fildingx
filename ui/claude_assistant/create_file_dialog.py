@@ -1,4 +1,4 @@
-"""ui/claude_assistant/create_file_dialog.py -- the 📄 Create File dialog.
+"""ui/claude_assistant/create_file_dialog.py -- the Create File dialog.
 
 What the file should say, and which of the user's forms to say it in. The list
 of forms re-ranks as the request is typed (form_fill.rank), best match first,
@@ -13,16 +13,13 @@ import os
 import subprocess
 
 from PySide6.QtCore import QFile, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
-)
+from PySide6.QtGui import QCursor, QDesktopServices
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit
 
-from ui import icons
+from ui import icons, kit, rows
 from ui.claude_assistant import form_fill
 
-_KIND_ICON = {"docx": "📝", "xlsx": "📊", "pdf": "📕"}
+_KIND = {"docx": ("file-text", "#1e6fd0"), "xlsx": ("sheet", "#2d8c47"), "pdf": ("file-text", "#c2453a")}
 
 _KIND_HINT = {
     "docx": "Word form: a copy is filled in. The form itself is never changed.",
@@ -94,65 +91,58 @@ def remove_file(parent, path: str, title: str, library: str, program: str) -> bo
     return True
 
 
-class CreateFileDialog(QDialog):
+class _Form(QListWidgetItem):
+    """A form of the library, as a row of the list."""
+
+    def __init__(self, row: rows.Row, path: str):
+        super().__init__(row.title)
+        self.row, self.path = row, path
+
+
+class CreateFileDialog(kit.Window):
     def __init__(self, parent=None, request: str = ""):
-        super().__init__(parent)
-        self.setWindowTitle("📄 Create File from a form")
-        self.resize(640, 540)
+        super().__init__("Create a file from a form", parent)
+        self.resize(660, 600)
         self._templates: list[form_fill.Template] = []
         self._picked = ""
 
-        lay = QVBoxLayout(self)
-        lay.setSpacing(6)
-
-        lay.addWidget(QLabel("What should the file contain?"))
-        self.inp_request = QPlainTextEdit()
+        self.inp_request = QPlainTextEdit(request)
         self.inp_request.setPlaceholderText(
             "e.g. Isolate HP heater 6 for repair\n"
             "     Cô lập bình gia nhiệt cao áp số 6 để sửa chữa")
         self.inp_request.setFixedHeight(76)
-        self.inp_request.setPlainText(request)
-        lay.addWidget(self.inp_request)
-
-        head = QHBoxLayout()
-        head.setSpacing(6)
-        head.addWidget(QLabel("Form — best match first:"))
-        head.addStretch()
-        btn_add = QPushButton("➕ Add form…")
-        btn_add.setToolTip("Copy a Word, Excel or PDF form into your library.")
-        btn_add.clicked.connect(lambda: self._on_add())
-        head.addWidget(btn_add)
-        lay.addLayout(head)
+        self.inp_request.setTabChangesFocus(True)
 
         self.list = QListWidget()
-        self.list.setAlternatingRowColors(True)
-        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(self._on_menu)
+        rows.dress(self.list)
         self.list.itemClicked.connect(self._on_pick)
         self.list.itemDoubleClicked.connect(lambda _item: self._on_ok())
         self.list.currentItemChanged.connect(lambda *_: self._update_hint())
-        lay.addWidget(self.list, 1)
+        self._none = kit.label("No forms yet. Add a Word, Excel or PDF form of yours.", "3", wrap=True)
+        self._none.setContentsMargins(20, 6, 20, 0)
+        self._none.setAlignment(Qt.AlignTop)
+        for shown in (self.list, self._none):
+            shown.setContextMenuPolicy(Qt.CustomContextMenu)
+            shown.customContextMenuRequested.connect(self._on_menu)
+        self.lbl_hint = kit.label("", "3", wrap=True)
 
-        self.lbl_hint = QLabel("")
-        self.lbl_hint.setWordWrap(True)
-        self.lbl_hint.setStyleSheet("color:#6b7280;font-size:11px")
-        lay.addWidget(self.lbl_hint)
+        sheet = kit.Card(margins=(0, 10, 0, 10), gap=6)
+        sheet.col.addLayout(kit.line(
+            kit.label("Form", "title"), kit.label("best match first", "3"), None,
+            kit.button("Add form…", "plus", self._on_add, "Copy a Word, Excel or PDF form into your library", "quiet"),
+            margins=(16, 0, 8, 0)))
+        sheet.col.addWidget(self.list, 1)
+        sheet.col.addWidget(self._none, 1)
+        sheet.col.addWidget(kit.rule())
+        sheet.col.addLayout(kit.line((self.lbl_hint, 1), margins=(16, 2, 16, 0)))
+        ok = kit.button("Create", "file-plus", self._on_ok, kind="primary")
+        ok.setDefault(True)
+        self.col.addWidget(kit.label("What should the file contain?", "title"))
+        self.col.addWidget(self.inp_request)
+        self.col.addWidget(sheet, 1)
+        self.col.addLayout(kit.line(None, kit.button("Cancel", slot=self.reject), ok))
 
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        btn_cancel = QPushButton("Cancel")
-        btn_cancel.clicked.connect(self.reject)
-        btn_ok = QPushButton("📄 Create")
-        btn_ok.setDefault(True)
-        btn_ok.clicked.connect(lambda: self._on_ok())
-        btn_row.addWidget(btn_cancel)
-        btn_row.addWidget(btn_ok)
-        lay.addLayout(btn_row)
-
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.setInterval(250)
-        self._timer.timeout.connect(self._refresh)
+        self._timer = QTimer(self, singleShot=True, interval=250, timeout=self._refresh)
         self.inp_request.textChanged.connect(self._timer.start)
 
         self._reload()
@@ -170,41 +160,29 @@ class CreateFileDialog(QDialog):
 
     def _refresh(self) -> None:
         ranked = form_fill.rank(self._templates, self.inp_request.toPlainText())
+        best, select = ranked[0][0] if ranked else 0, None
         self.list.blockSignals(True)
         self.list.clear()
-        if not ranked:
-            item = QListWidgetItem("No forms yet. Click ➕ Add form… to add a Word, "
-                                   "Excel or PDF form.")
-            item.setFlags(Qt.NoItemFlags)
-            self.list.addItem(item)
-            self.list.blockSignals(False)
-            self._update_hint()
-            return
-        best = ranked[0][0]
-        select = None
         for score, t in ranked:
-            star = "★ " if best > 0 and score == best else "    "
-            text = f"{star}{_KIND_ICON.get(t.kind, '📄')}  {t.name}"
-            if t.desc:
-                text += f"\n        {t.desc}"
-            item = QListWidgetItem(text)
-            item.setData(Qt.UserRole, t.path)
+            item = _Form(rows.Row(os.path.splitext(t.name)[0], t.desc, *_KIND[t.kind],
+                                  badge="best match" if score == best > 0 else "",
+                                  side=os.path.splitext(t.name)[1][1:].upper()), t.path)
             item.setToolTip(f"{t.path}\nRight-click: edit keywords, show in folder, remove.")
             self.list.addItem(item)
             if t.name == self._picked or (select is None and not self._picked):
                 select = item
         self.list.setCurrentItem(select or self.list.item(0))
         self.list.blockSignals(False)
+        self.list.setVisible(bool(ranked))
+        self._none.setVisible(not ranked)
         self._update_hint()
 
-    def _on_pick(self, item: QListWidgetItem) -> None:
-        path = item.data(Qt.UserRole)
-        if path:
-            self._picked = os.path.basename(path)
+    def _on_pick(self, item: _Form) -> None:
+        self._picked = os.path.basename(item.path)
 
     def _selected(self) -> str:
         item = self.list.currentItem()
-        return str(item.data(Qt.UserRole) or "") if item is not None else ""
+        return item.path if item is not None else ""
 
     def _update_hint(self) -> None:
         path = self._selected()
@@ -240,12 +218,11 @@ class CreateFileDialog(QDialog):
 
     def _on_menu(self, pos) -> None:
         item = self.list.itemAt(pos)
-        path = str(item.data(Qt.UserRole) or "") if item is not None else ""
+        path = item.path if item is not None else ""
         menu = QMenu(self)
 
-        def act(icon_name: str, label: str):
-            # No theme styles QMenu: it keeps the light native look and a dark ink.
-            return menu.addAction(icons.icon(icon_name, icons.INK_NATIVE, 16), label)
+        def act(picture: str, words: str):
+            return menu.addAction(icons.icon(picture), words)
 
         if path:
             # The form the menu is for is the one picked, as a left click picks it.
@@ -258,7 +235,7 @@ class CreateFileDialog(QDialog):
         else:
             # Below the forms, or with none yet: the folder, to copy forms into.
             actions = {act("folder-open", "Open the forms folder"): self._show_in_folder}
-        chosen = menu.exec(self.list.viewport().mapToGlobal(pos))
+        chosen = menu.exec(QCursor.pos())
         if chosen in actions:
             actions[chosen](path)
 
@@ -297,8 +274,7 @@ class CreateFileDialog(QDialog):
             self.inp_request.setFocus()
             return
         if not self._selected():
-            QMessageBox.information(self, "Create File",
-                                    "Add a form first: ➕ Add form…")
+            QMessageBox.information(self, "Create File", "Add a form first.")
             return
         self.accept()
 

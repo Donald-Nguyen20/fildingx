@@ -17,15 +17,15 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QPushButton, QLineEdit, QTextEdit, QLabel,
+    QFormLayout,
+    QLineEdit, QTextEdit, QLabel,
     QGroupBox, QMessageBox,
 )
 
-from ui import themes
+from ui import kit
 import paths
 
 
@@ -300,21 +300,17 @@ class _AutoComparer(QThread):
 
 # ── Dialog ────────────────────────────────────────────────────────────────────
 
-class _GoogleSheetWindow(QDialog):
+class _GoogleSheetWindow(kit.Window):
 
     def __init__(self, parent):
-        super().__init__(parent)
-        self.setWindowTitle("Check Google Sheet")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
+        super().__init__("Check Google Sheet", parent)
         self.setGeometry(150, 100, 920, 660)
-        self.setStyleSheet(themes.get_current()["qss"])
 
         self._loader        = None
         self._auto_comparer = None
         cfg = _load_config()
 
-        layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+        layout = self.col
 
         # ── Config ────────────────────────────────────────────────
         grp = QGroupBox("Cấu hình Google Sheet")
@@ -327,16 +323,9 @@ class _GoogleSheetWindow(QDialog):
         )
         form.addRow("Sheet URL:", self.url_edit)
 
-        btn_bar = QHBoxLayout()
-        self.btn_load = QPushButton("🔄  Load Tabs")
-        self.btn_load.setToolTip("Tự động tải danh sách tab và điền vào Tab A / Tab B.")
-        self.btn_load.clicked.connect(lambda: self._load_tabs())
-        btn_save = QPushButton("💾  Save Config")
-        btn_save.clicked.connect(self._save_cfg)
-        btn_bar.addWidget(self.btn_load)
-        btn_bar.addWidget(btn_save)
-        btn_bar.addStretch()
-        form.addRow("", btn_bar)
+        self.btn_load = kit.button("Load Tabs", "refresh-cw", self._load_tabs,
+                                   "Tự động tải danh sách tab và điền vào Tab A / Tab B.")
+        form.addRow("", kit.line(self.btn_load, kit.button("Save Config", "check", self._save_cfg), None))
 
         layout.addWidget(grp)
 
@@ -353,13 +342,10 @@ class _GoogleSheetWindow(QDialog):
         tab_form.addRow("Tab A (trước):", self.tab_a_edit)
         tab_form.addRow("Tab B (sau):",   self.tab_b_edit)
 
-        self.btn_auto = QPushButton("🤖  Auto Compare")
-        self.btn_auto.setMinimumHeight(36)
-        self.btn_auto.setToolTip(
-            "Tự động parse RELIABILITY, ACTIVITY, HANDOVER, PTW… rồi dùng AI tóm tắt"
-        )
-        self.btn_auto.clicked.connect(lambda: self._run_auto_compare())
-        tab_form.addRow("", self.btn_auto)
+        self.btn_auto = kit.button(
+            "Auto Compare", "sheet", self._run_auto_compare,
+            "Tự động parse RELIABILITY, ACTIVITY, HANDOVER, PTW… rồi dùng AI tóm tắt", kind="primary")
+        tab_form.addRow("", kit.line(self.btn_auto, None))
 
         layout.addWidget(tab_grp)
 
@@ -436,7 +422,7 @@ class _GoogleSheetWindow(QDialog):
 
         self._set_busy(True)
         self.status_lbl.setText(
-            f"🤖 Đang fetch & phân tích: [{name_a}] → [{name_b}]…"
+            f"Đang fetch & phân tích: [{name_a}] → [{name_b}]…"
         )
         self.result.clear()
 

@@ -2,7 +2,7 @@
 core/tag_place.py — where a tag is: its place in the plant and the P&ID it is
 drawn on.
 
-DB Search shows this in the Properties panel, among the values core/tag_data.py
+DB Search shows this (ui/equipment_panel.py) among the values core/tag_data.py
 reads from the lists. Qt-free; the database is only read.
 
 - The place: the Lot 2 cable schedules give each end of a cable its

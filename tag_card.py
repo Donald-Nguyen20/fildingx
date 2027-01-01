@@ -1,21 +1,27 @@
-"""tag_card.py -- what the app's Properties panel knows about one KKS tag, as JSON.
+"""tag_card.py -- what DB Search's cards know about one KKS tag, as JSON.
 
 Companion to db_query.py. That one searches the documents' text; this one hands
 over what the app itself reads out of the plant's lists and control logic for a
 tag: its rated values and what feeds it (core/tag_data.py), the trip, interlock
 and alarm points of the instruments on it (core/tag_measures.py), what stops it
-or keeps it from starting in the DCS (core/tag_dcs.py), its data sheets
-(core/tag_sheets.py) and the like machines beside it (core/tag_twin.py). An agent left to search for these with SQL took the limits
+or keeps it from starting in the DCS (core/tag_dcs.py), its spare parts
+(core/tag_spares.py), its data sheets (core/tag_sheets.py) and the like machines
+beside it (core/tag_twin.py). An agent left to search for these with SQL took the limits
 from a commissioning procedure's acceptance table and missed one of a pump's
 three trips; read here they take a few seconds and are the lists' own.
 
 Usage:
     python tag_card.py "<db path>" <tag> [dcs folder]
+    python tag_card.py --register "<db path>"
 
     tag  one whole KKS tag with its equipment part, "10LCB10AP010".
+    --register  read the library's lists into the equipment register
+                (core/tag_register.py), which DB Search finds equipment by name in and
+                which holds the spare parts.
+                The app runs this itself.
 
 Prints one JSON object; failures are {"error": ...} with a non-zero exit, as
-db_query and logic_query do. Read-only.
+db_query and logic_query do. The database and the documents are only read.
 """
 from __future__ import annotations
 
@@ -70,6 +76,33 @@ def _names(conn, tag: str, ids: dict) -> list:
     from core import tag_twin
     return [{"text": line.text, "source": f"{_name(line.doc)} p. {line.page}",
              "file_id": ids.get(line.path)} for line in tag_twin.lines(conn, tag)]
+
+
+_SPARES_TOLD = 12
+
+
+def _spares(db: str, tag: str, ids: dict) -> dict:
+    """The card's "spare_parts": the first of them, one line each, and where the rest are."""
+    from core import tag_register, tag_spares
+    try:
+        found = tag_spares.find(tag_register.path_of(db), tag)
+    except sqlite3.OperationalError:                # the app has not made the register yet
+        return {}
+    if not found:
+        return {}
+    lists = {}
+    for spare in found:
+        lists.setdefault((_name(spare.row.doc), ids.get(spare.row.path)), set()).add(spare.row.page)
+    return {"spare_parts": {
+        "note": "From the spare part lists. The quantity is that listed for both units, not what is in the store."
+                + (f" The first {_SPARES_TOLD} of {len(found)}: the others are in the lists' tables, on the pages given."
+                   if len(found) > _SPARES_TOLD else ""),
+        "count": len(found),
+        "lists": [{"source": name, "file_id": fid, "pages": sorted(pages)} for (name, fid), pages in lists.items()],
+        "items": [{"part": s.part, **{key: said for key, said in (
+            ("description", s.spec), ("size", s.size), ("for", s.purpose), ("maker", s.maker), ("quantity", s.quantity),
+            ("drawings", [f"{number} p. {at.page}" if at and at.seek else number for number, at in s.drawings]),
+            ("given_for_system", s.system), ("list_page", s.row.page)) if said}} for s in found[:_SPARES_TOLD]]}}
 
 
 def _twins(db: str, tag: str, named: bool, ids: dict) -> dict:
@@ -155,6 +188,7 @@ def tag_card(db: str, typed: str, folder: str = "") -> dict:
         if why:
             out["dcs_logic_note"] = why
 
+    out.update(_spares(db, tag, ids))
     out["data_sheets"] = [
         {"tag": s.tag, "document": _name(s.doc), "file_id": ids.get(s.path),
          "pages": [p.page for p in s.spots][:12]}
@@ -163,17 +197,25 @@ def tag_card(db: str, typed: str, folder: str = "") -> dict:
     return out
 
 
+def register(db: str) -> dict:
+    from core import tag_register
+    if not os.path.isfile(db):
+        return {"error": f"No database at {db}"}
+    return tag_register.make(db)
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
     args = sys.argv[1:]
-    if not 2 <= len(args) <= 3:
-        out = {"error": 'Usage: tag_card.py "<db path>" <tag> ["<dcs folder>"]'}
+    making = args[:1] == ["--register"]
+    if not (len(args) == 2 if making else 2 <= len(args) <= 3):
+        out = {"error": 'Usage: tag_card.py "<db path>" <tag> ["<dcs folder>"] | --register "<db path>"'}
     else:
         try:
-            out = tag_card(*args)
+            out = register(args[1]) if making else tag_card(*args)
         except Exception as exc:                    # noqa: BLE001 -- report, don't crash
             out = {"error": f"{type(exc).__name__}: {exc}"}
     print(json.dumps(out, ensure_ascii=False, indent=1))

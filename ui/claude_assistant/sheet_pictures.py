@@ -20,22 +20,23 @@ the answer is written); the picture is drawn by Qt, on the UI thread.
 from __future__ import annotations
 
 import base64
-import html
 import logging
 import re
 import threading
 from collections import OrderedDict
 from urllib.parse import quote, unquote
 
-from ui import logic_sheet
+from ui import logic_sheet, themes
 from ui.claude_assistant import logic_diagram, logic_fence
+from ui.paper import esc, grid, muted, picture
 
 LINK_SCHEME = "sheet:"
 _ADDRESS = re.compile(r"  #([^|#\n]+\|\d+\|\S+)[ \t]*$")
 _FENCE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)\n[ \t]*```[ \t]*$", re.M | re.S)
 _KEPT, _DRAWN = 48, 16              # sheets kept read; pictures kept drawn
 _READS: OrderedDict = OrderedDict()     # (folder, address or name@sheet) -> (Place, Read)
-_PICTURES: OrderedDict = OrderedDict()  # (folder, db, sheet, nets, width, dpr) -> html
+_PICTURES: OrderedDict = OrderedDict()  # (folder, db, sheet, nets, width, dpr, palette) -> html
+_PADDING = 9                        # between the frame and the picture
 _LOCK = threading.Lock()
 _LOG = logging.getLogger(__name__)
 
@@ -136,23 +137,24 @@ def _found(folder: str, name: str, sheet: str) -> str:
 
 
 def _html(folder: str, place, read, max_width: float, dpr: float) -> str:
-    key = (folder, place.db, place.sheet, place.nets, int(max_width), round(dpr, 2))
+    key = (folder, place.db, place.sheet, place.nets, int(max_width), round(dpr, 2), themes.now().key)
     with _LOCK:
         if key in _PICTURES:
             _PICTURES.move_to_end(key)
             return _PICTURES[key]
     mark = logic_sheet.mark_of(place, read)
-    image, width, height, cut = logic_sheet.picture(read, mark, max_width, dpr)
+    image, width, height, cut = logic_sheet.picture(read, mark, max_width - 2 * _PADDING - 4, dpr)
     data = base64.b64encode(logic_diagram.png_bytes(image)).decode("ascii")
     name = place.name or mark
     href = LINK_SCHEME + quote(f"{logic_sheet._ref(place.db, place.sheet, mark or place.nets[0])}\n{name}", safe="")
-    what = f"the part of it that makes {name}" if cut else f"the sheet that makes {name}"
-    out = (f'<p style="margin:6px 0 2px 0"><a href="{href}">'
-           f'<img src="data:image/png;base64,{data}" width="{int(width)}" height="{int(height)}"></a></p>'
-           f'<p style="color:#64748b;font-size:11px;margin:0 0 8px 0">'
-           f'<b>{html.escape(read.label)}  ·  {html.escape(read.sheet.title or "")}</b> — '
-           f'{html.escape(what)}, as the DCS design draws it. Click it to open the whole sheet: zoom in, '
-           f'and follow a row at its edge to the next sheet.</p>')
+    c, what = themes.now(), f"The part of it that makes {name}." if cut else f"The sheet that makes {name}."
+    out = grid(
+        f'<tr><td style="font-size:13px">{picture("gate", c.accent, 16)}&nbsp; <b>{esc(read.label)}</b>&nbsp; '
+        f'{esc(read.sheet.title or "")}&nbsp; {muted(what)}</td>'
+        f'<td align="right" style="font-size:13px"><a href="{href}" title="Zoom in, and follow a row at its edge to the next sheet">'
+        f'{picture("network", c.accent, 15)}&nbsp;Open&nbsp;sheet</a></td></tr>'
+        f'<tr><td colspan="2"><a href="{href}">'
+        f'<img src="data:image/png;base64,{data}" width="{int(width)}" height="{int(height)}"></a></td></tr>', padding=_PADDING)
     with _LOCK:
         _PICTURES[key] = out
         while len(_PICTURES) > _DRAWN:

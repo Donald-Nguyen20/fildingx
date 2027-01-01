@@ -23,8 +23,10 @@ from typing import NamedTuple
 
 try:
     from core import doc_source, fts_search, kks, text_layer
+    from core.build_files import fs_path
 except ImportError:                  # run as a script from inside core/
     import doc_source, fts_search, kks, text_layer
+    from build_files import fs_path
 
 PDF = ('.pdf',)
 # PyMuPDF does not support two threads at once. DB Search draws a page and reads
@@ -166,7 +168,7 @@ def _text_spots(path: str, query: str, globs: list, loose: bool, pages: list) ->
     if not terms and not globs:
         return []
     spots = []
-    with fitz.open(path) as pdf:
+    with fitz.open(fs_path(path)) as pdf:
         for no in pages[:SCAN_PAGES_MAX]:
             if not 1 <= no <= len(pdf):
                 continue
@@ -230,7 +232,7 @@ def picture(abs_path: str, page: int, scale, part: tuple = None) -> Picture:
     if os.path.splitext(abs_path)[1].lower() in IMAGES:
         return _file_picture(abs_path, page, scale, part)
     import fitz
-    with fitz.open(abs_path) as pdf:
+    with fitz.open(fs_path(abs_path)) as pdf:
         no = min(max(page, 1), len(pdf))
         sheet = pdf[no - 1]
         size = sheet.rect.width, sheet.rect.height
@@ -247,7 +249,7 @@ def _file_picture(abs_path: str, page: int, scale, part) -> Picture:
     """picture() of a .png, .jpg or .tif, by PIL: the OCR read it so. MuPDF turns a
     photograph the way its camera was held, and the places found would be off."""
     from PIL import Image
-    with Image.open(abs_path) as src:
+    with Image.open(fs_path(abs_path)) as src:
         pages = getattr(src, "n_frames", 1)
         no = min(max(page, 1), pages)
         src.seek(no - 1)

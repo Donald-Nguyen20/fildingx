@@ -8,13 +8,13 @@ import os
 import shutil
 
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit,
+    QVBoxLayout, QHBoxLayout, QLineEdit,
     QTreeWidget, QTreeWidgetItem, QFileDialog, QMessageBox,
-    QLabel, QSplitter, QFrame,
+    QSplitter,
 )
 from PySide6.QtCore import Qt
 
-from ui import themes
+from ui import kit
 import paths
 
 
@@ -44,15 +44,11 @@ def show_sync_folder_window(parent) -> None:
     _SyncFolderWindow(parent).exec()
 
 
-class _SyncFolderWindow(QDialog):
+class _SyncFolderWindow(kit.Window):
 
     def __init__(self, parent):
-        super().__init__(parent)
-        self.setWindowTitle("Synchronize Folders")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
+        super().__init__("Synchronize Folders", parent)
         self.setGeometry(100, 60, 1300, 740)
-        self.setStyleSheet(themes.get_current()["qss"])
-
         self._src      = ""
         self._dst      = ""
         self._blocking = False
@@ -61,76 +57,37 @@ class _SyncFolderWindow(QDialog):
         self._src = cfg.get("source", "")
         self._dst = cfg.get("target", "")
 
-        layout = QVBoxLayout(self)
-        layout.setSpacing(8)
+        layout = self.col
 
         # ── Folder selectors (2 cột) ──────────────────────────────
         sel_row = QHBoxLayout()
-
-        # Source
-        src_col = QVBoxLayout()
-        src_label = QLabel("📂  Folder A — Source")
-        src_label.setStyleSheet("font-weight:bold;")
-        src_bar = QHBoxLayout()
-        self.src_edit = QLineEdit()
-        self.src_edit.setPlaceholderText("Select source folder…")
-        self.src_edit.setReadOnly(True)
-        btn_src = QPushButton("Browse")
-        btn_src.clicked.connect(self._pick_src)
-        src_bar.addWidget(self.src_edit, 1)
-        src_bar.addWidget(btn_src)
-        src_col.addWidget(src_label)
-        src_col.addLayout(src_bar)
-
-        # Target
-        dst_col = QVBoxLayout()
-        dst_label = QLabel("📂  Folder B — Target")
-        dst_label.setStyleSheet("font-weight:bold;")
-        dst_bar = QHBoxLayout()
-        self.dst_edit = QLineEdit()
-        self.dst_edit.setPlaceholderText("Select target folder…")
-        self.dst_edit.setReadOnly(True)
-        btn_dst = QPushButton("Browse")
-        btn_dst.clicked.connect(self._pick_dst)
-        dst_bar.addWidget(self.dst_edit, 1)
-        dst_bar.addWidget(btn_dst)
-        dst_col.addWidget(dst_label)
-        dst_col.addLayout(dst_bar)
-
-        sel_row.addLayout(src_col, 1)
-        sel_row.addSpacing(12)
-        sel_row.addLayout(dst_col, 1)
+        sel_row.setSpacing(kit.GAP)
+        self.src_edit = QLineEdit(readOnly=True, placeholderText="Select source folder…")
+        self.dst_edit = QLineEdit(readOnly=True, placeholderText="Select target folder…")
+        for title, edit, pick in (("Folder A: source", self.src_edit, self._pick_src),
+                                  ("Folder B: target", self.dst_edit, self._pick_dst)):
+            col = QVBoxLayout()
+            col.addWidget(kit.label(title, "title"))
+            col.addLayout(kit.line((edit, 1), kit.button("Browse", "folder-open", pick)))
+            sel_row.addLayout(col, 1)
         layout.addLayout(sel_row)
 
         # ── Action bar ────────────────────────────────────────────
-        act = QHBoxLayout()
-        btn_check    = QPushButton("Check All")
-        btn_uncheck  = QPushButton("Uncheck All")
-        btn_expand   = QPushButton("Expand All")
-        btn_collapse = QPushButton("Collapse All")
-        self.btn_sync = QPushButton("🔄  Synchronize →")
+        self.btn_sync = kit.button("Synchronize", "refresh-cw", self._run_sync, "Copy from A to B", kind="primary")
         self.btn_sync.setEnabled(False)
-
-        for w in [btn_check, btn_uncheck, btn_expand, btn_collapse]:
-            act.addWidget(w)
-        act.addStretch()
-        act.addWidget(self.btn_sync)
-        layout.addLayout(act)
+        layout.addLayout(kit.line(
+            kit.button("Check All", slot=lambda: self._set_all(Qt.Checked)),
+            kit.button("Uncheck All", slot=lambda: self._set_all(Qt.Unchecked)),
+            kit.button("Expand All", slot=self._expand_all, kind="quiet"),
+            kit.button("Collapse All", slot=self._collapse_all, kind="quiet"), None, self.btn_sync))
 
         # ── Splitter: Source tree | Target tree ───────────────────
         splitter = QSplitter(Qt.Horizontal)
-
         self.src_tree = self._make_tree()
-        self.dst_tree = self._make_tree(checkable=False)
-
-        src_frame = self._wrap(self.src_tree, "Source")
-        dst_frame = self._wrap(self.dst_tree, "Target")
-
-        splitter.addWidget(src_frame)
-        splitter.addWidget(dst_frame)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
-        splitter.setHandleWidth(6)
+        self.dst_tree = self._make_tree()
+        splitter.addWidget(self.src_tree)
+        splitter.addWidget(self.dst_tree)
+        splitter.setHandleWidth(kit.GAP)
         layout.addWidget(splitter, 1)
 
         # ── Restore saved paths ───────────────────────────────────
@@ -147,17 +104,11 @@ class _SyncFolderWindow(QDialog):
             self._build_tree(self.dst_tree, self._dst, checkable=False)
         self._refresh_sync_btn()
 
-        # Signals
-        btn_check.clicked.connect(lambda: self._set_all(Qt.Checked))
-        btn_uncheck.clicked.connect(lambda: self._set_all(Qt.Unchecked))
-        btn_expand.clicked.connect(self._expand_all)
-        btn_collapse.clicked.connect(self._collapse_all)
-        self.btn_sync.clicked.connect(lambda: self._run_sync())
         self.src_tree.itemChanged.connect(self._on_item_changed)
 
     # ── Helpers ───────────────────────────────────────────────────
 
-    def _make_tree(self, checkable: bool = True) -> QTreeWidget:
+    def _make_tree(self) -> QTreeWidget:
         t = QTreeWidget()
         t.setColumnCount(3)
         t.setHeaderLabels(["Name", "Type", "Size (MB)"])
@@ -166,18 +117,6 @@ class _SyncFolderWindow(QDialog):
         t.header().setStretchLastSection(True)
         t.setSelectionMode(QTreeWidget.ExtendedSelection)
         return t
-
-    def _wrap(self, tree: QTreeWidget, title: str) -> QFrame:
-        frame = QFrame()
-        frame.setFrameShape(QFrame.StyledPanel)
-        lay = QVBoxLayout(frame)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.setSpacing(2)
-        lbl = QLabel(title)
-        lbl.setStyleSheet("font-weight:bold; padding:2px;")
-        lay.addWidget(lbl)
-        lay.addWidget(tree)
-        return frame
 
     def _expand_all(self):
         self.src_tree.expandAll()

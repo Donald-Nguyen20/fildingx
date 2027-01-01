@@ -1,6 +1,6 @@
 """ui/logic_sheet.py -- a DCS logic sheet as the design draws it, in a window of its own.
 
-A click on a signal's logic in DB Search's Properties panel, or on a signal of its "Logic
+A click on a signal's logic on the cards beside DB Search's list, or on a signal of its "Logic
 in the DCS" results, opens the sheet that makes the signal, marked in orange: its wires,
 its pins, the block that makes it and its row in the columns at the edges. So does a click
 on a sheet in a Data Brain answer, which shows the same drawing as a picture (`picture`,
@@ -13,9 +13,9 @@ frame of seven columns, Line Name | From | LID | Logic Chart | LID | To | Line N
 A row of either edge column is a link, as on the printed sheet: an input goes to the sheet
 that makes it, an output to the sheets that read it, and the signal is marked there.
 Where a row leads is the engine's answer (core/dcs_follow.py, makers and readers), the
-joins the logic table and the Properties panel stand on, so a signal another controller
+joins the logic table and those cards stand on, so a signal another controller
 sends is followed by its address or its wire, never by its name alone. The sheet's own
-cross references stand in while that answer is on its way. ◀ and ▶ go back and forth.
+cross references stand in while that answer is on its way. The arrows go back and forth.
 
 A sheet is read off the UI thread (ui/dcs_logic/sheet_render.py keeps one database's maps
 at a time, so one sheet at a time), then drawn here. Where its rows lead is found after it
@@ -35,10 +35,10 @@ from typing import NamedTuple
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QImage,
                            QKeySequence, QPainter, QPainterPath, QPen, QShortcut)
-from PySide6.QtWidgets import (QApplication, QDialog, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-                               QMenu, QPushButton, QToolTip, QVBoxLayout)
+from PySide6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QMenu, QToolTip
 
 import paths
+from ui import kit
 from ui.dcs_logic import dbreader, sheet_render
 
 # The layout of T_Designer_Lite's sheets, so that a sheet looks the same in both.
@@ -68,8 +68,6 @@ _MENU = 40                  # sheets offered for one row; a register can be read
 _SLOW_MS = 300              # a sheet that takes longer is said to be on its way
 _LEADS_SLOW_MS = 1500       # and where its rows lead
 
-_QUIET = "color: #475569;"
-_FAILED = "color: #b91c1c;"
 
 
 # ── what is read ─────────────────────────────────────────────────────────────
@@ -652,7 +650,6 @@ class _View(QGraphicsView):
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.setStyleSheet("QGraphicsView { background: #e2e8f0; border: none; }")
         self.setMouseTracking(True)
         self._pressed = self._last = None
         self._dragged = False
@@ -704,18 +701,15 @@ class _View(QGraphicsView):
 
 # ── the window ───────────────────────────────────────────────────────────────
 
-class LogicSheetWindow(QDialog):
-    """The window: a sheet, the signal marked on it, and where its rows lead. `properties`
-    offers a row's signal to a Properties panel (`card`): DB Search has one, Data Brain not."""
-    card = Signal(str)          # a signal's card is asked for in Properties, by its address
+class LogicSheetWindow(kit.Window):
+    """The window: a sheet, the signal marked on it, and where its rows lead. With `cards`
+    a right-click offers a row's signal to the cards beside DB Search's list (`card`)."""
+    card = Signal(str)          # a signal's cards are asked for, by its address
     settled = Signal()          # what was asked for is shown, or could not be
 
-    def __init__(self, parent=None, properties: bool = True):
-        super().__init__(parent)
-        self._properties = properties
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-        self.setModal(False)
-        self.setWindowTitle("DCS logic sheet")
+    def __init__(self, parent=None, cards: bool = True):
+        super().__init__("DCS logic sheet", parent)
+        self._cards = cards
         self._folder, self._cpu_paths = "", {}
         self._place: Place | None = None
         self._read: Read | None = None
@@ -740,25 +734,18 @@ class LogicSheetWindow(QDialog):
         self._view.clicked.connect(self._on_click)
         self._view.pointed.connect(self._point)
 
-        self._btn_back = self._button("◀", "Back (Alt+Left)", self._go_back, 34)
-        self._btn_ahead = self._button("▶", "Forward (Alt+Right)", self._go_ahead, 34)
-        self._title = QLabel()
-        self._title.setStyleSheet("font-weight: 600; color: #0f172a;")
-        hint = QLabel("Click a row at an edge to go to its sheet  ·  Ctrl + wheel to zoom")
-        hint.setStyleSheet("color: #64748b;")
-        bar = QHBoxLayout()
-        bar.addWidget(self._btn_back)
-        bar.addWidget(self._btn_ahead)
-        bar.addSpacing(8)
-        bar.addWidget(self._title, 1)
-        bar.addWidget(hint)
-        bar.addWidget(self._button("Fit", "The whole sheet in the window (Ctrl+0)", self._fit))
-        self._note = QLabel()
-        self._note.setWordWrap(True)
+        self._btn_back = kit.button("", "chevron-left", self._go_back, "Back (Alt+Left)", "quiet")
+        self._btn_ahead = kit.button("", "chevron-right", self._go_ahead, "Forward (Alt+Right)", "quiet")
+        self._title = kit.label("", "title")
+        self._note = kit.label(wrap=True)
         self._note.hide()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.addLayout(bar)
+        lay = self.col
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(8)
+        lay.addLayout(kit.line(
+            self._btn_back, self._btn_ahead, (self._title, 1),
+            kit.label("Click a row at an edge to go to its sheet  ·  Ctrl + wheel to zoom", "3"),
+            kit.button("Fit", "expand", self._fit, "The whole sheet in the window (Ctrl+0)")))
         lay.addWidget(self._note)
         lay.addWidget(self._view, 1)
 
@@ -777,15 +764,6 @@ class LogicSheetWindow(QDialog):
         area = (parent.screen() if parent else QGuiApplication.primaryScreen()).availableGeometry()
         self.resize(min(1400, int(area.width() * 0.9)), int(area.height() * 0.85))
         self._name_sheet()
-
-    def _button(self, text: str, tip: str, slot, width: int = 0) -> QPushButton:
-        b = QPushButton(text)
-        b.setToolTip(tip)
-        b.setAutoDefault(False)
-        if width:
-            b.setFixedWidth(width)
-        b.clicked.connect(lambda: slot())
-        return b
 
     # ── what is shown ─────────────────────────────────────────────────────
     def bring_up(self) -> None:
@@ -852,7 +830,7 @@ class LogicSheetWindow(QDialog):
 
     def _failed(self, why: str) -> None:
         self._slow.stop()
-        self._tell(f"This sheet could not be shown: {why}", _FAILED, "failed")
+        self._tell(f"This sheet could not be shown: {why}", "red", "failed")
         self.settled.emit()
         if self._want[1]:
             self.bring_up()
@@ -933,10 +911,10 @@ class LogicSheetWindow(QDialog):
         self._btn_back.setEnabled(bool(self._back))
         self._btn_ahead.setEnabled(bool(self._ahead))
 
-    def _tell(self, text: str, look: str = _QUIET, for_: str = "") -> None:
+    def _tell(self, text: str, ink: str = "2", for_: str = "") -> None:
         self._note.setText(text)
         self._note.setVisible(bool(text))
-        self._note.setStyleSheet(look)
+        kit.set_ink(self._note, ink)
         self._note_for = for_ if text else ""
 
     # ── a click ───────────────────────────────────────────────────────────
@@ -956,13 +934,13 @@ class LogicSheetWindow(QDialog):
         term = self._read.sheet.terms[row]
         name = term.linename or self._names.get(row, "") or term.lid
         leads = self._leads.get(row, [])
-        if right and not self._properties and not leads:
+        if right and not self._cards and not leads:
             return
         if right or len(leads) > 1:
             menu = QMenu(self)
-            if right and self._properties:
+            if right and self._cards:
                 ref = self._card_ref(row)
-                menu.addAction(f"Show {name} in Properties", lambda: self.card.emit(ref))
+                menu.addAction(f"Show {name} on the cards", lambda: self.card.emit(ref))
                 if leads:
                     menu.addSeparator()
             for target in leads[:_MENU]:
@@ -978,7 +956,7 @@ class LogicSheetWindow(QDialog):
                               self._view)
 
     def _card_ref(self, row: int) -> str:
-        """The address of a row's signal where it is made, which is where Properties knows it:
+        """The address of a row's signal where it is made, which is where the cards know it:
         an input's maker, as the engine or else the sheet's own reference gives it, and this
         sheet for an output or an input nothing is known to make."""
         place = self._place or Place("", 0)

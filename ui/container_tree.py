@@ -1,9 +1,9 @@
 """ui/container_tree.py — Org-chart container manager widget.
 
-3 dạng hiển thị (chọn qua nút menu):
-  TB   — top-to-bottom org chart (mặc định)
-  LR   — left-to-right org chart
-  LIST — danh sách phẳng (dạng gốc)
+Three ways to show them, picked over the search field:
+  LIST — a tree (the first shown)
+  TB   — an org chart from the top down
+  LR   — an org chart from left to right
 """
 from __future__ import annotations
 import os
@@ -12,80 +12,14 @@ from typing import Dict, List, Optional, Tuple
 from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsItem,
     QMenu, QInputDialog, QMessageBox, QSplitter, QStackedWidget,
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QListWidget, QListWidgetItem, QLineEdit,
+    QWidget, QVBoxLayout, QListWidget, QListWidgetItem, QLineEdit,
     QTreeWidget, QTreeWidgetItem,
 )
 from PySide6.QtCore import Qt, Signal, QRectF
-from PySide6.QtGui import QColor, QPen, QBrush, QPainter, QFont, QCursor, QPixmap, QIcon
+from PySide6.QtGui import QColor, QPen, QPainter, QFont, QCursor
 
-# ── Icon helpers ─────────────────────────────────────────────────────────────
-
-def _panel_icon(expand: bool, size: int = 18) -> QIcon:
-    """Icon mở rộng / thu gọn panel dọc."""
-    px = QPixmap(size, size)
-    px.fill(Qt.transparent)
-    p   = QPainter(px)
-    p.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(QColor("#374151"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-    p.setPen(pen)
-    cx = size // 2
-    m  = 3
-    e  = size - m
-
-    if expand:
-        # Mũi tên lên (trên) và mũi tên xuống (dưới)
-        mid = size // 2
-        # Mũi tên lên
-        p.drawLine(cx, m, cx, mid - 2)
-        p.drawLine(cx, m, cx - 3, m + 4)
-        p.drawLine(cx, m, cx + 3, m + 4)
-        # Mũi tên xuống
-        p.drawLine(cx, e, cx, mid + 2)
-        p.drawLine(cx, e, cx - 3, e - 4)
-        p.drawLine(cx, e, cx + 3, e - 4)
-    else:
-        # Mũi tên vào giữa (thu gọn)
-        mid = size // 2
-        p.drawLine(cx, mid - 2, cx, mid + 2)   # đường giữa nhỏ
-        # Mũi tên từ trên xuống giữa
-        p.drawLine(cx, m + 4, cx, mid - 2)
-        p.drawLine(cx, mid - 2, cx - 3, mid - 6)
-        p.drawLine(cx, mid - 2, cx + 3, mid - 6)
-        # Mũi tên từ dưới lên giữa
-        p.drawLine(cx, e - 4, cx, mid + 2)
-        p.drawLine(cx, mid + 2, cx - 3, mid + 6)
-        p.drawLine(cx, mid + 2, cx + 3, mid + 6)
-    p.end()
-    return QIcon(px)
-
-
-def _fs_icon(expand: bool, size: int = 18) -> QIcon:
-    """Vẽ icon fullscreen (expand=True) hoặc restore (expand=False)."""
-    px = QPixmap(size, size)
-    px.fill(Qt.transparent)
-    p  = QPainter(px)
-    p.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(QColor("#374151"), 2, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin)
-    p.setPen(pen)
-    arm = 5          # độ dài cánh tay góc
-    m   = 2          # margin từ viền
-    e   = size - m   # cạnh phải/dưới
-
-    if expand:
-        # 4 góc chữ L hướng ra ngoài
-        for cx, cy, dx, dy in [(m,m,1,1),(e,m,-1,1),(m,e,1,-1),(e,e,-1,-1)]:
-            p.drawLine(cx, cy, cx + dx*arm, cy)
-            p.drawLine(cx, cy, cx, cy + dy*arm)
-    else:
-        # 4 góc chữ L hướng vào trong
-        for cx, cy, dx, dy in [(m,m,1,1),(e,m,-1,1),(m,e,1,-1),(e,e,-1,-1)]:
-            ix, iy = cx + dx*arm, cy + dy*arm
-            p.drawLine(ix, cy, ix, iy)
-            p.drawLine(cx, iy, ix, iy)
-    p.end()
-    return QIcon(px)
-
+from core import doc_category, long_paths
+from ui import icons, kit, rows, themes
 
 # ── Node dimensions ───────────────────────────────────────────────────────────
 NODE_W = 160
@@ -101,6 +35,9 @@ TB_H_GAP = 20
 
 ROOT_X = 20
 ROOT_Y = 20
+
+# ── What a file's row carries: its kind (a key of doc_category), and whether it is still there
+_KIND_ROLE, _THERE_ROLE = Qt.UserRole + 1, Qt.UserRole + 2
 
 
 # ── LR layout algorithm ───────────────────────────────────────────────────────
@@ -189,47 +126,36 @@ class _ContainerNode(QGraphicsItem):
         return QRectF(0, 0, NODE_W, NODE_H)
 
     def paint(self, painter: QPainter, option, widget=None):
-        sel, hov, dim, hi = self.isSelected(), self._hovered, self._dimmed, self._highlighted
-
-        if dim:
-            bg, border = "#f1f5f9", "#cbd5e1"
-            name_color = QColor("#94a3b8")
-            badge_bg, badge_txt = "#e2e8f0", QColor("#94a3b8")
-        elif sel:
-            bg, border = "#3b82f6", "#1d4ed8"
-            name_color = QColor("white")
-            badge_bg, badge_txt = "#1d4ed8", QColor("white")
-        elif hi:
-            bg, border = "#fef08a", "#f59e0b"
-            name_color = QColor("#78350f")
-            badge_bg, badge_txt = "#f59e0b", QColor("white")
-        elif hov:
-            bg, border = "#dbeafe", "#3b82f6"
-            name_color = QColor("#1e3a8a")
-            badge_bg, badge_txt = "#3b82f6", QColor("white")
+        c = themes.now()
+        if self._dimmed:
+            ground, edge, ink = c.page, c.line, c.ink3
+        elif self.isSelected():
+            ground, edge, ink = c.accent, c.accent, c.on_accent
+        elif self._highlighted:
+            ground, edge, ink = c.amber_bg, c.amber, c.ink
         else:
-            bg, border = "#eff6ff", "#93c5fd"
-            name_color = QColor("#1e3a8a")
-            badge_bg, badge_txt = "#bfdbfe", QColor("#1e40af")
+            ground, edge, ink = (c.soft if self._hovered else c.card), (c.accent if self._hovered else c.line), c.ink
 
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(QColor(border), 2 if sel else 1.5))
-        painter.setBrush(QBrush(QColor(bg)))
+        painter.setPen(QPen(QColor(edge), 1.2))
+        painter.setBrush(QColor(ground))
         painter.drawRoundedRect(self.boundingRect().adjusted(1, 1, -1, -1), 10, 10)
+        font = QFont(themes.FONT[0])
+        font.setPixelSize(12)
+        painter.setFont(font)
+        painter.setPen(QColor(ink))
+        painter.drawText(QRectF(10, 0, NODE_W - 44, NODE_H), Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap, self.name)
 
-        painter.setPen(QPen(name_color))
-        painter.setFont(QFont("Segoe UI", 9, QFont.Medium))
-        painter.drawText(QRectF(8, 0, NODE_W - 36, NODE_H),
-                         Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap, self.name)
-
-        BW, BH = 24, 16
-        bx, by = NODE_W - BW - 5, (NODE_H - BH) // 2
+        pill = QRectF(NODE_W - 32, NODE_H / 2 - 9, 25, 18)
+        ground = QColor(ink)
+        ground.setAlpha(28)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(QColor(badge_bg)))
-        painter.drawRoundedRect(QRectF(bx, by, BW, BH), BH / 2, BH / 2)
-        painter.setPen(QPen(badge_txt))
-        painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
-        painter.drawText(QRectF(bx, by, BW, BH), Qt.AlignCenter, str(self.file_count))
+        painter.setBrush(ground)
+        painter.drawRoundedRect(pill, 9, 9)
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QColor(ink))
+        painter.drawText(pill, Qt.AlignCenter, str(self.file_count))
 
     def hoverEnterEvent(self, e):
         self._hovered = True;  self.update()
@@ -242,14 +168,14 @@ class _ContainerNode(QGraphicsItem):
         self.canvas.on_node_clicked(self.name)
 
     def contextMenuEvent(self, e):
-        self.canvas.show_node_menu(self.name)
+        self.canvas.widget.show_container_menu(self.name)
 
 
 # ── Canvas ────────────────────────────────────────────────────────────────────
 
 class ContainerCanvas(QGraphicsView):
     def __init__(self, widget: "ContainerOrgChartWidget"):
-        super().__init__()
+        super().__init__(objectName="chart")
         self.widget       = widget
         self._scene       = QGraphicsScene(self)
         self._search_text = ""
@@ -257,7 +183,6 @@ class ContainerCanvas(QGraphicsView):
         self.setRenderHint(QPainter.Antialiasing)
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setBackgroundBrush(QBrush(QColor("#f8fafc")))
         self.setMinimumHeight(160)
         self._nodes: Dict[str, _ContainerNode] = {}
 
@@ -281,7 +206,7 @@ class ContainerCanvas(QGraphicsView):
         positions = _tb_compute(roots, children) if direction == "TB" \
                     else _lr_compute(roots, children)
 
-        edge_pen = QPen(QColor("#93c5fd"), 1.5)
+        edge_pen = QPen(QColor(themes.now().ink3), 1.2)
         for name, (x, y) in positions.items():
             kids = children.get(name, [])
             if not kids:
@@ -334,31 +259,10 @@ class ContainerCanvas(QGraphicsView):
     def on_node_clicked(self, name: str):
         self.widget.on_container_selected(name)
 
-    def show_node_menu(self, name: str):
-        menu = QMenu()
-        menu.addAction("➕ New Sub Container").triggered.connect(
-            lambda: self.widget.create_sub_container(name)
-        )
-        menu.addAction("✏️ Rename").triggered.connect(
-            lambda: self.widget.rename_container(name)
-        )
-        menu.addSeparator()
-        menu.addAction("🔗 Set Parent…").triggered.connect(
-            lambda: self.widget.set_parent_for(name)
-        )
-        menu.addAction("⬆ Make Root").triggered.connect(
-            lambda: self.widget.make_root(name)
-        )
-        menu.addSeparator()
-        menu.addAction("🗑 Delete").triggered.connect(
-            lambda: self.widget.delete_container(name)
-        )
-        menu.exec(QCursor.pos())
-
     def contextMenuEvent(self, event):
         if self.itemAt(event.pos()) is None:
-            menu = QMenu()
-            menu.addAction("➕ New Container").triggered.connect(
+            menu = QMenu(self)
+            menu.addAction(icons.icon("plus"), "New Container").triggered.connect(
                 self.widget.create_root_container
             )
             menu.exec(event.globalPos())
@@ -384,140 +288,69 @@ class ContainerOrgChartWidget(QWidget):
         self._containers: Dict           = {}
         self._parents:    Dict[str, str] = {}
         self._selected:   Optional[str]  = None
-        self._direction:  str            = "LIST"
         self._setup_ui()
 
     # ── UI setup ──────────────────────────────────────────────────────────────
 
     def _setup_ui(self):
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.setSpacing(4)
-
-        self.canvas = ContainerCanvas(self)
-
-        # ── Toolbar ───────────────────────────────────────────────
-        toolbar = QWidget()
-        tb_lay  = QHBoxLayout(toolbar)
-        tb_lay.setContentsMargins(0, 0, 0, 0)
-        tb_lay.setSpacing(4)
-
-        self.search_bar = QLineEdit()
-        self.search_bar.setPlaceholderText("🔍  Search containers…")
-        self.search_bar.setFixedHeight(28)
+        """The containers, as a list or as a chart, over the files of the one that is picked."""
+        self._shapes = kit.Segments([("LIST", "List", "The containers as a list"),
+                                     ("TB", "Down", "A chart, from the top down"),
+                                     ("LR", "Across", "A chart, from left to right")])
+        self._shapes.picked.connect(lambda _shape: self._show_containers())
+        self._btn_whole = kit.button("", "expand", self.fullscreen_requested.emit,
+                                     "Give the containers the whole window, or make room for the tab again", "quiet")
+        self.search_bar = QLineEdit(placeholderText="Search containers…")
         self.search_bar.textChanged.connect(self._on_search_changed)
 
-        self._fs_btn = QPushButton()
-        self._fs_btn.setIcon(_fs_icon(expand=True))
-        self._fs_btn.setFixedSize(32, 28)
-        self._fs_btn.setToolTip("Fullscreen / thu nhỏ panel container")
-        self._fs_btn.clicked.connect(self.fullscreen_requested.emit)
-
-        self._btn_dir = QPushButton("☰ List")
-        self._btn_dir.setFixedSize(68, 28)
-        self._btn_dir.setToolTip("Switch layout")
-        self._btn_dir.clicked.connect(self._show_direction_menu)
-
-        tb_lay.addWidget(self.search_bar, 1)
-        tb_lay.addWidget(self._fs_btn)
-        tb_lay.addWidget(self._btn_dir)
-        lay.addWidget(toolbar)
-
-        # ── List panel (dạng danh sách phẳng) ────────────────────
-        self._list_panel = self._build_list_panel()
-
-        # ── Stacked: canvas | list panel ─────────────────────────
+        self._containers_list = tree = QTreeWidget()
+        tree.setHeaderHidden(True)
+        tree.setIndentation(18)
+        tree.itemClicked.connect(lambda item, _col: self.on_container_selected(item.data(0, Qt.UserRole)))
+        tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        tree.customContextMenuRequested.connect(self._show_list_context_menu)
+        self.canvas = ContainerCanvas(self)
         self._top_stack = QStackedWidget()
-        self._top_stack.addWidget(self.canvas)       # 0
-        self._top_stack.addWidget(self._list_panel)  # 1
+        self._top_stack.addWidget(tree)
+        self._top_stack.addWidget(self.canvas)
 
-        # ── Bottom: file list ─────────────────────────────────────
-        bottom     = QWidget()
-        bottom_lay = QVBoxLayout(bottom)
-        bottom_lay.setContentsMargins(0, 0, 0, 0)
-        bottom_lay.setSpacing(4)
-
+        self._lbl_files = kit.label("", "2")
+        self.btn_add_file = kit.button("Add file", "plus", tip="Put the file picked in File Search into this container",
+                                       kind="quiet")
+        self.btn_del_file = kit.button("Remove", "x", self.remove_selected_file,
+                                       "Take the file picked below out of the container; the file itself stays", "quiet")
         self.file_list = QListWidget()
         self.file_list.itemClicked.connect(self._on_file_clicked)
         self.file_list.itemDoubleClicked.connect(self._on_file_double_clicked)
         self.file_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.file_list.customContextMenuRequested.connect(self._show_file_context_menu)
-
-        btn_row = QHBoxLayout()
-        self.btn_add_file = QPushButton("Add File")
-        self.btn_add_file.setMinimumHeight(32)
-        self.btn_del_file = QPushButton("Remove File")
-        self.btn_del_file.setMinimumHeight(32)
-        self.btn_del_file.clicked.connect(self.remove_selected_file)
-        self._btn_expand_panel = QPushButton()
-        self._btn_expand_panel.setIcon(_panel_icon(expand=True))
-        self._btn_expand_panel.setFixedSize(32, 32)
-        self._btn_expand_panel.setToolTip("Mở rộng / thu gọn khung tài liệu")
-        self._btn_expand_panel.clicked.connect(self._toggle_file_panel)
-        btn_row.addWidget(self.btn_add_file)
-        btn_row.addWidget(self.btn_del_file)
-        btn_row.addWidget(self._btn_expand_panel)
-
-        bottom_lay.addWidget(self.file_list)
-        bottom_lay.addLayout(btn_row)
+        rows.dress(self.file_list, self._describe_file)
+        bottom = QWidget()
+        below = QVBoxLayout(bottom)
+        below.setContentsMargins(0, 0, 0, 0)
+        below.setSpacing(4)
+        below.addLayout(kit.line((self._lbl_files, 1), self.btn_add_file, self.btn_del_file, gap=2, margins=(6, 0, 0, 0)))
+        below.addWidget(self.file_list, 1)
 
         self._inner_splitter = QSplitter(Qt.Vertical)
         self._inner_splitter.addWidget(self._top_stack)
         self._inner_splitter.addWidget(bottom)
-        self._inner_splitter.setStretchFactor(0, 3)
-        self._inner_splitter.setStretchFactor(1, 2)
-        self._inner_splitter.setHandleWidth(6)
-        lay.addWidget(self._inner_splitter)
+        self._inner_splitter.setHandleWidth(10)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(8)
+        col.addLayout(kit.line(kit.label("Containers", "title"), None, self._shapes, self._btn_whole, gap=4, margins=(6, 0, 0, 0)))
+        col.addLayout(kit.line((self.search_bar, 1), kit.button("New", "plus", self.create_root_container, "A new container")))
+        col.addWidget(self._inner_splitter, 1)
         self._initial_sizes_set = False
-        self._top_stack.setCurrentIndex(1)  # mặc định List mode
 
-    def _build_list_panel(self) -> QWidget:
-        panel = QWidget()
-        lay   = QVBoxLayout(panel)
-        lay.setContentsMargins(0, 4, 0, 0)
-        lay.setSpacing(4)
+    def show_whole(self, on: bool):
+        """The containers have the whole window, or share it."""
+        self._btn_whole.setIcon(icons.icon("shrink" if on else "expand", on="accent"))
 
-        # Hàng tạo container (xóa dùng click-phải trên item)
-        crud = QHBoxLayout()
-        self._list_entry = QLineEdit()
-        self._list_entry.setPlaceholderText("New container name…")
-        self._list_entry.setFixedHeight(28)
-        self._list_entry.returnPressed.connect(self._list_create_container)
-
-        create_btn = QPushButton("➕")
-        create_btn.setFixedSize(28, 28)
-        create_btn.setToolTip("Create")
-        # padding:0 để glyph không bị QSS toàn cục (padding:8px 14px) cắt mất
-        create_btn.setStyleSheet("QPushButton { padding: 0px; font-size: 15px; }")
-        create_btn.clicked.connect(self._list_create_container)
-
-        crud.addWidget(self._list_entry, 1)
-        crud.addWidget(create_btn)
-        lay.addLayout(crud)
-
-        self._containers_list = QTreeWidget()
-        self._containers_list.setHeaderHidden(True)
-        self._containers_list.setIndentation(18)
-        self._containers_list.setRootIsDecorated(True)
-        self._containers_list.setStyleSheet("""
-            QTreeWidget { outline: 0; }
-            QTreeWidget::branch:has-siblings:!adjoins-item {
-                border-left: 1px solid #93c5fd; }
-            QTreeWidget::branch:has-siblings:adjoins-item {
-                border-left: 1px solid #93c5fd;
-                border-bottom: 1px solid #93c5fd; }
-            QTreeWidget::branch:!has-children:!has-siblings:adjoins-item {
-                border-bottom: 1px solid #93c5fd; }
-        """)
-        self._containers_list.itemClicked.connect(
-            lambda item, _col: self._on_list_item_clicked(item)
-        )
-        self._containers_list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self._containers_list.customContextMenuRequested.connect(
-            self._show_list_context_menu
-        )
-        lay.addWidget(self._containers_list)
-        return panel
+    def restyle(self):
+        """Other colours: the chart holds the old ones."""
+        self.refresh(self._containers, self._parents)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -525,39 +358,22 @@ class ContainerOrgChartWidget(QWidget):
             self._initial_sizes_set = True
             h = self._inner_splitter.height()
             if h > 0:
-                self._inner_splitter.setSizes([h * 13 // 20, h * 7 // 20])
+                self._inner_splitter.setSizes([h * 12 // 20, h * 8 // 20])
 
     # ── Direction / mode ──────────────────────────────────────────────────────
 
-    def _show_direction_menu(self):
-        menu = QMenu(self)
-        for label, mode in [
-            ("☰  List",          "LIST"),
-            ("⇅  Top → Bottom", "TB"),
-            ("⇄  Left → Right", "LR"),
-        ]:
-            action = menu.addAction(label)
-            action.setCheckable(True)
-            action.setChecked(self._direction == mode)
-            action.triggered.connect(lambda _, m=mode: self._set_direction(m))
-        menu.exec(self._btn_dir.mapToGlobal(self._btn_dir.rect().bottomLeft()))
-
-    def _set_direction(self, direction: str):
-        self._direction = direction
-        labels = {"TB": "⇅ TB", "LR": "⇄ LR", "LIST": "☰ List"}
-        self._btn_dir.setText(labels[direction])
-
-        is_chart = direction in ("TB", "LR")
-        self._top_stack.setCurrentIndex(0 if is_chart else 1)
-
-        if is_chart:
-            self.canvas.rebuild(self._containers, self._parents,
-                                self._selected, direction)
-        else:
+    def _show_containers(self):
+        """As the list or the chart that is picked, with what is searched for."""
+        shape = self._shapes.key()
+        self._top_stack.setCurrentIndex(0 if shape == "LIST" else 1)
+        if shape == "LIST":
             self._refresh_containers_list()
+        else:
+            self.canvas.rebuild(self._containers, self._parents, self._selected, shape)
+        self._on_search_changed(self.search_bar.text())
 
     def _on_search_changed(self, text: str):
-        if self._direction == "LIST":
+        if self._shapes.key() == "LIST":
             self._filter_containers_list(text)
         else:
             self.canvas.highlight(text)
@@ -579,7 +395,8 @@ class ContainerOrgChartWidget(QWidget):
 
         def _make(name: str) -> QTreeWidgetItem:
             count = len(self._containers.get(name, []))
-            it    = QTreeWidgetItem([f"{name}  ({count})"])
+            it    = QTreeWidgetItem([f"{name}  ({count})" if count else name])
+            it.setIcon(0, icons.icon("folders" if children[name] else "folder-open", "accent", "accent"))
             it.setData(0, Qt.UserRole, name)
             for kid in children.get(name, []):
                 it.addChild(_make(kid))
@@ -625,60 +442,24 @@ class ContainerOrgChartWidget(QWidget):
         for i in range(root.childCount()):
             _apply(root.child(i))
 
-    def _on_list_item_clicked(self, item: QTreeWidgetItem):
-        self.on_container_selected(item.data(0, Qt.UserRole))
-
-    def _list_create_container(self):
-        name = self._list_entry.text().strip()
-        if not name:
-            return
-        if name in self._containers:
-            QMessageBox.warning(self, "Exists", "Container already exists.")
-            return
-        self._containers[name] = []
-        self._list_entry.clear()
-        self._emit_changed()
-        self.on_container_selected(name)
-
     def _show_list_context_menu(self, pos):
         item = self._containers_list.itemAt(pos)
-        if not item:
-            return
-        name = item.data(0, Qt.UserRole)
-        menu = QMenu(self)
-        menu.addAction("✏️ Rename").triggered.connect(
-            lambda: self.rename_container(name)
-        )
-        menu.addSeparator()
-        menu.addAction("🔗 Set Parent…").triggered.connect(
-            lambda: self.set_parent_for(name)
-        )
-        menu.addAction("⬆ Make Root").triggered.connect(
-            lambda: self.make_root(name)
-        )
-        menu.addSeparator()
-        menu.addAction("🗑 Delete").triggered.connect(
-            lambda: self.delete_container(name)
-        )
-        menu.exec(QCursor.pos())
+        if item:
+            self.show_container_menu(item.data(0, Qt.UserRole))
 
-    def _toggle_file_panel(self):
-        sizes = self._inner_splitter.sizes()
-        total = sum(sizes)
-        if total == 0:
-            return
-        target = total // 2
-        if abs(sizes[1] - target) < 30:          # đang ở ~50% → restore
-            saved = getattr(self, "_saved_panel_sizes", None)
-            if saved and sum(saved) > 0:
-                self._inner_splitter.setSizes(saved)
-            else:
-                self._inner_splitter.setSizes([total * 3 // 5, total * 2 // 5])
-            self._btn_expand_panel.setIcon(_panel_icon(expand=True))
-        else:                                     # chưa ở 50% → mở rộng lên 50%
-            self._saved_panel_sizes = list(sizes)
-            self._inner_splitter.setSizes([target, target])
-            self._btn_expand_panel.setIcon(_panel_icon(expand=False))
+    def show_container_menu(self, name: str):
+        menu = QMenu(self)
+        for choice in (("plus", "New Sub Container", self.create_sub_container),
+                       ("square-pen", "Rename", self.rename_container), None,
+                       ("link-2", "Set Parent…", self.set_parent_for),
+                       ("arrow-up", "Make Root", self.make_root), None,
+                       ("trash-2", "Delete", self.delete_container)):
+            if choice is None:
+                menu.addSeparator()
+                continue
+            picture, text, call = choice
+            menu.addAction(icons.icon(picture), text).triggered.connect(lambda _checked=False, call=call: call(name))
+        menu.exec(QCursor.pos())
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -687,10 +468,7 @@ class ContainerOrgChartWidget(QWidget):
         self._parents    = parents
         if self._selected and self._selected not in containers:
             self._selected = None
-        if self._direction in ("TB", "LR"):
-            self.canvas.rebuild(containers, parents, self._selected, self._direction)
-        else:
-            self._refresh_containers_list()
+        self._show_containers()
         self._refresh_file_list()
 
     @property
@@ -837,22 +615,24 @@ class ContainerOrgChartWidget(QWidget):
 
     def _refresh_file_list(self):
         self.file_list.clear()
-        if not self._selected or self._selected not in self._containers:
-            return
-        for fp, _ in self._containers.get(self._selected, []):
+        files = self._containers.get(self._selected, [])
+        self._lbl_files.setText(f"{self._selected}  ·  {len(files)} file{'' if len(files) == 1 else 's'}"
+                                if self._selected else "Pick a container to see its files")
+        for fp, _ in files:
             item = QListWidgetItem(os.path.basename(fp))
             item.setToolTip(fp)
-            if not os.path.exists(fp):
-                item.setForeground(QBrush(QColor("#f85149")))
+            item.setData(_KIND_ROLE, doc_category.classify_name(item.text(), fp))
+            item.setData(_THERE_ROLE, long_paths.exists(fp))
             self.file_list.addItem(item)
+
+    def _describe_file(self, index) -> rows.Row:
+        kind = doc_category.BY_KEY[index.data(_KIND_ROLE)]
+        return rows.Row(index.data(), os.path.dirname(index.data(Qt.ToolTipRole)), kind.picture, kind.tint,
+                        badge="" if index.data(_THERE_ROLE) else "missing")
 
     def _emit_changed(self):
         self.containers_changed.emit(self._containers, self._parents)
-        if self._direction in ("TB", "LR"):
-            self.canvas.rebuild(self._containers, self._parents,
-                                self._selected, self._direction)
-        else:
-            self._refresh_containers_list()
+        self._show_containers()
         self._refresh_file_list()
 
     def _on_file_clicked(self, item: QListWidgetItem):
@@ -860,7 +640,7 @@ class ContainerOrgChartWidget(QWidget):
 
     def _on_file_double_clicked(self, item: QListWidgetItem):
         fp = item.toolTip()
-        if os.path.exists(fp):
+        if long_paths.exists(fp):
             self.file_open_requested.emit(fp)
 
     def _show_file_context_menu(self, pos):
@@ -868,15 +648,15 @@ class ContainerOrgChartWidget(QWidget):
         if not item or not self._selected:
             return
         fp   = item.toolTip()
-        menu = QMenu()
-        menu.addAction("📁 Open Folder").triggered.connect(
+        menu = QMenu(self)
+        menu.addAction(icons.icon("folder-open"), "Open Folder").triggered.connect(
             lambda: os.startfile(os.path.dirname(fp))
         )
         menu.addSeparator()
-        menu.addAction("📓 Add this file to NotebookLM").triggered.connect(
+        menu.addAction(icons.icon("notebook-pen"), "Add this file to NotebookLM").triggered.connect(
             lambda: self.file_context_menu_requested.emit(self._selected, fp, False)
         )
-        menu.addAction("📓 Add all files in container to NotebookLM").triggered.connect(
+        menu.addAction(icons.icon("notebook-pen"), "Add all files in container to NotebookLM").triggered.connect(
             lambda: self.file_context_menu_requested.emit(self._selected, fp, True)
         )
         menu.exec(QCursor.pos())

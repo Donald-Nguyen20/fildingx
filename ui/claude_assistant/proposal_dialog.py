@@ -15,17 +15,18 @@ of the case for each of them, so it is filled in after the rest.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QSpinBox, QTextBrowser, QVBoxLayout, QWidget)
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QScrollArea, QSpinBox, QVBoxLayout, QWidget
 
 from core import feed_pumps, mills, proposal_case
 from core.proposal_case import NAMES, STATE_RANGE, Case, CaseError
+from ui import kit
 from ui.claude_assistant import proposal_html, trend_chart
 from ui.claude_assistant.proposal_steps import StepRow
 from ui.logic_sheet import LogicSheetWindow
+from ui.paper import Marked, muted
 
-_ROW_H = 34
+_ROW_H = 38
 _READING_SHEET = "Reading the sheet…"
 
 
@@ -57,59 +58,39 @@ class _CheckJob(QThread):
             self.done.emit(seq, result, losses, where, "")
 
 
-_STYLE = """
-    #proposalDialog, #proposalDialog #steps { background:#ffffff; }
-    #proposalDialog QLabel, #proposalDialog QCheckBox { color:#191919; background:transparent; }
-    #proposalDialog QScrollArea { background:#ffffff; border:none; }
-    #proposalDialog QTextBrowser { background:#ffffff; color:#191919; border:1px solid #d0d0d0;
-        border-radius:4px; padding:6px; }
-    #proposalDialog QSpinBox, #proposalDialog QDoubleSpinBox, #proposalDialog QComboBox {
-        background:#ffffff; color:#191919; border:1px solid #d0d0d0; border-radius:4px;
-        padding:3px 6px; min-height:18px; }
-    #proposalDialog QComboBox QAbstractItemView { background:#ffffff; color:#191919;
-        selection-background-color:#dcebfb; selection-color:#191919; }
-    #proposalDialog QPushButton { background:#ffffff; color:#191919; border:1px solid #d0d0d0;
-        border-radius:4px; padding:4px 11px; min-height:18px; }
-    #proposalDialog QPushButton#removeStep { padding:4px 0; }
-    #proposalDialog QPushButton:hover { background:#f2f6fb; }
-    #proposalDialog QPushButton:disabled { color:#a0a0a0; }
-    #proposalDialog QPushButton:default { background:#257de0; color:#ffffff; border-color:#257de0; }
-    #proposalDialog QPushButton:default:disabled { background:#a9cbf0; border-color:#a9cbf0; }"""
-
-_EMPTY = ('<p style="color:#666666">Say what runs now, put in the steps and press Check. The steps are '
-          'tried on the DCS logic of Unit 1; the result lists what the logic would do, second by '
-          'second, with the sheet each line comes from. Tick “Mills and Hold” for a load change, a '
-          'mill or the Hold button.</p>')
+_EMPTY = ("Say what runs now, put in the steps and press Check. The steps are tried on the DCS logic of "
+          "Unit 1; the result lists what the logic would do, second by second, with the sheet each line comes "
+          "from. Tick “Mills and Hold” for a load change, a mill or the Hold button.")
 
 
-class ProposalDialog(QDialog):
+class ProposalDialog(kit.Window):
     """Steps on the feedwater pumps, the mills and the load -> what the DCS logic does
     with them. Opened with a case, it shows that one and checks it at once."""
 
     def __init__(self, parent=None, dcs_folder: str = "", case: Case | None = None):
-        # On the main window, not on the tab, whose stylesheet reaches every child.
-        super().__init__(parent.window() if parent else None)
-        self.setWindowTitle("Check Proposal")
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-        self.setObjectName("proposalDialog")
-        self.setStyleSheet(_STYLE)
+        super().__init__("Check Proposal", parent)
         self._folder, self._where, self._rows = dcs_folder, {}, []
         self._seq = 0
         self._sheet_window = None           # the DCS logic sheet a line's sheet opens
         self._start = ""                    # the plant the check running was given, in words
-        lay = QVBoxLayout(self)
-        lay.setSpacing(8)
-        lay.addLayout(self._build_state())
-        lay.addLayout(self._build_mills())
-        lay.addWidget(self._build_steps())
-        lay.addLayout(self._build_step_bar())
-        self.view = QTextBrowser()
-        self.view.setOpenLinks(False)
+        self.view = Marked()
+        self.view.document().setDocumentMargin(10)
         self.view.anchorClicked.connect(self._on_link)
-        self.view.setHtml(_EMPTY)
-        lay.addWidget(self.view, 1)
-        lay.addLayout(self._build_foot())
-        self.resize(940, 720)
+        self.view.setHtml(muted(_EMPTY))
+        self.lbl_status = kit.label("", "3", wrap=True)
+        self._pulse = kit.Pulse()
+        self._pulse.hide()
+        case_card, result = kit.Card(margins=(16, 12, 10, 10)), kit.Card(margins=(8, 6, 6, 6))
+        for part in (self._build_state(), self._build_mills()):
+            case_card.col.addLayout(part)
+        case_card.col.addWidget(kit.rule())
+        case_card.col.addWidget(self._build_steps())
+        case_card.col.addLayout(self._build_step_bar())
+        result.col.addWidget(self.view)
+        self.col.addWidget(case_card)
+        self.col.addWidget(result, 1)
+        self.col.addLayout(kit.line(self._pulse, (self.lbl_status, 1), kit.button("Close", slot=self.reject)))
+        self.resize(1060, 860)
         if case is None:
             self.add_step()
         else:
@@ -120,40 +101,25 @@ class ProposalDialog(QDialog):
 
     def _build_state(self) -> QHBoxLayout:
         start = feed_pumps.State()
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addWidget(QLabel("Running now:"))
         self.chk = {}
         for key, name in NAMES.items():
             self.chk[key] = QCheckBox(name)
             self.chk[key].setChecked(getattr(start, key))
             self.chk[key].toggled.connect(lambda _on: self._on_state())
-            row.addWidget(self.chk[key])
         self.spin_load = self._spin("load", 10, start.load)
         self.spin_speed = self._spin("speed", 50, start.speed)
         self.spin_travel = self._spin("travel", 5, start.travel)
         self.spin_travel.setToolTip("How long an outlet valve takes from end to end.\n"
                                     "No document gives it: put in what you know from the plant.")
         self.spin_load.setToolTip("Gross, as the DCS counts it: full load, 660 MW net, is 716 MW gross.")
-        for text, spin in (("Load (gross)", self.spin_load), ("Pump speed", self.spin_speed),
-                           ("Outlet valve travel", self.spin_travel)):
-            row.addSpacing(8)
-            row.addWidget(QLabel(text))
-            row.addWidget(spin)
-        row.addStretch(1)
-        return row
+        return kit.line(kit.label("Running now", "2"), *self.chk.values(), None,
+                        *(kit.line(kit.label(text, "2"), spin) for text, spin in (
+                            ("Load (gross)", self.spin_load), ("Pump speed", self.spin_speed),
+                            ("Outlet valve travel", self.spin_travel))), gap=16)
 
     def _build_mills(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(10)
         self.chk_mills = QCheckBox("Mills and Hold")
         self.chk_mills.toggled.connect(self._on_mills)
-        row.addWidget(self.chk_mills)
-        self._mills = QWidget()
-        inner = QHBoxLayout(self._mills)
-        inner.setContentsMargins(8, 0, 0, 0)
-        inner.setSpacing(10)
-        inner.addWidget(QLabel("In service:"))
         self.chk_mill = {letter: QCheckBox(letter) for letter in mills.LETTERS}
         self.chk_hold, self.chk_pes = QCheckBox("Hold ON"), QCheckBox("PES in progress")
         self.chk_hold.setToolTip("10CJA10EE071: the load is held while a mill starts or stops.")
@@ -162,13 +128,11 @@ class ProposalDialog(QDialog):
         self.chk_pes.setChecked(True)
         for box in (*self.chk_mill.values(), self.chk_hold, self.chk_pes):
             box.toggled.connect(lambda _on: self._on_state())
-            if box is self.chk_hold:
-                inner.addSpacing(8)
-            inner.addWidget(box)
+        self._mills = QWidget()
+        self._mills.setLayout(kit.line(kit.label("In service", "2"), kit.line(*self.chk_mill.values(), gap=10),
+                                       self.chk_hold, self.chk_pes, gap=16))
         self._mills.hide()
-        row.addWidget(self._mills)
-        row.addStretch(1)
-        return row
+        return kit.line(self.chk_mills, self._mills, None, gap=16)
 
     @staticmethod
     def _spin(name: str, by: int, value: float) -> QSpinBox:
@@ -181,40 +145,26 @@ class ProposalDialog(QDialog):
         return spin
 
     def _build_steps(self) -> QScrollArea:
-        holder = QWidget()
-        holder.setObjectName("steps")
+        holder = QWidget(objectName="inner")
         self._steps = QVBoxLayout(holder)
         self._steps.setContentsMargins(0, 0, 0, 0)
         self._steps.setSpacing(4)
         self._steps.addStretch(1)
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
+        self._scroll = QScrollArea(widgetResizable=True)
         self._scroll.setWidget(holder)
         return self._scroll
 
     def _build_step_bar(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        self.btn_add, self.btn_check = QPushButton("Add step"), QPushButton("Check")
-        self.btn_add.setAutoDefault(False)
-        self.btn_add.clicked.connect(lambda: self.add_step())
+        self.btn_add = kit.button("Add step", "plus", self.add_step, kind="quiet")
+        self.btn_check = kit.button("Check", "list-checks", self.check, kind="primary")
         self.btn_check.setDefault(True)
-        self.btn_check.clicked.connect(lambda: self.check())
-        row.addWidget(self.btn_add)
-        row.addStretch(1)
-        row.addWidget(self.btn_check)
-        return row
+        return kit.line(self.btn_add, None, self.btn_check)
 
-    def _build_foot(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        self.lbl_status = QLabel("")
-        self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet("color:#666666; font-size:11px")
-        btn_close = QPushButton("Close")
-        btn_close.setAutoDefault(False)
-        btn_close.clicked.connect(lambda: self.reject())
-        row.addWidget(self.lbl_status, 1)
-        row.addWidget(btn_close)
-        return row
+    def _say(self, text: str, ink: str = "3", busy: bool = False) -> None:
+        """How far the check is, or what stands in its way."""
+        self.lbl_status.setText(text)
+        kit.set_ink(self.lbl_status, ink)
+        self._pulse.setVisible(busy)
 
     # ── the proposal ─────────────────────────────────────────────────────────
 
@@ -297,13 +247,13 @@ class ProposalDialog(QDialog):
         picks = tuple(sorted((row.pick() for row in self._rows), key=lambda p: p.at))
         problem = proposal_case.problem(state, picks)
         if problem:
-            self.lbl_status.setText(problem)
+            self._say(problem, "amber")
             return
         self._seq += 1
         self._start = (f"Before the first step: {proposal_case.start_text(state)}. "
                        f"DCS databases: {self._folder}")
         self.btn_check.setEnabled(False)
-        self.lbl_status.setText("Checking…")
+        self._say("Checking…", busy=True)
         job = _CheckJob(self._seq, self._folder, Case(state, picks))
         job.said.connect(self._on_said)
         job.done.connect(self._on_done)
@@ -311,15 +261,15 @@ class ProposalDialog(QDialog):
 
     def _on_said(self, seq: int, text: str) -> None:
         if seq == self._seq:
-            self.lbl_status.setText(f"Reading the DCS databases, the first time only: {text}")
+            self._say(f"Reading the DCS databases, the first time only: {text}", busy=True)
 
     def _on_done(self, seq: int, result, losses: list, where: dict, error: str) -> None:
         if seq != self._seq:
             return
         if error:
             self.btn_check.setEnabled(bool(self._rows))
-            self.lbl_status.setText(error)
-            self.view.setHtml(_EMPTY)
+            self._say(error, "red")
+            self.view.setHtml(muted(_EMPTY))
             return
         self._where = where
         sheets = {signal: sheet for signal, (_ref, sheet) in where.items()}
@@ -327,10 +277,10 @@ class ProposalDialog(QDialog):
         self.view.setHtml(proposal_html.page(result, losses, sheets, self._start))
         self.view.verticalScrollBar().setValue(read_to)
         if losses is None:
-            self.lbl_status.setText("Trying what follows when one still running is lost after it…")
+            self._say("Trying what follows when one still running is lost after it…", busy=True)
             return
         self.btn_check.setEnabled(bool(self._rows))
-        self.lbl_status.setText("Click a sheet to see the logic behind the line.")
+        self._say("Click a sheet to see the logic behind the line.")
 
     # ── the logic behind a line ──────────────────────────────────────────────
 
@@ -343,12 +293,12 @@ class ProposalDialog(QDialog):
             return
         if self._sheet_window is None:
             # A child of this window, which is modal: another would get no clicks.
-            self._sheet_window = LogicSheetWindow(self, properties=False)
+            self._sheet_window = LogicSheetWindow(self, cards=False)
             self._sheet_window.settled.connect(self._sheet_shown)
         if not self._sheet_window.isVisible():
-            self.lbl_status.setText(_READING_SHEET)
+            self._say(_READING_SHEET, busy=True)
         self._sheet_window.show_signal(self._folder, ref, bring_up=True)
 
     def _sheet_shown(self) -> None:
         if self.lbl_status.text() == _READING_SHEET:
-            self.lbl_status.setText("")
+            self._say("")

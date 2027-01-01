@@ -1,7 +1,7 @@
 """core/doc_source.py -- how a search result from a Create DB database is shown:
 where the file's indexed text came from, and the pages the search term is on.
 
-Shared by the Create DB search (core/create_index_v3.py) and the DB Search tab
+Shared by the Create DB window (ui/create_db_window.py) and the DB Search tab
 (ui/index_search_window.py), so both present a file the same way. Qt-free.
 
 files.is_scanned is 1 when at least half of a PDF's pages are scans; files.ocr
@@ -13,15 +13,6 @@ their own label rather than a confident wrong one.
 
 SOURCE_HELP = ("OCR = scan read by OCR  |  Text+OCR = text layer, its scanned pages and "
                "pictures OCR'd  |  Text = text layer  |  Scanned = scanned, not OCR'd")
-
-# One set per kind of results page: a colour picked against white is unreadable
-# on the dark themes, whose result trees are dark (see ui/themes.light_page).
-_COLOURS = {
-    True:  {'OCR': '#B45309', 'Text+OCR': '#0E7490', 'Scanned': '#DC2626',
-            'Scanned/OCR': '#B45309', 'Text': '#15803D'},
-    False: {'OCR': '#FBBF24', 'Text+OCR': '#22D3EE', 'Scanned': '#F87171',
-            'Scanned/OCR': '#FBBF24', 'Text': '#4ADE80'},
-}
 
 
 def ocr_column(conn, alias=''):
@@ -55,9 +46,15 @@ def source_tip(is_scanned, ocr, page_count):
     }[source_label(is_scanned, ocr)]
 
 
-def source_colour(label, light=True):
-    """Text colour for a label on a light (True) or dark results page."""
-    return _COLOURS[bool(light)][label]
+def about(path, is_scanned, ocr, page_count, pages='', loose=False):
+    """What the tooltip of a result says, a paragraph each: where it is and where its text
+    came from, the pages it was found on, and that only its words were."""
+    said = [f"{path}\nSource: {source_label(is_scanned, ocr)} - {source_tip(is_scanned, ocr, page_count)}"]
+    if pages:
+        said.append(f"Found on page {pages}")
+    if loose:
+        said.append("It has every word of the search, but not together as a phrase")
+    return said
 
 
 def page_text(pages):

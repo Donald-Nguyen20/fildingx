@@ -352,7 +352,7 @@ def index_note(notebooks: list, docs: dict, n_systems: int, date: str, folder: s
            f"Bản đồ {len(notebooks)} notebook, theo bản xuất ngày {date}: {len(docs):,} tài liệu, "
            f"{n_systems} hệ thống. Mỗi notebook là một ghi chú trong `{folder}/{NOTEBOOKS}`, mỗi hệ thống "
            f"một ghi chú trong `{folder}/{SYSTEMS}` liệt kê tài liệu của nó kèm liên kết mở PDF.", "",
-           "Câu trả lời lưu bằng nút 📝 Obsidian của tab NotebookLM liên kết tới notebook, hệ thống "
+           "Câu trả lời lưu bằng “Save to Obsidian” của tab NotebookLM liên kết tới notebook, hệ thống "
            "và tài liệu nó nhắc tới, nên Backlinks và mục \"Câu hỏi đã hỏi\" của mỗi ghi chú là mọi câu "
            "đã hỏi về nó.", "",
            "| Notebook | Tài liệu | Hệ thống |", "|---|---:|---:|"]

@@ -17,6 +17,7 @@ title, the folder and the first page.
 """
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 
@@ -45,6 +46,15 @@ _DOC_ID = re.compile(
 # at all, so \bREV never matched the underscore-separated spelling.
 _REV_EXPLICIT = re.compile(r"(?<![A-Z])REV\.?\s*([A-Z]{1,2}\d{0,2}|\d{1,2})\b", re.IGNORECASE)
 _REV_BARE = re.compile(r"^[-_ ]([A-Z]{1,2}\d{0,2}|\d{1,2})(?=[\s_.]|$)", re.IGNORECASE)
+
+# For a list that shows a file: a vendor's own number, which the name begins with
+# ("EKC003351E_Regular Inspection of ..."), the revision after a number however it is hung on,
+# and the marks between the two and the title.
+_VENDOR_ID = re.compile(r"^(?=[^\s_]*\d)[A-Z0-9][A-Z0-9.\-]{4,}[a-z]?(?=[\s_]|$)")
+_REV_THERE = re.compile(r"^(?:[-_\s.]+(?:(?:REV[\s._]*)?AB\d(?!\d)|(?:REV[\s._]*(?:[A-Z]{1,2}\d{0,2}|\d{1,2})"
+                        r"|R[A-F]|R?\d{1,2}|[A-L](?![ _]O\b))(?=[-_\s.(]|$)))+", re.IGNORECASE)
+_WORD = re.compile(r"[^\W\d_]{3}")
+_MARKS = " \u00a0-_.,"
 
 DISCIPLINES = {
     "A":  "Architectural",
@@ -89,6 +99,28 @@ def parse(filename: str) -> DocName | None:
         system=system.upper(), number=number,
         revision=_find_revision(filename, match.end()),
     )
+
+
+def shown(filename: str) -> tuple[str, str]:
+    """(number, title) of a file for a list to show, as its name writes them: the VP1 number,
+    else the vendor's, else ""; and what follows it and the revision, or stands before it.
+    A name that says nothing else is its own title."""
+    stem = filename[:-len(ending[0])] if (ending := re.search(r"\.\w{2,4}$", filename)) else filename
+    found = _DOC_ID.search(stem) or _VENDOR_ID.search(stem)
+    if not found:
+        return "", " ".join(stem.replace("_", " ").split())
+    doc = parse(filename)
+    rest = stem[found.end():]
+    rest = rest[there.end():] if (there := _REV_THERE.search(rest)) else rest
+    titles = [" ".join(part.replace("_", " ").split()).strip(_MARKS) for part in (rest, stem[:found.start()].rstrip("( "))]
+    return doc.doc_id if doc else found[0], next((t for t in titles if _WORD.search(t)), stem)
+
+
+@functools.lru_cache(maxsize=4096)
+def title(filename: str) -> str:
+    """What a row calls a document: its title without its number, beginning with a capital."""
+    said = shown(filename)[1]
+    return said[:1].upper() + said[1:]
 
 
 def find_all(text: str) -> list[DocName]:

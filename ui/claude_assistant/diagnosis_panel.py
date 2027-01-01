@@ -1,287 +1,139 @@
-"""ui/claude_assistant/diagnosis_panel.py — Panel kết quả Co-Pilot Sự Cố.
+"""ui/claude_assistant/diagnosis_panel.py -- the causes of a fault, beside the chat that found them.
 
-Trái: cây nguyên nhân gốc (xếp hạng theo confidence).
-Phải: bằng chứng của nguyên nhân đang chọn (doc_number, section, quote) + link mở
-đúng trang có đoạn trích đó (open_evidence, widget.py mở).
-Dưới: nút sinh báo cáo KV-OP.
+The likeliest stands first, each with how sure the answer is of it. Under them is said why the
+chosen one is taken for a cause, and what the documents say of it: a quote opens at its page
+(open_evidence; widget.py shows it). The KV-OP report is written from what stands here.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal, QUrl
-from PySide6.QtGui import QFont, QColor, QBrush
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QLabel, QPushButton,
-    QTreeWidget, QTreeWidgetItem, QTextBrowser, QComboBox,
-)
+from PySide6.QtCore import QPoint, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem
 
+from ui import icons, kit, rows, themes
 from ui.claude_assistant import copilot
+from ui.paper import Marked, esc, grid, muted, picture
+
+_START = "Describe the symptom of the fault in the line under the chat."
+_SEEN = 5                                       # causes shown before their list scrolls
+_WORDS = 60                                     # letters of a symptom in the menu of earlier ones
 
 
-def _confidence_color(conf: int) -> QColor:
-    """Xanh lá (cao) → vàng → đỏ (thấp) theo confidence."""
-    if conf >= 60:
-        return QColor("#16a34a")
-    if conf >= 30:
-        return QColor("#d97706")
-    return QColor("#dc2626")
+def _sure(cause: dict) -> str:
+    """The colour of how sure the answer is of a cause."""
+    sure = cause.get("confidence", 0)
+    return "green" if sure >= 60 else "amber" if sure >= 30 else "ink3"
 
 
-class DiagnosisPanel(QWidget):
-    """Panel hiển thị cây nguyên nhân + bằng chứng. Ẩn khi không chẩn đoán."""
+class DiagnosisPanel(kit.Card):
+    generate_report = Signal(dict)              # the diagnosis to write it from
+    open_evidence = Signal(dict)                # the evidence whose page is to be shown
 
-    generate_report = Signal(dict)   # phát khi bấm "Sinh báo cáo KV-OP"
-    open_evidence = Signal(dict)     # an evidence whose page is to be shown
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self):
+        super().__init__(margins=(0, 13, 0, 14), gap=8)
         self._diagnosis: dict = {}
-        self._cur_evidence: list = []     # evidence của nguyên nhân đang chọn
-        self._build_ui()
-        self.refresh_history()
+        self._earlier = kit.button("", "clock", self._show_earlier, "Earlier diagnoses", "quiet")
+        self._about = kit.label("", "2", wrap=True)
+        self._causes = QTreeWidget()
+        rows.dress(self._causes, self._row)
+        self._causes.currentItemChanged.connect(lambda item, _before: self._show_cause(item))
+        self._rule = kit.rule()
+        self._why = Marked()
+        self._why.anchorClicked.connect(
+            lambda url: self.open_evidence.emit(self._cause()["evidence"][int(url.toString().partition(":")[2])]))
+        font = QFont(self._why.font())
+        font.setPixelSize(14)
+        self._why.setFont(font)
+        self._why.document().setDocumentMargin(0)
+        self._report = kit.button("Write the KV-OP report", "clipboard-list",
+                                  lambda: self.generate_report.emit(self._diagnosis),
+                                  "Claude writes the report on this diagnosis, and it opens in Word", "primary")
+        self.col.addLayout(kit.line(kit.label("Fault diagnosis", "title"), None, self._earlier, margins=(18, 0, 10, 0)))
+        self.col.addLayout(kit.line((self._about, 1), margins=(18, 0, 18, 2)))
+        self.col.addWidget(self._causes)
+        self.col.addWidget(self._rule)
+        self.col.addLayout(kit.line((self._why, 1), margins=(18, 6, 18, 0)), 1)
+        self.col.addLayout(kit.line(self._report, margins=(16, 0, 16, 0)))
+        self.reset()
 
-    # ── Build UI ──────────────────────────────────────────────────────
-    def _build_ui(self):
-        self.setStyleSheet("background: #ffffff;")
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
+    # ── What it is told ──────────────────────────────────────────────────
+    def reset(self) -> None:
+        self._show({}, _START)
 
-        # Header: tiêu đề + combo lịch sử
-        hdr = QHBoxLayout()
-        self._lbl_title = QLabel("🔬  Fault Diagnosis")
-        self._lbl_title.setFont(QFont("Segoe UI", 12, QFont.Bold))
-        self._lbl_title.setStyleSheet("color: #4f46e5; background: transparent;")
-        hdr.addWidget(self._lbl_title)
-        hdr.addStretch()
-
-        self._history_combo = QComboBox()
-        self._history_combo.setFixedHeight(26)
-        self._history_combo.setMinimumWidth(150)
-        self._history_combo.setToolTip("Browse past diagnoses")
-        self._history_combo.setStyleSheet("""
-            QComboBox {
-                background: #f1f5f9; border: 1px solid #e2e8f0;
-                border-radius: 5px; color: #475569; font-size: 11px; padding: 0 6px;
-            }
-            QComboBox:hover { background: #e0e7ff; }
-            QComboBox QAbstractItemView {
-                background: #ffffff; color: #1e293b;
-                selection-background-color: #e0e7ff;
-            }
-        """)
-        self._history_combo.activated.connect(self._on_pick_history)
-        hdr.addWidget(self._history_combo)
-        root.addLayout(hdr)
-
-        self._lbl_sub = QLabel("Select a DB and describe the symptom to start.")
-        self._lbl_sub.setWordWrap(True)
-        self._lbl_sub.setStyleSheet("color: #64748b; font-size: 11px; background: transparent;")
-        root.addWidget(self._lbl_sub)
-
-        # Splitter: cây nguyên nhân | bằng chứng
-        split = QSplitter(Qt.Horizontal)
-        split.setHandleWidth(1)
-        split.setStyleSheet("QSplitter::handle { background: #e2e8f0; }")
-
-        # ── Trái: cây nguyên nhân ──
-        self._tree = QTreeWidget()
-        self._tree.setHeaderLabels(["Cause", "%"])
-        self._tree.setRootIsDecorated(False)
-        self._tree.setColumnWidth(0, 180)
-        self._tree.header().setStretchLastSection(False)
-        self._tree.header().setSectionResizeMode(0, self._tree.header().ResizeMode.Stretch)
-        self._tree.header().setSectionResizeMode(1, self._tree.header().ResizeMode.Fixed)
-        self._tree.setColumnWidth(1, 44)
-        self._tree.setStyleSheet("""
-            QTreeWidget {
-                background: #f8fafc; border: 1px solid #e2e8f0;
-                border-radius: 6px; color: #1e293b; font-size: 12px;
-            }
-            QTreeWidget::item { padding: 5px 4px; }
-            QTreeWidget::item:selected { background: #e0e7ff; color: #312e81; }
-            QHeaderView::section {
-                background: #eef2f7; color: #64748b;
-                border: none; border-bottom: 1px solid #e2e8f0; padding: 4px;
-            }
-        """)
-        self._tree.currentItemChanged.connect(self._on_select_cause)
-        split.addWidget(self._tree)
-
-        # ── Phải: bằng chứng (mỗi evidence có link mở file riêng) ──
-        self._evidence = QTextBrowser()
-        self._evidence.setOpenLinks(False)
-        self._evidence.setOpenExternalLinks(False)
-        self._evidence.anchorClicked.connect(self._on_anchor)
-        self._evidence.setStyleSheet("""
-            QTextBrowser {
-                background: #f8fafc; border: 1px solid #e2e8f0;
-                border-radius: 6px; color: #1e293b; padding: 8px; font-size: 12px;
-            }
-        """)
-        split.addWidget(self._evidence)
-        split.setSizes([260, 320])
-        root.addWidget(split, 1)
-
-        # ── Nút sinh báo cáo ──
-        self._btn_report = QPushButton("📝  Generate KV-OP Report")
-        self._btn_report.setFixedHeight(38)
-        self._btn_report.setEnabled(False)
-        self._btn_report.setStyleSheet("""
-            QPushButton {
-                background: #4f46e5; color: white; border: none;
-                border-radius: 8px; font-weight: 600; font-size: 13px;
-            }
-            QPushButton:hover    { background: #4338ca; }
-            QPushButton:disabled { background: #e2e8f0; color: #94a3b8; }
-        """)
-        self._btn_report.clicked.connect(self._on_report)
-        root.addWidget(self._btn_report)
-
-    # ── Public API ────────────────────────────────────────────────────
-    def refresh_history(self):
-        """Nạp lại danh sách ca cũ vào combo lịch sử."""
-        hist = copilot.load_history()
-        self._history_combo.blockSignals(True)
-        self._history_combo.clear()
-        self._history_combo.addItem(f"🕘 History ({len(hist)})")
-        for rec in hist:
-            d = rec.get("diagnosis", {}) or {}
-            sym = (d.get("symptom") or rec.get("symptom") or "")[:40]
-            eq = d.get("equipment", "")
-            ts = rec.get("time_label", "")
-            label = f"{ts} • {sym}" + (f"  ({eq})" if eq else "")
-            self._history_combo.addItem(label, d)
-        self._history_combo.setCurrentIndex(0)
-        self._history_combo.blockSignals(False)
-
-    def _on_pick_history(self, idx: int):
-        if idx <= 0:
-            return
-        d = self._history_combo.itemData(idx)
-        if d:
-            self.set_diagnosis(d, restored=True)
-
-    def set_analyzing(self, symptom: str = ""):
-        """Trạng thái đang phân tích."""
-        self._tree.clear()
-        self._evidence.clear()
-        self._cur_evidence = []
-        self._btn_report.setEnabled(False)
-        self._diagnosis = {}
-        sym = f"  «{symptom}»" if symptom else ""
-        self._lbl_sub.setText(f"⏳ Reasoning across documents…{sym}")
+    def set_analyzing(self, symptom: str) -> None:
+        self._show({}, f"Looking through the documents and the logic for what causes “{symptom}”…")
 
     def set_failed(self, why: str) -> None:
-        """The analysis ended without a result. The panel used to go on saying it
-        was reasoning after an error."""
-        self.reset()
-        self._lbl_sub.setText(why)
+        """The analysis ended without a result."""
+        self._show({}, why)
 
-    def set_diagnosis(self, data: dict, restored: bool = False):
-        """Đổ kết quả chẩn đoán vào panel. restored=True khi khôi phục lần gần nhất."""
-        self._diagnosis = data or {}
-        self._tree.clear()
-        self._evidence.clear()
-        self._cur_evidence = []
-
-        causes = (data or {}).get("causes") or []
-        if not causes:
-            self._lbl_sub.setText("⚠️ Could not build a cause tree from available data.")
-            self._btn_report.setEnabled(False)
+    def set_diagnosis(self, data: dict, restored: bool = False) -> None:
+        """Show the causes found (copilot.extract_diagnosis_json); `restored` when they are
+        those of the last time."""
+        if not data.get("causes"):
+            self._show({}, "No causes could be read from the answer: it stands in the chat.")
             return
+        code, equipment = data.get("system_code"), data.get("equipment") or data.get("symptom") or ""
+        self._show(data, ("The last diagnosis: " if restored else "") + equipment + (f" ({code})" if code else ""))
 
-        equip = data.get("equipment", "")
-        sys_code = data.get("system_code", "")
-        head = equip + (f"  ({sys_code})" if sys_code else "")
-        prefix = "↺ Last result — " if restored else ""
-        self._lbl_sub.setText(f"{prefix}🛠 {head}" if head else f"{prefix}Diagnosis result")
+    def _show(self, data: dict, about: str) -> None:
+        self._diagnosis, causes = data, data.get("causes") or []
+        self._about.setText(about)
+        self._causes.clear()
+        self._causes.addTopLevelItems([QTreeWidgetItem([cause.get("title") or "Cause"]) for cause in causes])
+        self._causes.setFixedHeight(min(len(causes), _SEEN) * rows.Rows.TWO)
+        for part in (self._causes, self._rule):
+            part.setVisible(bool(causes))
+        self._report.setEnabled(bool(causes))
+        if causes:
+            self._causes.setCurrentItem(self._causes.topLevelItem(0))
+        else:
+            self._why.clear()
 
-        for c in causes:
-            conf = c.get("confidence", 0)
-            item = QTreeWidgetItem([c.get("title", "Cause"), f"{conf}%"])
-            item.setData(0, Qt.UserRole, c)
-            item.setForeground(1, QBrush(_confidence_color(conf)))
-            f = item.font(1)
-            f.setBold(True)
-            item.setFont(1, f)
-            self._tree.addTopLevelItem(item)
+    def restyle(self) -> None:
+        self._why.restyle()
 
-        self._tree.setCurrentItem(self._tree.topLevelItem(0))
-        self._btn_report.setEnabled(True)
+    # ── The causes ───────────────────────────────────────────────────────
+    def _row(self, index) -> rows.Row:
+        cause = self._diagnosis["causes"][index.row()]
+        cited = dict.fromkeys(e.get("doc_number") for e in cause.get("evidence") or [] if e.get("doc_number"))
+        return rows.Row(cause.get("title") or "Cause", ", ".join(cited) or "no document cited", "gauge", _sure(cause),
+                        chips=(f"{cause.get('confidence', 0)}%",))
 
-    def reset(self):
-        self._tree.clear()
-        self._evidence.clear()
-        self._diagnosis = {}
-        self._cur_evidence = []
-        self._btn_report.setEnabled(False)
-        self._lbl_sub.setText("Select a DB and describe the symptom to start.")
+    def _cause(self) -> dict:
+        return self._diagnosis["causes"][self._causes.currentIndex().row()]
 
-    # ── Slots ─────────────────────────────────────────────────────────
-    def _on_select_cause(self, current: QTreeWidgetItem, _prev):
-        if current is None:
-            self._evidence.clear()
-            self._cur_evidence = []
+    def _show_cause(self, item) -> None:
+        if item is None:
             return
-        cause = current.data(0, Qt.UserRole) or {}
-        self._render_evidence(cause)
+        cause, c = self._cause(), themes.now()
+        out = [f"<p style='margin:0 0 6px 0; font-size:15px'><b>{esc(cause.get('title') or '')}</b></p>",
+               f"<p style='margin:0 0 10px 0; color:{c.ink2}'>{esc(cause.get('rationale') or '')}</p>"]
+        for i, evidence in enumerate(cause.get("evidence") or []):
+            found, named = evidence.get("verified"), evidence.get("doc_number")
+            said = "" if found is None else (
+                f"<br><span style='font-size:12px; color:{c.green if found else c.amber}'>"
+                f"{picture('check' if found else 'warning', c.green if found else c.amber, 14)}&nbsp; "
+                f"{'This is in the document' if found else 'These words were not found in the document'}</span>")
+            out.append(grid(
+                f"<tr><td>{f'<a href=open:{i}><b>{esc(named)}</b></a>' if named else 'No document'}"
+                f"<br><span style='font-size:12px'>{muted(evidence.get('section') or '')}</span></td></tr>"
+                f"<tr><td>“{esc(evidence.get('quote') or '')}”{said}</td></tr>", c.soft, 9))
+        if not cause.get("evidence"):
+            out.append(f"<p>{muted('No document is cited for it.')}</p>")
+        self._why.document().setDefaultStyleSheet(f"a {{ color: {c.accent}; text-decoration: none }}")
+        self._why.setHtml("".join(out))
 
-    def _render_evidence(self, cause: dict):
-        self._cur_evidence = cause.get("evidence") or []
-        parts = []
-        rationale = cause.get("rationale", "")
-        if rationale:
-            parts.append(
-                f'<p style="color:#475569;margin:0 0 8px 0">{_esc(rationale)}</p>'
-            )
-        if not self._cur_evidence:
-            parts.append('<p style="color:#94a3b8">No cited evidence.</p>')
-
-        for i, e in enumerate(self._cur_evidence):
-            doc = _esc(e.get("doc_number", ""))
-            sec = _esc(e.get("section", ""))
-            quote = _esc(e.get("quote", ""))
-
-            verified = e.get("verified")
-            if verified is True:
-                badge = '<span style="color:#16a34a;font-size:11px">✓ Verified</span>'
-            elif verified is False:
-                badge = '<span style="color:#d97706;font-size:11px">⚠ Not matched in DB</span>'
-            else:
-                badge = ""
-
-            link = (
-                f'&nbsp;&nbsp;<a href="open:{i}" '
-                f'style="color:#4f46e5;text-decoration:none">📄 Show page</a>'
-                if e.get("doc_number") else ""
-            )
-
-            parts.append(
-                '<div style="margin:0 0 10px 0;border-left:2px solid #6366f1;padding-left:8px">'
-                f'<div style="color:#4f46e5;font-size:11px"><b>{doc}</b>'
-                f'{(" › " + sec) if sec else ""}</div>'
-                f'<div style="color:#334155;font-size:12px">"{quote}"</div>'
-                f'<div style="margin-top:2px">{badge}{link}</div>'
-                '</div>'
-            )
-        self._evidence.setHtml("".join(parts))
-
-    def _on_anchor(self, url: QUrl):
-        """Click link 'open:<index>' → trang có đoạn trích của evidence tương ứng."""
-        s = url.toString()
-        if not s.startswith("open:"):
-            return
-        try:
-            idx = int(s.split(":", 1)[1])
-        except Exception:
-            return
-        if 0 <= idx < len(self._cur_evidence):
-            self.open_evidence.emit(self._cur_evidence[idx])
-
-    def _on_report(self):
-        if self._diagnosis.get("causes"):
-            self.generate_report.emit(self._diagnosis)
-
-
-def _esc(s: str) -> str:
-    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    def _show_earlier(self) -> None:
+        """The diagnoses made before, the newest first."""
+        menu = QMenu(self)
+        for record in copilot.load_history():
+            made = record.get("diagnosis") or {}
+            words = " ".join(str(made.get("symptom") or record.get("symptom") or "").split())
+            words = words if len(words) <= _WORDS else words[:_WORDS] + "…"
+            shown = "   ".join(filter(None, (record.get("time_label"), words))).replace("&", "&&")
+            menu.addAction(icons.icon("stethoscope"), shown).triggered.connect(
+                lambda _checked=False, made=made: self.set_diagnosis(made, restored=True))
+        if menu.isEmpty():
+            menu.addAction("No diagnosis yet").setEnabled(False)
+        menu.exec(self._earlier.mapToGlobal(QPoint(0, self._earlier.height() + 3)))

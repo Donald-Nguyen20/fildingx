@@ -2,7 +2,7 @@
 core/board_loads.py — what a switchboard feeds, breaker by breaker, and what
 feeds the board.
 
-DB Search shows it in the Properties panel when the search is a board: its
+DB Search shows it (ui/equipment_panel.py) when the search is a board: its
 code ("10BFD01"; "10BFD04" is one of its sections) or its name
 ("MCC-STG-1B"). It is core/tag_supply.py the other way round, read from the
 same documents:

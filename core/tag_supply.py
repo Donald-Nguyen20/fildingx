@@ -2,7 +2,7 @@
 core/tag_supply.py — what feeds a motor or a valve: its board and breaker, or
 its instrument air and solenoid.
 
-DB Search shows this in the Properties panel, among the values core/tag_data.py
+DB Search shows this (ui/equipment_panel.py) among the values core/tag_data.py
 reads from the lists. Most of it is in the rows tag_data has read already; the
 rest is opened here. Qt-free; the database and the PDFs are only read.
 

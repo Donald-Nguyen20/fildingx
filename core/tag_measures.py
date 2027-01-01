@@ -5,7 +5,7 @@ interlock and alarm at.
 A pump, a fan or a mill is watched by the instruments of its own system
 section, the first seven characters of its KKS tag (10LCB10 of CEP A,
 10LCB10AP010): bearing and winding temperatures, vibration, pressures. DB
-Search lists them in the Properties panel under the machine's DCS logic, each
+Search lists them on a card beside the machine's DCS logic, each
 with its trip, interlock and alarm points read from the set point lists as
 core/tag_data.py reads a measurement's own. A measurement no list gives whose
 DCS alarm block holds fixed settings (core/tag_dcs.py) shows those; one whose

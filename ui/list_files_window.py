@@ -6,13 +6,12 @@ import shutil
 import webbrowser
 
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
+    QDialog, QComboBox,
     QLineEdit, QTreeWidget, QTreeWidgetItem,
-    QMessageBox, QApplication, QLabel,
+    QMessageBox, QApplication,
 )
 from PySide6.QtCore import Qt
-from ui import themes
-from ui import count_pill
+from ui import icons, kit
 
 
 def _pick_folders_native() -> list[str]:
@@ -82,14 +81,10 @@ def show_list_files_window(parent) -> None:
     _ListFilesWindow(parent, folders).exec()
 
 
-class _ListFilesWindow(QDialog):
+class _ListFilesWindow(kit.Window):
 
     def __init__(self, parent, folder_paths: list[str]):
-        super().__init__(parent)
-        if len(folder_paths) == 1:
-            self.setWindowTitle(f"📂  {os.path.basename(folder_paths[0])}")
-        else:
-            self.setWindowTitle(f"📂  {len(folder_paths)} folders")
+        super().__init__(os.path.basename(folder_paths[0]) if len(folder_paths) == 1 else f"{len(folder_paths)} folders", parent)
         self.setGeometry(150, 80, 1200, 720)
 
         self._folder_paths = folder_paths
@@ -97,14 +92,10 @@ class _ListFilesWindow(QDialog):
         self._total_files = 0
         self._blocking = False          # chặn itemChanged khi set checkbox hàng loạt
 
-        self.setStyleSheet(themes.get_current()["qss"])
-        layout = QVBoxLayout(self)
+        layout = self.col
 
         # ── Filter / action bar ───────────────────────────────────
-        bar = QHBoxLayout()
-
-        self.file_count = count_pill.make(
-            "Files currently listed", height=35, width=72)
+        self.file_count = kit.label("", "2")
 
         self.format_combo = QComboBox()
         self.format_combo.addItem("All types")
@@ -117,22 +108,15 @@ class _ListFilesWindow(QDialog):
         self.max_size.setPlaceholderText("Max MB")
         self.max_size.setFixedWidth(75)
 
-        btn_size       = QPushButton("Filter Size")
-        btn_expand     = QPushButton("Expand All")
-        btn_collapse   = QPushButton("Collapse All")
-        btn_delete     = QPushButton("🗑 Delete")
-        btn_copy       = QPushButton("📋 Copy Paths")
-        btn_rename     = QPushButton("✏ Batch Rename")
-        btn_add_search = QPushButton("➕ Add to Search")
-
-        for w in [self.file_count,
-                  QLabel("Type:"), self.format_combo,
-                  QLabel("Size:"), self.min_size, self.max_size, btn_size,
-                  btn_expand, btn_collapse,
-                  btn_delete, btn_copy, btn_rename, btn_add_search]:
-            bar.addWidget(w)
-        bar.addStretch()
-        layout.addLayout(bar)
+        layout.addLayout(kit.line(
+            self.format_combo, self.min_size, self.max_size, kit.button("Filter Size", slot=self._filter_by_size),
+            kit.button("Expand All", slot=lambda: self.tree.expandAll(), kind="quiet"),
+            kit.button("Collapse All", slot=lambda: self.tree.collapseAll(), kind="quiet"),
+            self.file_count, None,
+            kit.button("Copy Paths", "clipboard-copy", self._copy_paths),
+            kit.button("Batch Rename", "square-pen", self._open_batch_rename),
+            kit.button("Delete", "trash-2", self._delete_checked, kind="danger"),
+            kit.button("Add to Search", "plus", self._add_to_search, kind="primary")))
 
         # ── Tree ─────────────────────────────────────────────────
         self.tree = QTreeWidget()
@@ -147,21 +131,13 @@ class _ListFilesWindow(QDialog):
         self.tree.itemChanged.connect(self._on_item_changed)
         layout.addWidget(self.tree)
 
-        # Signals
-        btn_size.clicked.connect(self._filter_by_size)
-        btn_expand.clicked.connect(self.tree.expandAll)
-        btn_collapse.clicked.connect(self.tree.collapseAll)
-        btn_delete.clicked.connect(self._delete_checked)
-        btn_copy.clicked.connect(self._copy_paths)
-        btn_rename.clicked.connect(self._open_batch_rename)
-        btn_add_search.clicked.connect(lambda: self._add_to_search())
         self.format_combo.currentTextChanged.connect(self._reapply_filters)
 
         # Build
         for fp in folder_paths:
             self._build_root(fp)
         self.format_combo.addItems(sorted(self._ext_set))
-        count_pill.set_count(self.file_count, self._total_files)
+        self.file_count.setText(f"{self._total_files:,} files")
 
     # ══════════════════════════════════════════════════════════════
     #  BUILD TREE
@@ -170,7 +146,7 @@ class _ListFilesWindow(QDialog):
     def _build_root(self, folder: str):
         """Tạo top-level item cho folder được chọn, rồi build con bên trong."""
         name = os.path.basename(folder) or folder
-        item = self._make_item(f"📁 {name}", "DIR", "", folder)
+        item = self._make_item(name, "DIR", "", folder)
         self.tree.addTopLevelItem(item)
         self._build_tree(folder, item)
 
@@ -185,7 +161,7 @@ class _ListFilesWindow(QDialog):
 
         for e in entries:
             if e.is_dir():
-                item = self._make_item(f"📁 {e.name}", "DIR", "", e.path)
+                item = self._make_item(e.name, "DIR", "", e.path)
                 self._attach(item, parent)
                 self._build_tree(e.path, item)
             else:
@@ -204,6 +180,8 @@ class _ListFilesWindow(QDialog):
         it = QTreeWidgetItem([name, type_, size, path])
         it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
         it.setCheckState(0, Qt.Checked)
+        if type_ == "DIR":
+            it.setIcon(0, icons.icon("folder-open", "#c58208", "#c58208"))     # an open one is "on"
         return it
 
     def _attach(self, item: QTreeWidgetItem, parent):
@@ -335,9 +313,8 @@ class _ListFilesWindow(QDialog):
         if os.path.exists(path):
             webbrowser.open(path)
 
-    def _add_to_search(self, paths: list[str] | None = None):
-        if paths is None:
-            paths = self._collect_checked_dirs()
+    def _add_to_search(self):
+        paths = self._collect_checked_dirs()
         if not paths:
             QMessageBox.information(self, "Notice", "No folder checked.")
             return
@@ -391,25 +368,16 @@ class _ListFilesWindow(QDialog):
             QMessageBox.warning(self, "No Selection", "Check at least one file.")
             return
 
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Batch Rename")
-        dlg.setGeometry(500, 300, 420, 180)
-        lay = QVBoxLayout(dlg)
-
-        prefix_in  = QLineEdit(); prefix_in.setPlaceholderText("Prefix")
-        suffix_in  = QLineEdit(); suffix_in.setPlaceholderText("Suffix (before extension)")
-        replace_in = QLineEdit(); replace_in.setPlaceholderText("Text to replace → leave empty to skip")
-
-        for w in [prefix_in, suffix_in, replace_in]:
-            lay.addWidget(w)
-
-        ok_btn = QPushButton("Rename")
-        ok_btn.clicked.connect(
-            lambda: self._do_rename(
-                paths, prefix_in.text(), suffix_in.text(), replace_in.text(), dlg
-            )
-        )
-        lay.addWidget(ok_btn)
+        dlg = kit.Window("Batch Rename", self, large=False)
+        dlg.setMinimumWidth(420)
+        fields = [QLineEdit(placeholderText=what) for what in
+                  ("Put before the name", "Put after the name, before its extension", "Take these words out of the name")]
+        dlg.col.addWidget(kit.label(f"{len(paths)} file{'' if len(paths) == 1 else 's'} to rename. "
+                                    "Leave empty what you do not need.", wrap=True))
+        for field in fields:
+            dlg.col.addWidget(field)
+        dlg.col.addLayout(kit.line(None, kit.button("Cancel", slot=dlg.reject), kit.button(
+            "Rename", slot=lambda: self._do_rename(paths, *(field.text() for field in fields), dlg), kind="primary")))
         dlg.exec()
 
     def _do_rename(self, paths: list, prefix: str, suffix: str,
@@ -449,4 +417,4 @@ class _ListFilesWindow(QDialog):
         for ext in new_items:
             if ext not in current:
                 self.format_combo.addItem(ext)
-        count_pill.set_count(self.file_count, self._total_files)
+        self.file_count.setText(f"{self._total_files:,} files")

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QComboBox
 
 from core import cited_place, hit_preview
 from ui.claude_assistant.citations import Cite, DocFile
-from ui.page_window import QUIET, WARN, Look, PageWindow
+from ui.page_window import Look, PageWindow
 
 _OCR_NOTE = ("not framed: this page was read by OCR, where only KKS tags keep their place")
 _LOST_NOTE = "not framed: the words cited were not found on this page"
@@ -99,4 +99,4 @@ class PageViewer(PageWindow):
                              + (_OCR_NOTE if place.ocr else _LOST_NOTE) + ".")
             elif not self._cite.page:
                 parts.append("The answer names no page of this document.")
-        self._tell(" ".join(parts), WARN if old or parts and not framed else QUIET)
+        self._tell(" ".join(parts), "amber" if old or parts and not framed else "2")

@@ -4,7 +4,7 @@ core/page_tags.py — the KKS tags on one page of a document, by what they are.
 DB Search lists them beside the page it has open in a window: a P&ID page
 carries 60 to 100 (the condensate extraction pump's P&ID: 63, 100, 75 and 82
 on its four pages). A click on one frames it on the page and shows what the
-lists say about it in the Properties panel.
+lists say about it beside DB Search's list.
 
 The tags are those Create DB indexed for the page: kks_tags, from its text or
 its OCR, and tag_boxes, the places OCR or the text layer's labels gave. Each

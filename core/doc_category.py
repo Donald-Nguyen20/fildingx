@@ -1,9 +1,9 @@
 """
 core/doc_category.py — what a document is for: a P&ID, piping, logic, a manual...
 
-DB Search groups its results by these, in the order of CATEGORIES, so a search
+DB Search lists its results by these, in the order of CATEGORIES, so a search
 for a piece of plant reads as its P&IDs, then its piping, its logic, its
-instruments, its manuals. File Search groups its own by the same rules, from
+instruments, its manuals. File Search lists its own by the same rules, from
 the name and folder alone (classify_name). Qt-free; the database is only read.
 
 Where the answer comes from, in this order:
@@ -46,38 +46,39 @@ from typing import NamedTuple
 class Category(NamedTuple):
     key: str
     label: str
-    icon: str
+    picture: str                    # its name in ui/icons.py
+    tint: str
     tip: str
 
 
 # The display order. DCS is not a document category: it is the place DB
 # Search shows the signals of the DCS logic itself, right after the drawings.
 CATEGORIES = (
-    Category("pid", "P&ID", "📐",
+    Category("pid", "P&ID", "ruler", "#1e6fd0",
              "Piping and instrument diagrams, process flow diagrams"),
-    Category("piping", "Piping", "🔩",
+    Category("piping", "Piping", "pipe", "#0d8a86",
              "Isometrics, spools, piping arrangements, line and valve lists, supports"),
-    Category("logic", "Logic", "🔀",
+    Category("logic", "Logic", "gate", "#6d52cf",
              "Logic diagrams, interlocks, sequences, control descriptions"),
-    Category("dcs", "Logic in the DCS", "🖥",
+    Category("dcs", "Logic in the DCS", "gate", "#6d52cf",
              "Signals in the DCS logic itself whose name holds the keyword.\n"
-             "Click one to draw the logic behind it; double-click to open it large."),
-    Category("instrument", "Instruments & control", "🎛",
+             "Click one to open the logic sheet that makes it."),
+    Category("instrument", "Instruments", "gauge", "#2d8c47",
              "Instrument lists and data, control valves, hook-ups, loop diagrams,\n"
              "DCS / PLC cabinets, I/O and set point lists"),
-    Category("manual", "Manuals", "📘",
+    Category("manual", "Manuals", "book", "#a05a1d",
              "O&M and instruction manuals, system descriptions, handbooks"),
-    Category("equipment", "Equipment", "⚙",
+    Category("equipment", "Equipment", "cog", "#566a80",
              "Vendor drawings of equipment: outlines, sections, assemblies,\n"
              "data sheets, calculations, spare parts"),
-    Category("electrical", "Electrical", "🔌",
+    Category("electrical", "Electrical", "zap", "#c58208",
              "Single line diagrams, schematics, wiring, cables, switchgear, lighting"),
-    Category("commissioning", "Commissioning & tests", "🧪",
+    Category("commissioning", "Commissioning", "flask", "#bb3f7c",
              "Procedures, tests and records, check lists, inspections"),
-    Category("layout", "Layout & structure", "🏗",
+    Category("layout", "Layout", "building", "#8b5f8f",
              "Layouts, general arrangements, plans, sections, foundations, buildings"),
-    Category("training", "Training", "🎓", "Training material"),
-    Category("other", "Other", "📄", "Documents no rule recognised"),
+    Category("training", "Training", "school", "#2f86a8", "Training material"),
+    Category("other", "Other", "file-text", "#7c8798", "Documents no rule recognised"),
 )
 BY_KEY = {c.key: c for c in CATEGORIES}
 RANK = {c.key: i for i, c in enumerate(CATEGORIES)}

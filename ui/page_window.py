@@ -14,18 +14,15 @@ is as sharp as a line of a letter.
 """
 from __future__ import annotations
 
-import os
 from functools import reduce
 from typing import NamedTuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (
-    QDialog, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-    QMessageBox, QPushButton, QSplitter, QVBoxLayout,
-)
+from PySide6.QtWidgets import (QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QMessageBox, QSplitter)
 
-from core import hit_preview
+from core import hit_preview, long_paths
+from ui import kit
 
 _WIDEST = 2.0           # an A4 page is not blown up past this to fill a wide window
 _ROW_PX = 10            # height on screen a frame may shrink to for all of a row to be seen
@@ -35,11 +32,6 @@ _LEAST, _MOST = 0.1, 12.0
 _REFINE_MS = 250        # after the wheel or the hand stops
 _SLOW_MS = 300          # a page that takes longer is said to be on its way
 _FRAME = QColor(220, 38, 38)
-
-QUIET = "color: #475569;"
-WARN = "color: #92400e; background: #fffbeb; padding: 4px 6px;"
-_WAIT = "color: #64748b;"
-_FAILED = "color: #b91c1c;"
 
 
 class Look(NamedTuple):
@@ -86,7 +78,6 @@ class _View(QGraphicsView):
                             | QPainter.RenderHint.Antialiasing)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)   # one width for all
-        self.setStyleSheet("QGraphicsView { background: #e2e8f0; border: none; }")
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -140,7 +131,7 @@ def _put(item: QGraphicsPixmapItem, shown: hit_preview.Picture) -> float:
     return shown.w / (x1 - x0)
 
 
-class PageWindow(QDialog):
+class PageWindow(kit.Window):
     """The window itself. Whose it is says what to find (_open_on), what is told of the
     page (_say), and may put a list beside it (_beside, _show_beside)."""
     WIDTH = 1200
@@ -148,9 +139,7 @@ class PageWindow(QDialog):
     BACK = "Found page", "Back to the page of the place found"
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-        self.setModal(False)
+        super().__init__("", parent)
         self._seq = 0
         self._look: Look | None = None
         self._waiting = False                    # for a page asked for
@@ -160,7 +149,7 @@ class PageWindow(QDialog):
         self._part_drawn, self._part_at = 1.0, QRectF()     # the part drawn over it, or asked for
 
         self._refine = self._timer(_REFINE_MS, self._draw_part)
-        self._slow = self._timer(_SLOW_MS, lambda: self._tell("Opening the page…", _WAIT))
+        self._slow = self._timer(_SLOW_MS, lambda: self._tell("Opening the page…"))
         self._scene = QGraphicsScene(self)
         self._view = _View()
         self._view.setScene(self._scene)
@@ -173,37 +162,30 @@ class PageWindow(QDialog):
             self._scene.addItem(item)
         self._frames: list = []
 
-        self._lbl_page, self._lbl_place = QLabel(), QLabel()
-        self._btn_prev = self._button("◀", "Previous page (Page Up)", lambda: self._turn(-1), 34)
-        self._btn_next = self._button("▶", "Next page (Page Down)", lambda: self._turn(1), 34)
-        self._btn_before = self._button("◀", "Previous place (Shift+F3)", lambda: self._step(-1), 34)
-        self._btn_after = self._button("▶", "Next place (F3)", lambda: self._step(1), 34)
+        self._lbl_page, self._lbl_place = kit.label(), kit.label()
+        self._btn_prev = kit.button("", "chevron-left", lambda: self._turn(-1), "Previous page (Page Up)", "quiet")
+        self._btn_next = kit.button("", "chevron-right", lambda: self._turn(1), "Next page (Page Down)", "quiet")
+        self._btn_before = kit.button("", "chevron-left", lambda: self._step(-1), "Previous place (Shift+F3)", "quiet")
+        self._btn_after = kit.button("", "chevron-right", lambda: self._step(1), "Next place (F3)", "quiet")
         self._btn_before.setShortcut("Shift+F3")
         self._btn_after.setShortcut("F3")
         self._places = self._btn_before, self._lbl_place, self._btn_after
-        self._btn_back = self._button(*self.BACK, self._to_place)
-        hint = QLabel("Ctrl + wheel to zoom")
-        hint.setStyleSheet("color: #64748b;")
-        self._bar = QHBoxLayout()
-        for w in (self._btn_prev, self._lbl_page, self._btn_next):
-            self._bar.addWidget(w)
-        self._bar.addSpacing(14)
+        self._btn_back = kit.button(self.BACK[0], "arrow-left", self._to_place, self.BACK[1])
+        self._bar = kit.line(self._btn_prev, self._lbl_page, self._btn_next, *self._places, self._btn_back, None,
+                             kit.label("Ctrl + wheel to zoom", "3"),
+                             kit.button("Open file", "folder-open", self._open_file, "Open the whole file in its own program"))
+        self._bar.insertSpacing(3, 14)
         for w in (*self._places, self._btn_back):
-            self._bar.addWidget(w)
             w.hide()
-        self._bar.addStretch(0)
-        self._bar.addWidget(hint)
-        self._bar.addWidget(self._button("Open file", "Open the whole file in its own program",
-                                         self._open_file))
 
-        self._note = QLabel()
-        self._note.setWordWrap(True)
+        self._note = kit.label(wrap=True)
         self._split = QSplitter()
         self._split.setChildrenCollapsible(False)
         self._split.addWidget(self._view)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay = self.col
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(8)
         lay.addLayout(self._bar)
         lay.addWidget(self._note)
         lay.addWidget(self._split, 1)
@@ -218,15 +200,6 @@ class PageWindow(QDialog):
         timer.setInterval(ms)
         timer.timeout.connect(call)
         return timer
-
-    def _button(self, text: str, tip: str, slot, width: int = 0) -> QPushButton:
-        b = QPushButton(text)
-        b.setToolTip(tip)
-        b.setAutoDefault(False)
-        if width:
-            b.setFixedWidth(width)
-        b.clicked.connect(lambda: slot())
-        return b
 
     # ── whose window it is ────────────────────────────────────────────────
     def _file(self) -> str:
@@ -305,7 +278,7 @@ class PageWindow(QDialog):
             self._frame(())
             self._show_beside(None)
             self._name_page()
-            self._tell(f"This page could not be shown: {failed}", _FAILED)
+            self._tell(f"This page could not be shown: {failed}", "red")
             return
         self._look, shown, beside = answer
         self._page, self._pages, self._size = shown.page, shown.pages, shown.size
@@ -342,7 +315,7 @@ class PageWindow(QDialog):
 
     def _open_file(self) -> None:
         try:
-            os.startfile(self._file())  # type: ignore[attr-defined]
+            long_paths.start(self._file())
         except Exception as exc:                # noqa: BLE001
             QMessageBox.warning(self, "Open file", str(exc))
 
@@ -385,10 +358,10 @@ class PageWindow(QDialog):
             w.setVisible(places > 1)
         self._btn_back.setVisible(bool(look) and self._page != self._here().page)
 
-    def _tell(self, text: str, look: str = QUIET) -> None:
+    def _tell(self, text: str, ink: str = "2") -> None:
         self._note.setText(text)
         self._note.setVisible(bool(text))
-        self._note.setStyleSheet(look)
+        kit.set_ink(self._note, ink)
 
     # ── how large it is shown ─────────────────────────────────────────────
     def _opening(self, room: float, size: tuple, rects) -> float:

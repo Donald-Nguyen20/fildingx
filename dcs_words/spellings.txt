@@ -292,7 +292,7 @@ EHC OIL | control oil, hydraulic oil | dầu điều khiển, dầu thủy lực
 BFPT | feed pump turbine, boiler feed pump turbine | tuabin bơm cấp, tuabin lai bơm cấp, tua bin bơm cấp, tuabin phụ
 TBFP, T BFP | turbine driven feed pump, turbine feed pump | bơm cấp tuabin, bơm cấp turbine, bơm cấp hơi, bơm cấp tua bin
 MBFP, M BFP | motor driven feed pump, motor feed pump | bơm cấp điện, bơm cấp động cơ
-BFP | boiler feed pump, feed pump, feedwater pump | bơm cấp, bơm nước cấp
+BFP | boiler feed pump, feed pump, feedwater pump, boiler feed water pump, feed water pump | bơm cấp, bơm nước cấp
 BSTR PP, BSTRP | booster pump | bơm tăng áp
 FW | feed water, feedwater | nước cấp
 MN FW | main feed water, main feedwater | nước cấp chính

@@ -6,6 +6,11 @@ pane: the 🗑 button or closing the app threw it away, and the same question
 cost the same again. Each finished turn is now one row here, in every mode, and
 opening it again costs nothing.
 
+The turns asked one after the other, from one *New question* to the next, are a
+conversation: that is what the list at the left shows, what is opened from it,
+and what a later question goes on with. A turn carries the id of its
+conversation, which is the id of the turn that began it.
+
 Kept with the answer is what it rested on, so that a saved answer can be
 checked rather than trusted:
 
@@ -17,8 +22,8 @@ checked rather than trusted:
 
 Nothing in here is fed back to the model by itself. A saved answer may be wrong,
 and quietly reusing it as a premise would carry the error into every answer after
-it. One the user opens is on the screen and is what the next question carries on
-from (conversation.py): that is asked for, and seen. The diagnosis precedents in
+it. A conversation the user opens is on the screen and is what the next question
+carries on from (conversation.py): that is asked for, and seen. The diagnosis precedents in
 copilot.py remain the only other reuse.
 
 Qt-free on purpose, like web_research.py: rows in, rows out, so it can be
@@ -43,6 +48,7 @@ from ui.claude_assistant import citations
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS turns (
     id          INTEGER PRIMARY KEY,
+    talk        INTEGER,                      -- the conversation: the id of the turn that began it
     asked_at    REAL    NOT NULL,             -- unix time the question was sent
     mode        TEXT    NOT NULL,             -- chat|diagnose|trend|report|quickcard|workpackage|web
     question    TEXT    NOT NULL,
@@ -60,7 +66,6 @@ CREATE TABLE IF NOT EXISTS turns (
     extra       TEXT    NOT NULL DEFAULT '{}',-- per mode: diagnosis, web audit, ...
     search_text TEXT    NOT NULL DEFAULT ''   -- question + answer, casefolded
 );
-CREATE INDEX IF NOT EXISTS idx_turns_asked ON turns(asked_at);
 PRAGMA user_version = 1;
 """
 
@@ -69,15 +74,15 @@ PRAGMA user_version = 1;
 _TOOLS_MAX = 300
 _TOOL_ARG_MAX = 4000
 
+# The conversations kept: the ones asked in last. When one more is begun, the one asked in longest
+# ago goes, with all its answers (the user's choice of 2027-01-01). The .docx files made are not
+# touched.
+KEEP = 20
+
 # Search matches against search_text, the question and answer casefolded by
 # Python when the turn is saved: that is what makes "Bơm" find "BƠM", which
 # SQLite's own LIKE and lower() cannot (they fold ASCII only), and a substring
-# test rather than words is what lets "PAC01" find 10PAC01AP001. Measured on
-# 5,000 synthetic turns of 8 KB: folding at search time, through a Python SQL
-# function, took 0.3-0.4 s a search; the stored column takes 0.10-0.20 s (most
-# of it snippets for the 500 rows a common word returns). Twice the text on
-# disk is the price -- 92 MB at those 5,000 answers.
-LIST_LIMIT = 500
+# test rather than words is what lets "PAC01" find 10PAC01AP001.
 
 _ready: set[str] = set()
 
@@ -95,21 +100,54 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=5)
     if path not in _ready:
         conn.executescript(_SCHEMA)
+        if "talk" not in {column[1] for column in conn.execute("PRAGMA table_info(turns)")}:
+            conn.execute("ALTER TABLE turns ADD COLUMN talk INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_talk ON turns(talk, asked_at)")
         _ready.add(path)
+    _sort_into_talks(conn)
     return conn
 
 
-class Entry(NamedTuple):
-    """One row of the history list: the question, never the answer itself.
+def _session(extra: str) -> str:
+    try:
+        data = json.loads(extra or "{}")
+    except ValueError:
+        return ""
+    return str(data.get("session") or "") if isinstance(data, dict) else ""
 
-    ``snippet`` is set only for a search hit found in the answer and not in the
-    question, so the list can show why the row is there."""
+
+def _sort_into_talks(conn: sqlite3.Connection) -> None:
+    """Give a conversation to the turns that have none: those saved before there were
+    conversations, or since by an older version of the app, which may be running beside this
+    one. A turn goes to the conversation its Claude Code session is in -- what was asked in one
+    session was asked one after the other -- and without a session it stands alone."""
+    if conn.execute("SELECT 1 FROM turns WHERE talk IS NULL LIMIT 1").fetchone() is None:
+        return
+    rows = [(turn, talk, _session(extra)) for turn, talk, extra in
+            conn.execute("SELECT id, talk, extra FROM turns ORDER BY id")]
+    first: dict[str, int] = {}
+    for turn, talk, session in rows:
+        if session:
+            first[session] = min(first.get(session, turn), talk or turn)
+    with conn:
+        conn.executemany("UPDATE turns SET talk = ? WHERE id = ?",
+                         [(first.get(session) or turn, turn) for turn, talk, session in rows if talk is None])
+
+
+class Talk(NamedTuple):
+    """One row of the history list: a conversation, by the question that began it.
+
+    A search sets ``turn``, the first turn that holds the words. ``snippet`` is a line of it,
+    set only when the first question does not show the words itself, so the list can show why
+    the row is there."""
 
     id: int
-    asked_at: float
-    mode: str
+    asked_at: float             # its last question
+    questions: int
+    mode: str                   # the first question's
     question: str
-    status: str
+    status: str                 # how the last one ended
+    turn: int = 0
     snippet: str = ""
 
 
@@ -124,7 +162,8 @@ def _clip(value, limit: int):
 
 
 def save(rec: dict) -> int:
-    """Store one finished turn and return its id.
+    """Store one finished turn and return the id of its conversation: ``rec["talk"]``,
+    or without one, a new conversation that this turn begins. The conversations past KEEP go.
 
     ``rec`` carries the column names above; anything missing takes its
     default. ``cited``, ``tools`` and ``extra`` are given as Python values."""
@@ -152,55 +191,60 @@ def save(rec: dict) -> int:
         _fold(question + "\n" + citations.plain(answer)),
     )
     with closing(_connect()) as conn, conn:
-        cur = conn.execute(
+        turn = conn.execute(
             "INSERT INTO turns (asked_at, mode, question, answer, status, error,"
             " seconds, db_path, db_mtime, dcs_folder, cited, tools, output_path,"
-            " extra, search_text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
-        return int(cur.lastrowid)
+            " extra, search_text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row).lastrowid
+        talk = rec.get("talk") or turn
+        conn.execute("UPDATE turns SET talk = ? WHERE id = ?", (talk, turn))
+        conn.execute("DELETE FROM turns WHERE talk NOT IN (SELECT talk FROM turns GROUP BY talk"
+                     " ORDER BY MAX(asked_at) DESC LIMIT ?)", (KEEP,))
+        return talk
 
 
 def count() -> int:
+    """How many conversations there are."""
     if not os.path.exists(_path()):
         return 0
     with closing(_connect()) as conn:
-        return int(conn.execute("SELECT COUNT(*) FROM turns").fetchone()[0])
+        return conn.execute("SELECT COUNT(DISTINCT talk) FROM turns").fetchone()[0]
 
 
-def list_turns(query: str = "", limit: int = LIST_LIMIT) -> list[Entry]:
-    """Newest first. With a query, the turns holding every one of its words,
-    in the question or anywhere in the answer, case and accents as typed."""
+def list_talks(query: str = "") -> list[Talk]:
+    """The conversations, the one asked in last first. With a query, those with a turn that
+    holds every one of its words, in the question or anywhere in the answer, case and accents
+    as typed."""
     if not os.path.exists(_path()):
         return []
-    terms = [t for t in _fold(query).split() if t]
-    with closing(_connect()) as conn:
-        if not terms:
-            rows = conn.execute(
-                "SELECT id, asked_at, mode, question, status FROM turns"
-                " ORDER BY asked_at DESC LIMIT ?", (limit,)).fetchall()
-            return [Entry(*r) for r in rows]
-        cond = " AND ".join(["instr(search_text, ?) > 0"] * len(terms))
-        rows = conn.execute(
-            f"SELECT id, asked_at, mode, question, status, answer FROM turns"
-            f" WHERE {cond} ORDER BY asked_at DESC LIMIT ?",
-            (*terms, limit)).fetchall()
+    terms = _fold(query).split()
     out = []
-    for tid, asked, mode, question, status, answer in rows:
-        folded_q = _fold(question)
-        missing = [t for t in terms if t not in folded_q]
-        snippet = snippet_for(answer, missing[0]) if missing else ""
-        out.append(Entry(tid, asked, mode, question, status, snippet))
+    with closing(_connect()) as conn:
+        held = " AND ".join(["instr(search_text, ?) > 0"] * len(terms))
+        found = dict(conn.execute(f"SELECT talk, MIN(id) FROM turns WHERE {held} GROUP BY talk", terms)) if terms else {}
+        for talk, asked, questions, first, last in conn.execute(
+                "SELECT talk, MAX(asked_at), COUNT(*), MIN(id), MAX(id) FROM turns GROUP BY talk ORDER BY 2 DESC"):
+            if terms and talk not in found:
+                continue
+            mode, question = conn.execute("SELECT mode, question FROM turns WHERE id = ?", (first,)).fetchone()
+            status = conn.execute("SELECT status FROM turns WHERE id = ?", (last,)).fetchone()[0]
+            turn = found.get(talk, 0)
+            out.append(Talk(talk, asked, questions, mode, question, status, turn,
+                            _why_found(conn, turn, turn == first, terms) if turn else ""))
     return out
 
 
-def load(turn_id: int) -> dict | None:
-    """The whole turn, with its JSON columns decoded."""
-    if not os.path.exists(_path()):
-        return None
-    with closing(_connect()) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
-    if row is None:
-        return None
+def _why_found(conn: sqlite3.Connection, turn: int, is_first: bool, terms: list[str]) -> str:
+    """A line of the turn a search found; none when it is the first and its question, which the
+    list shows, holds the words."""
+    question, answer = conn.execute("SELECT question, answer FROM turns WHERE id = ?", (turn,)).fetchone()
+    missing = [t for t in terms if t not in _fold(question)]
+    if missing:
+        return snippet_for(answer, missing[0])
+    return "" if is_first else snippet_for(question, terms[0])
+
+
+def _decoded(row: sqlite3.Row) -> dict:
+    """A whole turn, with its JSON columns decoded."""
     rec = dict(row)
     for key, empty in (("cited", []), ("tools", []), ("extra", {})):
         try:
@@ -208,6 +252,24 @@ def load(turn_id: int) -> dict | None:
         except ValueError:
             rec[key] = empty
     return rec
+
+
+def _load(where: str, value: int) -> list[dict]:
+    if not os.path.exists(_path()):
+        return []
+    with closing(_connect()) as conn:
+        conn.row_factory = sqlite3.Row
+        return [_decoded(row) for row in conn.execute(f"SELECT * FROM turns WHERE {where} = ? ORDER BY id", (value,))]
+
+
+def load(turn: int) -> dict | None:
+    """One turn, None when it is no longer there."""
+    return next(iter(_load("id", turn)), None)
+
+
+def load_talk(talk: int) -> list[dict]:
+    """The turns of a conversation, in the order they were asked."""
+    return _load("talk", talk)
 
 
 def last_of_session(session: str) -> int:
@@ -221,9 +283,9 @@ def last_of_session(session: str) -> int:
     return row[0] if row else 0
 
 
-def delete(turn_id: int) -> None:
+def delete_talk(talk: int) -> None:
     with closing(_connect()) as conn, conn:
-        conn.execute("DELETE FROM turns WHERE id = ?", (turn_id,))
+        conn.execute("DELETE FROM turns WHERE talk = ?", (talk,))
 
 
 def delete_all() -> None:

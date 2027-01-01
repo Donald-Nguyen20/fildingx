@@ -7,13 +7,13 @@ button keeps nothing.
 """
 from __future__ import annotations
 
-import html
 import os
 
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QTextBrowser,
-                               QVBoxLayout)
+from PySide6.QtCore import Qt
 
+from ui import kit, themes
 from ui.claude_assistant.file_edit import Change
+from ui.paper import Marked, esc, grid, muted
 
 _SHOWN = 400            # rows; past this nobody reads them, and Qt lays out slowly
 _AROUND = 90            # characters kept on each side of the words that differ
@@ -36,69 +36,47 @@ def _marked(change: Change) -> tuple[str, str]:
             before = "…" + before[-_AROUND:]
         if len(after) > _AROUND:
             after = after[:_AROUND] + "…"
-        mid = f'<span style="{style}">{html.escape(mid)}</span>' if mid else ""
-        return (html.escape(before) + mid + html.escape(after)).replace("\n", "<br>")
+        mid = f'<span style="{style}">{esc(mid)}</span>' if mid else ""
+        return (esc(before) + mid + esc(after)).replace("\n", "<br>")
 
-    gone = "background-color:#fee2e2;color:#991b1b;text-decoration:line-through"
-    return show(old, gone), show(new, "background-color:#dcfce7;color:#166534")
+    c = themes.now()
+    return (show(old, f"background-color:{c.red_bg};color:{c.red};text-decoration:line-through"),
+            show(new, f"background-color:{c.green_bg};color:{c.green}"))
 
 
 def changes_html(changes: list[Change]) -> str:
-    empty = '<span style="color:#94a3b8">(empty)</span>'
-    rows = []
-    for change in changes[:_SHOWN]:
+    c, empty = themes.now(), muted("(empty)")
+    lines = [f'<td width="{wide}%" style="color:{c.ink2};font-weight:600">{name}</td>'
+             for name, wide in (("Where", 22), ("Now", 39), ("After", 39))]
+    rows = ["".join(lines)]
+    for i, change in enumerate(changes[:_SHOWN], 1):
         old, new = _marked(change)
-        rows.append(f'<tr><td width="22%" style="color:#475569">{html.escape(change.where)}</td>'
-                    f'<td width="39%">{old or empty}</td><td width="39%">{new or empty}</td></tr>')
+        under = f";border-bottom:1px solid {c.line2}" if i < len(changes) else ""
+        rows.append("".join(f'<td style="color:{ink}{under}">{text}</td>' for ink, text in (
+            (c.ink2, esc(change.where)), (c.ink, old or empty), (c.ink, new or empty))))
     if len(changes) > _SHOWN:
-        rows.append(f'<tr><td colspan="3" style="color:#b45309">… and {len(changes) - _SHOWN} '
-                    'more changes, not listed here</td></tr>')
-    return ('<table width="100%" cellspacing="0" cellpadding="6" border="1" '
-            'style="border-collapse:collapse;border-color:#e2e8f0">'
-            '<tr bgcolor="#f1f5f9"><td><b>Where</b></td><td><b>Now</b></td>'
-            '<td><b>After</b></td></tr>' + "".join(rows) + "</table>")
+        rows.append(f'<td colspan="3" style="color:{c.amber}">… and {len(changes) - _SHOWN} more changes, not listed here</td>')
+    return grid("".join(f"<tr>{row}</tr>" for row in rows), c.soft)
 
 
-class EditDialog(QDialog):
+class EditDialog(kit.Window):
     def __init__(self, parent, source: str, changes: list[Change], notes: list[str]):
-        super().__init__(parent)
-        name = os.path.basename(source)
-        self.setWindowTitle(f"Review the changes — {name}")
-        self.resize(900, 560)
-        self.setStyleSheet("QDialog{background:#ffffff}")
-        lay = QVBoxLayout(self)
-        lay.setSpacing(8)
-
-        n = len(changes)
-        head = QLabel(f"<b>{n} change{'' if n == 1 else 's'} to {html.escape(name)}</b><br>"
-                      '<span style="color:#475569">Nothing has been written yet. Saving makes '
-                      "a changed copy in the reports folder; the original stays as it is."
-                      "</span>")
-        head.setWordWrap(True)
-        lay.addWidget(head)
-
-        self.view = QTextBrowser()
-        self.view.setStyleSheet("QTextBrowser{background:#ffffff;color:#1e293b;"
-                                "border:1px solid #e2e8f0;border-radius:6px}")
+        name, n = os.path.basename(source), len(changes)
+        super().__init__(f"Review the changes: {name}", parent)
+        self.resize(960, 620)
+        self.view = Marked()
+        self.view.document().setDocumentMargin(8)
         self.view.setHtml(changes_html(changes))
-        lay.addWidget(self.view, 1)
-
+        sheet = kit.Card(margins=(8, 6, 6, 6))
+        sheet.col.addWidget(self.view)
+        self.col.addWidget(kit.label(f"{n} change{'' if n == 1 else 's'} to {name}", "title", wrap=True))
+        self.col.addWidget(kit.label("Nothing has been written yet. Saving makes a changed copy in the reports folder; "
+                                     "the original stays as it is.", "2", wrap=True))
+        self.col.addWidget(sheet, 1)
         if notes:
-            box = QLabel("<b>Check:</b><br>" + "<br>".join("• " + html.escape(t) for t in notes))
-            box.setWordWrap(True)
-            box.setStyleSheet("color:#b45309;font-size:12px")
-            lay.addWidget(box)
-
-        row = QHBoxLayout()
-        row.addStretch()
-        no, yes = QPushButton("Don't save"), QPushButton("Save changed copy")
-        no.clicked.connect(self.reject)
-        yes.clicked.connect(self.accept)
-        yes.setStyleSheet("QPushButton{background:#16a34a;color:#ffffff;border:none;"
-                          "border-radius:6px;padding:7px 16px;font-weight:600}"
-                          "QPushButton:hover{background:#15803d}")
-        # It may open while the user is typing: Enter answers neither way.
-        for b in (no, yes):
-            b.setAutoDefault(False)
-            row.addWidget(b)
-        lay.addLayout(row)
+            check = kit.label("Check:\n" + "\n".join(f"•  {note}" for note in notes), "amber", wrap=True)
+            check.setTextFormat(Qt.PlainText)
+            self.col.addWidget(check)
+        # It may open while the user is typing: Enter answers neither way (kit.button).
+        self.col.addLayout(kit.line(None, kit.button("Don't save", slot=self.reject),
+                                    kit.button("Save changed copy", "check", self.accept, kind="primary")))

@@ -1,4 +1,4 @@
-"""ui/logic_panel.py — the DCS logic in DB Search's Properties panel, out of the logic table.
+"""ui/logic_panel.py — the DCS logic on the cards beside DB Search's list, out of the logic table.
 
 Of a motor, a valve or a breaker: what stops it, keeps it from starting and starts it by
 itself. Of a signal: what makes it 1, and what it brings about. Under either "What if…":
@@ -6,33 +6,33 @@ some things supposed together, what follows from them for certain, and what foll
 the devices have done as they were told.
 
 A name is a link: the panel goes on to that signal, and the logic sheet window
-(ui/logic_sheet.py) goes along when it is open; "logic", and the sheet beside a name, open
-that window and leave the panel where it is. The answers are the table's (core/logic_table.py, worded in core/logic_words.py),
-worked out off the UI thread, one at a time. A folder whose table is not made yet gives no
-View, and the panel shows what it did before there were any (core/tag_dcs.py).
+(ui/logic_sheet.py) goes along when it is open; a sheet opens that window and leaves the
+panel where it is. The answers are the table's (core/logic_table.py, worded in
+core/logic_words.py), worked out off the UI thread, one at a time. A folder whose table is
+not made yet gives no View, and the panel shows what core/tag_dcs.py reads.
 """
 from __future__ import annotations
 
-import html
 import re
 from typing import NamedTuple
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (QFrame, QHeaderView, QInputDialog, QLineEdit, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout)
 
 from core.logic_devices import STATES
 from core.logic_lookup import Device
-from core.logic_words import (ALL_TOGETHER, ANY_ONE, DOES, EXPECTED, PARTLY, Card, Words, asking, figure, once, opened,
-                              places)
+from core.logic_words import (ALL_TOGETHER, ANY_ONE, DOES, EXPECTED, LIMIT, PARTLY, Card, Words, asking, figure, once,
+                              opened, places)
+from core.workers import Job
+from ui import themes
+from ui.paper import chip, esc, muted, picture, rows as rows_html
 
 _SHOWN = 6                           # lines of a list before "12 more"
-_SHEETS = 4                          # sheets told after a line
-_MUTED = "#8A94A3"
-_CHIP = "background-color:#E2E8F0; color:#0F172A"
-_IN_CHIP = "color:#0F172A; text-decoration:none"
-_BADGE = {1: "background-color:#15803D; color:#FFFFFF", 0: "background-color:#CBD5E1; color:#334155"}
+_SHEETS = 3                          # sheets told after a line
+_BRACKET, _BADGES = 52, 30           # pixels before the lines, for a bracket and for a 1 or 0
+_TOGETHER = {ANY_ONE: "OR", ALL_TOGETHER: "AND"}
 _AT = re.compile(r"\s*(?:->|→|>)\s*")
 
 _LIMITS = 12                         # limits told where a figure is asked for
@@ -143,86 +143,99 @@ class View:
         return out, assumes, list(filter(None, (
             self.words.read_by(fact.thing, come) for fact in signals if not table.signal(fact.thing).logic)))
 
-    # ── as HTML ──
-    def html(self) -> str:
-        out = []
-        for i, card in enumerate(self.cards):
-            where = card.sheet
-            if self.signal >= 0:
-                out.append(f"<h3 style='margin-bottom:0'>{esc(card.title)}</h3>")
-            elif self.devices:
-                where = " · ".join(filter(None, (card.title, card.sheet)))
-            link = (f" &nbsp;<a href='logic:draw:{self.signal}' title='Draw its logic'>logic</a>"
-                    if self.signal >= 0 else "")
-            out.append(f"<p style='margin-top:2px'>{muted(where)}{link}</p>")
-            for k, group in enumerate(card.groups):
-                out.append(self._group(f"{i}.{k}", group, card))
-        return "".join(out) + self._what_if()
+    # ── as HTML (ui/paper.py paints the brackets and the chips) ──
+    def groups_html(self) -> str:
+        return "".join(self._group(f"{i}.{k}", group, card)
+                       for i, card in enumerate(self.cards) for k, group in enumerate(card.groups))
 
     def _group(self, key: str, group, card: Card) -> str:
-        how = group.how.replace(ANY_ONE, "any one line").replace(ALL_TOGETHER, "all lines together")
-        link = (f"<a href='logic:draw:{group.signal}' title='Draw the logic'>logic</a>"
-                if self.devices and group.signal >= 0 else "")
-        return (f"<table width='100%' cellspacing='0' cellpadding='0' style='margin-top:8px'><tr><td><b>{esc(group.title)}</b> "
-                f"{muted(how if len(group.rows) > 1 else '')}</td><td align='right'>{link}</td></tr></table>"
-                + self._rows(key, group.rows, card.sheet))
+        c, (name, ink) = themes.now(), _look(group.title)
+        ink = getattr(c, ink)
+        how, _, lasting = group.how.partition(", ")
+        link = ""
+        if self.devices and group.signal >= 0:
+            sheet = self.words.table.signal(group.signal).sheet
+            link = f"<a href='logic:draw:{group.signal}' title='Open the logic sheet'>{esc(sheet)}</a>"
+        return (f"<table width='100%' cellspacing='0' cellpadding='0' style='margin-top:14px; margin-bottom:3px'><tr>"
+                f"<td width='28'>{picture(name, ink)}</td><td><span style='font-size:14px; font-weight:600'>{esc(group.title)}</span>"
+                f"{' &nbsp;' + chip(lasting, c.amber, c.amber_bg) if lasting else ''}</td><td align='right'>{link}</td></tr></table>"
+                + self._rows(key, group.rows, card.sheet, _TOGETHER.get(how, how.replace(" of ", "/")), ink))
 
-    def _rows(self, key: str, rows: tuple, home: str) -> str:
+    def _rows(self, key: str, rows: tuple, home: str, word: str = "", ink: str = "") -> str:
         whole = key in self.whole or len(rows) <= _SHOWN + 1
-        lines = [f"<tr><td width='18' valign='top' style='white-space:nowrap'>{badge(row.value)}</td>"
-                 f"<td>{self._row(row, home)}</td></tr>"
-                 for row in (rows if whole else rows[:_SHOWN])]
+        lines = []
+        for row in rows if whole else rows[:_SHOWN]:
+            said, sheets = row_html(self.words.table, row, home, "logic:sig:{}".format, "logic:draw:{}".format)
+            lines.append((badge(row.value), f"<td>{said}</td><td align='right' style='white-space:nowrap'>{sheets}</td>"))
         if not whole:
-            lines.append(f"<tr><td></td><td><a href='logic:whole:{key}'>{len(rows) - _SHOWN} more</a></td></tr>")
-        return "<table width='100%' cellspacing='0' cellpadding='2'>" + "".join(lines) + "</table>"
+            lines.append(("", f"<td><a href='logic:whole:{key}'>{len(rows) - _SHOWN} more</a></td><td></td>"))
+        told = any(row.value is not None for row in rows)
+        return rows_html(lines, _BADGES if told else _BRACKET, word if len(lines) > 1 else "", ink)
 
-    def _row(self, row, home: str) -> str:
-        return row_html(self.words.table, row, home, "logic:sig:{}".format, "logic:draw:{}".format)
-
-    def _what_if(self) -> str:
-        chips = []
+    def what_if_html(self) -> str:
+        c, chips = themes.now(), []
         for i, fact in enumerate(self.facts):
-            name = esc(fact.name)
-            name = name.replace(" ", "&nbsp;") if len(fact.name) < 34 else name
-            chips.append(f"<span style='{_CHIP}'>&nbsp;{name}&nbsp;<a href='logic:flip:{i}' title='Click to change it' "
-                         f"style='{_IN_CHIP}'><b>{esc(_value(fact))}</b></a>&nbsp;&nbsp;<a href='logic:drop:{i}' "
-                         f"title='Take it out' style='{_IN_CHIP}'>✕</a>&nbsp;</span>")
+            chips.append(chip(fact.name, c.ink, c.soft, (
+                f"&nbsp;&nbsp;<a href='logic:flip:{i}' title='Click to change it'><b>{esc(_value(fact))}</b></a>&nbsp;&nbsp;"
+                f"<a href='logic:drop:{i}' title='Take it out'>✕</a>")))
         taken = [fact.thing for fact in self.facts]
-        chips += [f"<a href='logic:offer:{i}' style='text-decoration:none'>+&nbsp;{esc(fact.name)} {esc(_value(fact))}</a>"
+        chips += [f"<a href='logic:offer:{i}'>+&nbsp;{esc(fact.name)} {esc(_value(fact))}</a>"
                   for i, fact in enumerate(self.offers) if fact.thing not in taken]
-        chips.append("<a href='logic:add' style='text-decoration:none'>+&nbsp;add&nbsp;signal</a>")
-        out = ["<p style='margin-top:14px; margin-bottom:4px'><b>What if…</b></p><p style='margin-top:0'>"
-               + " &nbsp; ".join(chips) + "</p>"]
-        out += [f"<p style='margin-top:2px'>{muted('Read so by ' + names + '.')}</p>" for names in self.read_by]
+        chips.append("<a href='logic:add'>+&nbsp;add&nbsp;signal</a>")
+        out = [f"<p style='margin:0; line-height:160%'>{' &nbsp; '.join(chips)}</p>"]
+        out += [f"<p style='margin:4px 0 0 0'>{muted('Read so by ' + names + '.')}</p>" for names in self.read_by]
         for i, (heading, rows) in enumerate(self.then):
-            out.append(f"<p style='margin-top:8px; margin-bottom:0'><b>{esc(heading)}</b>"
+            out.append(f"<p style='margin:10px 0 2px 0'><span style='font-weight:600'>{esc(heading)}</span>"
                        + ("" if rows else " " + muted("nothing for certain that has a name")) + "</p>"
                        + (self._rows(f"then{self.asked}.{i}", rows, self.cards[0].sheet) if rows else ""))
         if self.assumes:
-            out.append(f"<p>{muted('Each device is taken to do as it is told.')}</p>")
+            out.append(f"<p style='margin:8px 0 0 0'>{muted('Each device is taken to do as it is told.')}</p>")
         return "".join(out)
 
 
-def row_html(table, row, home: str, name_href, sheet_href, look: str = "") -> str:
-    """A row of core/logic_words.py: its names and its sheets as links, which the two functions
-    give for a signal's number; `look` is more style for the names. `home` is the sheet of the
-    thing it is about: a sheet of the same controller is told by its number."""
-    said, at = [], {}
-    for bit in row.bits:
+def _look(title: str) -> tuple:
+    """The picture of a list and its colour in the palette, by what the list is of."""
+    if "annot" in title or "Waits" in title or "Locked" in title:
+        return "lock", "amber"
+    if "stop" in title.lower() or "close" in title.lower() and "until" not in title:
+        return "octagon-x", "red"
+    if "start" in title.lower() or "open" in title.lower():
+        return "play", "green"
+    if title.startswith(("Limits", "Curves")):
+        return "gauge", "amber"
+    return ("arrow-right" if title.startswith(("When it is", "Goes into")) else "gate"), "accent"
+
+
+def row_html(table, row, home: str, name_href, sheet_href) -> tuple:
+    """(what a row of core/logic_words.py says, its sheets): its names and its sheets as links,
+    which the two functions give for a signal's number. `home` is the sheet of the thing it is
+    about: a sheet of the same controller is told by its number."""
+    c, said, at = themes.now(), [], {}
+    for i, bit in enumerate(row.bits):
         if bit.signal >= 0:
             sheet = table.signal(bit.signal).sheet
             at.setdefault(sheet, bit.signal)
-            said.append(f"<a href='{name_href(bit.signal)}' title='{esc(sheet)}' style='text-decoration:none;{look}'>"
-                        f"{esc(bit.text)}</a>")
-        elif bit.note:                          # "CONDR HTWL LVL A ≤ -480 mm", "CEP A F-STP: stops CEP A"
-            said.append((":" if bit.note == DOES else "") + esc(bit.text))
+            said.append(f"<a href='{name_href(bit.signal)}' title='{esc(sheet)}'>{esc(bit.text)}</a>")
+        elif bit.note == DOES:                  # "CEP A F-STP: stops CEP A"
+            said.append(":" + esc(bit.text))
+        elif bit.note == LIMIT:                 # "CONDR HTWL LVL A ≤ -480 mm"
+            said.append(" " + chip(bit.text.strip(), c.amber, c.amber_bg))
+        elif bit.text.startswith(", ") and i and i == len(row.bits) - 1:       # ", for 5 s", ", for 5 s)"
+            held = bit.text[2:].rstrip(")")
+            said.append(" " + chip(held, c.amber, c.amber_bg) + bit.text[2 + len(held):])
         else:
-            said.append(re.sub(r"\b(AND|OR|NOT)\b", r"<b>\1</b>", esc(bit.text)))
-    controller = home.rpartition(" ")[0] + " "
-    sheets = [f"<a href='{sheet_href(at[sheet])}' title='Draw its logic' style='color:{_MUTED}; "
-              f"text-decoration:none'>{esc(text)}</a>" if sheet in at else muted(text)
-              for sheet, text in zip(row.sheets[:_SHEETS], _short(row.sheets[:_SHEETS], controller))]
-    return "".join(said) + " &nbsp;" + muted(", ").join(sheets) + (muted(", …") if len(row.sheets) > _SHEETS else "")
+            said.append(re.sub(r"\b(AND|OR|NOT)\b", rf"<span style='color:{c.ink3}; font-size:11px; font-weight:600'>\1</span>",
+                               esc(bit.text)))
+    sheets = [f"<a href='{sheet_href(at[sheet])}' title='Open the logic sheet' style='color:{c.ink3}'>{esc(text)}</a>"
+              if sheet in at else muted(text)
+              for sheet, text in zip(row.sheets[:_SHEETS], _short(row.sheets[:_SHEETS], _home(home)))]
+    more = f"<span title='{esc(places(row.sheets[_SHEETS:]))}' style='color:{c.ink3}'>, …</span>" if len(row.sheets) > _SHEETS else ""
+    return "".join(said), muted(", ").join(sheets) + more
+
+
+def _home(sheet: str) -> str:
+    """The controller of a sheet, "TSQ_A " of "TSQ_A 155-17"."""
+    return sheet.rpartition(" ")[0] + " "
 
 
 def _value(fact: Fact) -> str:
@@ -239,35 +252,11 @@ def _short(sheets: tuple, controller: str) -> list:
 
 
 def badge(value) -> str:
-    if type(value) is int and value in _BADGE:
-        return f"<span style='{_BADGE[value]}'>&nbsp;{value}&nbsp;</span>"
-    return muted("•")
-
-
-def esc(text: str) -> str:
-    return html.escape(str(text), quote=True)
-
-
-def muted(text: str) -> str:
-    return f"<span style='color:{_MUTED}'>{esc(text)}</span>" if text else ""
-
-
-class _Question(QThread):
-    """One question to the table, off the UI thread."""
-    done = Signal(object, object, str)          # what it was about, the answer, what went wrong
-
-    def __init__(self, about, ask):
-        super().__init__()
-        self._about, self._ask = about, ask
-
-    def run(self):
-        try:
-            with asking:
-                answer = self._ask()
-        except Exception as e:                  # noqa: BLE001 -- the panel says it
-            self.done.emit(self._about, None, f"{type(e).__name__}: {e}")
-        else:
-            self.done.emit(self._about, answer, "")
+    """What a signal is set to, 1 in green; a dot for anything but 1 and 0."""
+    c = themes.now()
+    if type(value) is int and value in (0, 1):
+        return chip(str(value), *((c.green, c.green_bg) if value else (c.ink2, c.line2)))
+    return "" if value is None else muted("•")
 
 
 class LogicPanel(QObject):
@@ -276,11 +265,19 @@ class LogicPanel(QObject):
     draw = Signal(object, str, bool)            # a signal's logic is to be drawn (logic_lookup.Signal), its name,
                                                 # and whether that was asked for, or it only goes along
 
-    def __init__(self, window, start_job):
+    def __init__(self, window):
         super().__init__(window)
-        self._window, self._start = window, start_job
+        self._window = window
         self.trail: list = []                   # [View]; the last is shown, over the tag's own card
         self._seq = 0
+
+    @staticmethod
+    def _ask(about, question, slot) -> None:
+        """Put one question to the table, off the UI thread."""
+        def alone():
+            with asking:
+                return question()
+        Job.begin(about, alone, slot)
 
     def clear(self) -> None:
         self._seq += 1
@@ -294,7 +291,7 @@ class LogicPanel(QObject):
             signal = words.table.at(file, sheet, net) if words else None
             return None if signal is None else _signal_view(words, signal)
         self._seq += 1
-        self._start(_Question((self._seq, True), ask), self._on_view)
+        self._ask((self._seq, True), ask, self._on_view)
 
     def _draw(self, words: Words, signal: int, asked: bool = False) -> None:
         self.draw.emit(words.table.signal(signal), words.name(signal), asked)
@@ -304,7 +301,7 @@ class LogicPanel(QObject):
         if self.trail and self.trail[-1].signal == signal:
             return
         self._seq += 1
-        self._start(_Question((self._seq, False), lambda: _signal_view(words, signal)), self._on_view)
+        self._ask((self._seq, False), lambda: _signal_view(words, signal), self._on_view)
 
     def _on_view(self, about: tuple, view, _error: str) -> None:
         seq, alone = about
@@ -331,7 +328,7 @@ class LogicPanel(QObject):
     # ── what if ──
     def _work_out(self, view: View) -> None:
         view.asked += 1
-        self._start(_Question((view, view.asked), view.work_out), self._on_worked_out)
+        self._ask((view, view.asked), view.work_out, self._on_worked_out)
 
     def _on_worked_out(self, about: tuple, answer, error: str) -> None:
         view, asked = about

@@ -12,8 +12,9 @@ document answers are never handed to it, because what it is given it may type
 into a search engine. The other way is harmless and useful, so web answers given
 since the last document question are handed on with the next, as text.
 
-The conversation is what is on screen: clearing the chat ends it, and a saved
-answer opened from the history is carried on from by the next question.
+The conversation is what is on screen: clearing the chat ends it, and one
+opened from the list at the left (history.py) is gone on with by the next
+question, which is kept in it.
 
 Qt-free.
 """

@@ -12,9 +12,9 @@ margins and sizes, which cannot be restyled without walking the document
 afterwards. A small converter over the subset Claude actually emits costs less
 than fighting that, and it lets document codes become clickable in the same pass.
 
-Qt's rich text is a subset of HTML 4: no flexbox, no border-radius, no
-box-shadow. Anything that looks like a padded, tinted block here is a one-row
-table with a coloured cell for the left rule -- that is the only way Qt draws it.
+What Qt's rich text cannot draw, round corners first of all, is painted under it by the
+chat (ui/chat.py, ui/paper.py): chip() and grid() mark where. The colours are those of
+the palette in use when an answer is written; the chat turns them when it changes.
 """
 from __future__ import annotations
 
@@ -22,40 +22,12 @@ import html
 import re
 from dataclasses import dataclass
 
+from ui import themes
 from ui.claude_assistant import answer_check, citations
+from ui.paper import chip, grid, muted, picture
 
-# Body text and the greys around it. Kept next to the palette the chat pane is
-# styled with (#f8fafc ground, #1e293b text) so the two cannot drift apart.
-_TEXT = "#1e293b"
-_STRONG = "#0f172a"
-_QUOTE_BG = "#eef4fb"
-_QUOTE_RULE = "#7c9fc4"
-_QUOTE_TEXT = "#334155"
-_TABLE_BORDER = "#dbe4ee"
-_TABLE_HEAD_BG = "#eef4fb"
-_TABLE_ROW_BG = "#ffffff"
-_TABLE_ALT_BG = "#f8fafc"
-_CODE_BG = "#eef2f7"
-_CODE_TEXT = "#9d174d"
-_USER_BG = "#eef2ff"
-_USER_RULE = "#6366f1"
-_USER_TEXT = "#3730a3"
-_TOOL_BG = "#f4f1ea"
-_TOOL_TEXT = "#8a6d3b"
-# The orange of a cited document, deep enough to clear 4.5:1 on this white page.
-_DOC_LINK = "#c2410c"
-# A link out to the web is a different kind of thing from a document in this
-# plant's database, so it does not borrow the orange: blue and underlined, the
-# way a browser draws one.
-_WEB_LINK = "#2563eb"
-
-# Heading level → (size, colour). Levels past 4 fall back to the smallest.
-_HEADINGS = {
-    1: ("18px", _STRONG),
-    2: ("16px", _STRONG),
-    3: ("14px", "#1e3a5f"),
-    4: ("13px", "#334155"),
-}
+# How large a heading is, by its level; those past the fourth are as the fourth.
+_HEADINGS = {1: 20, 2: 18, 3: 16, 4: 15}
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 # An item of a list: its number, none for a bullet, and its text.
@@ -72,13 +44,6 @@ _BR_RE = re.compile(r"\s*&lt;br\s*/?&gt;\s*", re.IGNORECASE)
 DOC_LINK_SCHEME = citations.SCHEME
 # With no DB, and in a web answer, a document code is only text.
 _NO_DB = citations.DocIndex()
-# A figure not found on the page it cites, and one only to compare by eye: this is
-# the text's own colour with a line under it, for it is most often right.
-_DOUBT = "#b45309"
-_DOUBT_BG = "#fef3c7"
-_FAINT = "#475569"
-_QUIET = "#64748b"
-
 # Web research answers carry their sources as markdown links or as bare URLs.
 # Both become real anchors; the widget hands an http(s) target to the browser.
 _MD_LINK_RE = re.compile(r"\[([^\]\n]{1,300})\]\((https?://[^)\s]+)\)")
@@ -105,9 +70,10 @@ def _shorten_url(url: str, limit: int = 64) -> str:
 
 
 def _web_link_html(label: str, url: str) -> str:
+    """A link out of the app, underlined as a browser does; a document's is not."""
     text = _esc(label.strip() or _shorten_url(url))
     return (f'<a href="{html.escape(url, quote=True)}" '
-            f'style="color:{_WEB_LINK};text-decoration:underline">{text}</a>')
+            f'style="color:{themes.now().accent};text-decoration:underline">{text}</a>')
 
 
 def _inline(text: str, cites: citations.Reader, context: str = "") -> str:
@@ -149,19 +115,13 @@ def _marks(text: str, cites: list) -> str:
     out = _MD_LINK_RE.sub(_stash_md_link, out)
     out = _BARE_URL_RE.sub(_stash_bare_url, out)
     out = _BR_RE.sub("<br>", _esc(out))
-    out = re.sub(r"\*\*(.+?)\*\*", rf'<b style="color:{_STRONG}">\1</b>', out)
-    out = re.sub(r"__(.+?)__", rf'<b style="color:{_STRONG}">\1</b>', out)
+    out = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: f"<b>{m[1] or m[2]}</b>", out)
     # Single ``*`` only when it is not part of a ``**`` pair and not mid-word,
     # so ``a*b`` and a stray asterisk are left alone.
     out = re.sub(r"(?<![\*\w])\*([^*\n]+?)\*(?!\*)", r"<i>\1</i>", out)
 
     for i, code in enumerate(spans):
-        out = out.replace(
-            f"\x00{i}\x00",
-            f'<span style="background:{_CODE_BG};color:{_CODE_TEXT}">'
-            f"&nbsp;{_esc(code)}&nbsp;</span>",
-        )
-
+        out = out.replace(f"\x00{i}\x00", chip(code, themes.now().ink2, themes.now().line2))
     for i, (label, url) in enumerate(links):
         out = out.replace(f"\x01{i}\x01", _web_link_html(label, url))
     for i, (shown, cite) in enumerate(cites):
@@ -174,14 +134,16 @@ def _doc_link_html(shown: str, cite: citations.Cite | None) -> str:
     if cite is None:
         return _esc(shown)
     return (f'<a href="{html.escape(citations.href(cite), quote=True)}" '
-            f'style="color:{_DOC_LINK};text-decoration:none">{_esc(shown)}</a>')
+            f'style="color:{themes.now().accent};text-decoration:none">{_esc(shown)}</a>')
 
 
 def _check_link(mark: dict, shown: str) -> str:
-    """A figure or a tag the check marked, as a link to the page it was sought on.
-    shown is HTML already."""
-    look = (f"color:{_FAINT}" if answer_check.faint(mark)
-            else f"color:{_DOUBT};background:{_DOUBT_BG};font-weight:600")
+    """A figure or a tag the check marked, as a link to the page it was sought on: one not
+    found there in amber, one only to compare by eye in the text's own colour, for it is
+    most often right. shown is HTML already."""
+    c = themes.now()
+    look = (f"color:{c.ink2}" if answer_check.faint(mark)
+            else f"color:{c.amber};background:{c.amber_bg};font-weight:600")
     return (f'<a href="{html.escape(mark["href"], quote=True)}" '
             f'title="{html.escape(answer_check.why(mark), quote=True)}" '
             f'style="{look};text-decoration:underline">{shown}</a>')
@@ -192,6 +154,7 @@ def check_html(checked: dict | None) -> str:
     cites. It never says "correct": a figure on the page may still be misread."""
     if not checked:
         return ""
+    c = themes.now()
     ok, nopage, marks = checked["ok"], checked["nopage"], checked["marks"]
     lost = [m for m in marks if m["why"] == "missing"]
     tags = [m for m in marks if m["why"] == "tag"]
@@ -204,19 +167,17 @@ def check_html(checked: dict | None) -> str:
 
     parts = []
     if lost:
-        parts.append(f'<span style="color:{_DOUBT}">not found on the page cited: </span>'
-                     + listed(lost))
+        parts.append(f'<span style="color:{c.amber}">not found on the page cited: </span>' + listed(lost))
     if tags:
-        parts.append(f'<span style="color:{_DOUBT}">tag not in the index: </span>' + listed(tags))
+        parts.append(f'<span style="color:{c.amber}">tag not in the index: </span>' + listed(tags))
     if ok:
         parts.append(f"{ok} figure{'s' if ok > 1 else ''} found on the pages cited")
     if faint:
         parts.append(f"{faint} underlined to compare by eye")
     if nopage:
         parts.append(f"{nopage} with no page to check")
-    sign = "⚠" if lost or tags else "✓" if ok else "·"
-    return (f'<p style="color:{_QUIET};font-size:11px;margin:8px 0 0 0">{sign} '
-            + " · ".join(parts) + "</p>")
+    sign = ("warning", "amber") if lost or tags else ("check", "green") if ok else ("search", "3")
+    return note_html(" · ".join(parts), "3", *sign)
 
 
 def _link_doc_codes(text: str, index: citations.DocIndex) -> str:
@@ -234,8 +195,20 @@ def _is_separator(cells: list[str]) -> bool:
     return bool(cells) and all(_SEP_CELL_RE.match(c) for c in cells)
 
 
+def tables(md: str) -> list[list[list[str]]]:
+    """The pipe tables of an answer, each as its rows of cells, the head first."""
+    found, block = [], []
+    for line in [*md.splitlines(), ""]:
+        if line.lstrip().startswith("|"):
+            block.append(_split_row(line))
+        elif block:
+            found.append([cells for cells in block if not _is_separator(cells)])
+            block = []
+    return [rows for rows in found if len(rows) > 1]
+
+
 def _render_table(rows: list[str], reader: citations.Reader) -> str:
-    """A pipe table as a real bordered table.
+    """A pipe table as a table.
 
     The header row is whatever precedes the ``|---|`` separator; a table without
     one is rendered as all body, which is what a reader would take it for.
@@ -259,33 +232,17 @@ def _render_table(rows: list[str], reader: citations.Reader) -> str:
         cites = [_on_page(c, row[page_col]) if page_col < len(row) else c
                  for c, row in zip(cites, body)]
 
-    # Not 100%: Qt rounds the columns up, and the one pixel too many puts a
-    # scroll bar under the whole chat.
-    out = [
-        f'<table width="99.8%" cellspacing="0" cellpadding="7" '
-        f'style="border:1px solid {_TABLE_BORDER}">'
-    ]
     # Every cell states its colour. Qt inherits the character format from
     # whatever precedes the insertion point, so a cell that leaves colour unset
     # comes out tinted by the block above it.
+    c = themes.now()
+    lines = []
     if head:
-        out.append(f'<tr bgcolor="{_TABLE_HEAD_BG}">')
-        out += [
-            f'<td style="border-bottom:1px solid {_TABLE_BORDER};color:{_STRONG}">'
-            f"<b>{_marks(c, head_cites)}</b></td>"
-            for c in head
-        ]
-        out.append("</tr>")
+        lines.append("".join(f'<td style="color:{c.ink2};font-weight:600">{_marks(cell, head_cites)}</td>' for cell in head))
     for i, row in enumerate(body):
-        out.append(f'<tr bgcolor="{_TABLE_ALT_BG if i % 2 else _TABLE_ROW_BG}">')
-        out += [
-            f'<td style="border-bottom:1px solid {_TABLE_BORDER};color:{_TEXT}">'
-            f"{_marks(c, cites[i])}</td>"
-            for c in row
-        ]
-        out.append("</tr>")
-    out.append("</table>")
-    return "".join(out)
+        under = f";border-bottom:1px solid {c.line2}" if i < len(body) - 1 else ""
+        lines.append("".join(f'<td style="color:{c.ink}{under}">{_marks(cell, cites[i])}</td>' for cell in row))
+    return grid("".join(f"<tr>{line}</tr>" for line in lines), c.soft if head else "")
 
 
 def _on_page(cites: list, cell: str) -> list:
@@ -299,20 +256,15 @@ def _on_page(cites: list, cell: str) -> list:
 
 
 def _render_quote(lines: list[str], cites: citations.Reader) -> str:
-    """A block quote as a tinted panel with a coloured left rule.
+    """A block quote, a coloured rule at its left.
 
     Answers use quotes to name the document they rest on, so this is the most
     load-bearing block on the page after the tables.
     """
-    whole = "\n".join(lines)
+    c, whole = themes.now(), "\n".join(lines)
     body = "<br>".join(_inline(ln, cites, whole) for ln in lines)
-    return (
-        f'<table width="100%" cellspacing="0" cellpadding="8" '
-        f'bgcolor="{_QUOTE_BG}"><tr>'
-        f'<td width="3" bgcolor="{_QUOTE_RULE}"></td>'
-        f'<td style="color:{_QUOTE_TEXT};font-size:12px">{body}</td>'
-        f"</tr></table>"
-    )
+    return (f'<table width="100%" cellspacing="0" cellpadding="0"><tr><td width="3" bgcolor="{c.accent}"></td>'
+            f'<td style="color:{c.ink2};padding:4px 12px">{body}</td></tr></table>')
 
 
 def _rule_html() -> str:
@@ -322,11 +274,8 @@ def _rule_html() -> str:
     the cell paints a 16px band, and ``<hr>`` reserves 28px. A one-pixel font
     inside the cell is what collapses the row to the rule itself.
     """
-    return (
-        f'<table width="100%" cellspacing="0" cellpadding="0">'
-        f'<tr><td bgcolor="{_TABLE_BORDER}">'
-        f'<span style="font-size:1px">&nbsp;</span></td></tr></table>'
-    )
+    return (f'<table width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="{themes.now().line}">'
+            '<span style="font-size:1px">&nbsp;</span></td></tr></table>')
 
 
 def _render_code_block(lines: list[str],
@@ -338,14 +287,11 @@ def _render_code_block(lines: list[str],
     does. Linking runs after the spaces become ``&nbsp;`` -- the other way round
     would substitute inside the anchor's own attributes and break the tag.
     """
+    c = themes.now()
     body = "<br>".join(_esc(ln).replace(" ", "&nbsp;") for ln in lines)
     body = _link_doc_codes(body, index)
-    return (
-        f'<table width="100%" cellspacing="0" cellpadding="8" '
-        f'bgcolor="{_CODE_BG}"><tr><td>'
-        f'<span style="font-family:Consolas,monospace;font-size:11px;'
-        f'color:{_CODE_TEXT}">{body}</span></td></tr></table>'
-    )
+    return grid('<tr><td><span style="font-family:Consolas,monospace;font-size:14px;'
+                f'color:{c.ink2}">{body}</span></td></tr>', c.line2)
 
 
 def _indent(line: str) -> int:
@@ -392,6 +338,7 @@ def _render_list(lines: list[str], cites: citations.Reader) -> str:
     list that a table or a paragraph cuts in two, which comes here in parts. Only
     one written ``1. 1. 1.`` is counted, as every reader of markdown counts it.
     """
+    ink = themes.now().ink
     out: list[str] = []
     levels: list[_Level] = []
 
@@ -416,12 +363,12 @@ def _render_list(lines: list[str], cites: citations.Reader) -> str:
             i += 1
         # Qt leaves an item with nothing in it out, and out of the count.
         body = "<br>".join(_inline(t, cites) for t in text if t) or "&nbsp;"
-        gap = 6 if i < len(lines) and not lines[i].strip() else 3
+        gap = 7 if i >= len(lines) or not lines[i].strip() else 2
 
         if not item:                # one more paragraph of the item it is indented under
             while len(levels) > 1 and indent < levels[-1].indent + 2:
                 close()
-            out.append(f'<p style="color:{_TEXT};margin:0 0 {gap}px 0">{body}</p>')
+            out.append(f'<p style="color:{ink};margin:0 0 {gap}px 0;line-height:130%">{body}</p>')
             continue
 
         # A bullet goes as a list written 1. 1. 1.: always the next one.
@@ -442,7 +389,7 @@ def _render_list(lines: list[str], cites: citations.Reader) -> str:
                 close()
                 begin(level.indent, tag, number)
         levels[-1].shown = number
-        out.append(f'<li style="margin-bottom:{gap}px;color:{_TEXT}">{body}</li>')
+        out.append(f'<li style="margin-bottom:{gap}px;color:{ink};line-height:130%">{body}</li>')
 
     while levels:
         close()
@@ -458,13 +405,14 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
     construct degrades to readable text instead of disappearing.
 
     ``code_block``, if given, is offered each fenced block's lines first and may
-    return HTML to show instead -- how a logic tree becomes a drawn circuit
+    return HTML to show instead -- how a logic tree becomes a drawn sheet
     without this module having to know about Qt. Returning None keeps the
     block as text.
 
     ``checked`` is what answer_check.check() found of this answer: its marks are
     drawn where they stand and the line that sums it up comes last.
     """
+    ink = themes.now().ink
     lines = answer_check.mark(md or "", checked).replace("\r\n", "\n").split("\n")
     cites = citations.Reader(index)
     parts: list[str] = []
@@ -507,11 +455,9 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
 
         heading = _HEADING_RE.match(line)
         if heading:
-            size, color = _HEADINGS.get(len(heading.group(1)), _HEADINGS[4])
-            parts.append(
-                f'<p style="font-size:{size};color:{color};font-weight:700;'
-                f'margin:15px 0 5px 0">{_inline(heading.group(2), cites)}</p>'
-            )
+            size = _HEADINGS.get(len(heading.group(1)), _HEADINGS[4])
+            parts.append(f'<p style="font-size:{size}px;color:{ink};font-weight:600;margin:16px 0 6px 0">'
+                         f"{_inline(heading.group(2), cites)}</p>")
             i += 1
             continue
 
@@ -523,7 +469,7 @@ def markdown_to_html(md: str, index: citations.DocIndex = _NO_DB,
 
         if line.strip():
             parts.append(
-                f'<p style="color:{_TEXT};margin:6px 0;line-height:145%">'
+                f'<p style="color:{ink};margin:6px 0;line-height:130%">'
                 f"{_inline(line, cites)}</p>"
             )
         i += 1
@@ -564,49 +510,28 @@ def half_written(md: str) -> str:
     return "\n".join([*lines, last])
 
 
-def user_turn_html(message: str, attached=()) -> str:
-    """The question, as a tinted block that reads as the start of a turn.
+def note_html(text: str, ink: str = "3", sign: str = "", sign_ink: str = "") -> str:
+    """A line of the app's own in small letters: about an answer, or between two. text is HTML;
+    ink is 2 or 3, or green, amber, red, and sign a picture before it, in an ink of its own."""
+    def colour(name: str) -> str:
+        return getattr(themes.now(), {"2": "ink2", "3": "ink3"}.get(name, name))
 
-    A question and its answer used to run together in one column of text; giving
-    the question a block of its own is what makes a scrolled-back conversation
-    separable into turns. Files attached to it are named on a line beneath.
-    """
-    files = ""
-    if attached:
-        files = (f'<br><span style="color:{_USER_RULE};font-size:11px">'
-                 f'📎 {_esc(" · ".join(attached))}</span>')
-    return (
-        f'<table width="100%" cellspacing="0" cellpadding="9" '
-        f'bgcolor="{_USER_BG}"><tr>'
-        f'<td width="3" bgcolor="{_USER_RULE}"></td>'
-        f'<td style="color:{_USER_TEXT};font-size:13px">{_esc(message)}{files}</td>'
-        f"</tr></table>"
-    )
+    drawn = picture(sign, colour(sign_ink or ink), 15) + "&nbsp; " if sign else ""
+    return f'<p style="color:{colour(ink)};font-size:13px;margin:6px 0 2px 0">{drawn}{text}</p>'
 
 
-def tool_chip_html(counts: dict[str, int], seconds: float = 0) -> str:
-    """One chip for the whole answer's tool use, e.g. ``⚙ 8 lookups · 1:23``.
-
-    Tool events used to be appended into the answer's own paragraph as they
-    arrived, which put ``⚙ Bash`` eight times in front of the first word. The
-    work is worth reporting; interleaving it with the prose is not.
-    """
-    if not counts:
-        return ""
-    total = sum(counts.values())
+def worked_html(counts: dict[str, int], seconds: float = 0, copy: str = "") -> str:
+    """At the top right of an answer, what it took: "✓ 33 lookups in 1:12", and a picture that
+    copies it, a link to `copy`."""
+    c, total = themes.now(), sum(counts.values())
     if set(counts) <= {"Bash", "Read", "Write", "Edit"}:
         label = f"{total} lookup{'' if total == 1 else 's'}"
     else:
-        label = " · ".join(
-            f"{name} ×{n}" if n > 1 else name for name, n in counts.items()
-        )
-    if seconds:
-        label += f" · {clock(seconds)}"
-    return (
-        f'<table cellspacing="0" cellpadding="4" bgcolor="{_TOOL_BG}"><tr><td>'
-        f'<span style="color:{_TOOL_TEXT};font-size:11px">'
-        f"&nbsp;⚙ {_esc(label)}&nbsp;</span></td></tr></table>"
-    )
+        label = " · ".join(f"{name} ×{n}" if n > 1 else name for name, n in counts.items())
+    label = " in ".join([*([label] if counts else []), *([clock(seconds)] if seconds else [])])
+    link = f'&nbsp;&nbsp;&nbsp;<a href="{copy}" title="Copy this answer">{picture("copy", c.ink3, 17)}</a>' if copy else ""
+    return (f'<table style="float:right" cellspacing="0" cellpadding="0"><tr><td style="font-size:13px;padding-left:16px">'
+            f'{picture("check", c.accent, 15)}&nbsp; {muted(label)}{link}</td></tr></table>')
 
 
 def clock(seconds: float) -> str:
@@ -615,18 +540,5 @@ def clock(seconds: float) -> str:
 
 def step_html(text: str) -> str:
     """One thing being looked up, shown while the answer is made."""
-    return f'<span style="color:{_TOOL_TEXT};font-size:11px">⚙ {_esc(text)}</span>'
-
-
-def spacer_html(px: int = 12) -> str:
-    """Vertical gap between turns.
-
-    Qt ignores a margin on an empty paragraph, and gives a table row a full line
-    of text height whatever ``height`` says, so the gap is set by the font size
-    of the single space inside it.
-    """
-    return (
-        f'<table width="100%" cellspacing="0" cellpadding="0">'
-        f'<tr><td><span style="font-size:{max(1, px)}px">&nbsp;</span>'
-        f"</td></tr></table>"
-    )
+    c = themes.now()
+    return f'<p style="color:{c.ink3};font-size:13px;margin:3px 0 0 0">{picture("search", c.ink3, 14)}&nbsp; {_esc(text)}</p>'

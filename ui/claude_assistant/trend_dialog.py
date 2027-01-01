@@ -1,4 +1,4 @@
-"""ui/claude_assistant/trend_dialog.py -- the 📈 Trend Data window.
+"""ui/claude_assistant/trend_dialog.py -- the Trend Data window.
 
 A symptom, a table of data (imported or pasted) and the chart of it with its
 alarm and trip levels (trend_chart.py). The chart is there to be read on its
@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QStackedWidget, QTextEdit, QVBoxLayout)
+from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QMessageBox, QStackedWidget, QTextEdit
 
+from ui import kit
 from ui.claude_assistant import copilot, trend_chart, trend_import, trend_signals
 
 _MAX = copilot.TREND_MAX_CHARS
@@ -56,97 +57,58 @@ class _ReadJob(QThread):
         self.done.emit(self.seq, self)
 
 
-class TrendDataDialog(QDialog):
+class TrendDataDialog(kit.Window):
     """Symptom + trend data -> a chart, and a diagnosis when asked for."""
 
     def __init__(self, parent=None, db_path: str = "", dcs_folder: str = ""):
-        # On the main window, not on the tab: the theme's stylesheet reaches every
-        # child of the tab, and gave the chart its gradients and bold labels.
-        super().__init__(parent.window() if parent else None)
-        self.setWindowTitle("Trend / Log Data")
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        super().__init__("Trend Data", parent)
         self._files: list = []              # trend_import.Parsed of what was imported
         self._auto = ""                     # the text the import put in the box
         self._pasted: list = []             # the same for a pasted table
         self._seq = 0
         self._reading = self._accept_when_ready = False
 
-        self.setObjectName("trendDialog")
-        self.setStyleSheet("""
-            #trendDialog { background:#ffffff; }
-            #trendDialog QLabel { color:#191919; background:transparent; }
-            #trendDialog QLineEdit, #trendDialog QTextEdit { background:#ffffff; color:#191919;
-                border:1px solid #d0d0d0; border-radius:4px; padding:4px 6px; }
-            #trendDialog QLineEdit:focus, #trendDialog QTextEdit:focus { border-color:#257de0; }
-            #trendDialog QPushButton { background:#ffffff; color:#191919; border:1px solid #d0d0d0;
-                border-radius:4px; padding:4px 11px; min-height:18px; }
-            #trendDialog QPushButton:hover { background:#f2f6fb; }
-            #trendDialog QPushButton:checked { background:#dcebfb; border-color:#9cc4ee; }
-            #trendDialog QPushButton:disabled { color:#a0a0a0; }
-            #trendDialog QPushButton:default { background:#257de0; color:#ffffff; border-color:#257de0; }""")
-
-        lay = QVBoxLayout(self)
-        lay.setSpacing(8)
-        top = QHBoxLayout()
-        top.setSpacing(6)
-        top.addWidget(QLabel("Fault symptom:"))
-        self.inp_symptom = QLineEdit()
-        self.inp_symptom.setPlaceholderText("e.g. IDF-A bearing vibration rising (needed for Analyze)")
-        top.addWidget(self.inp_symptom, 1)
-        self.btn_import = QPushButton("Import CSV…")
-        self.btn_import.setToolTip(
-            "Read one or more .csv / .tsv / .txt exports. The chart shows every row;\n"
-            "Claude gets the rows that fit its prompt, taken across the whole time\n"
-            "span with the highest and lowest values kept.")
-        self.btn_text = QPushButton("Text for Claude")
-        self.btn_text.setCheckable(True)
-        self.btn_text.setToolTip("Show the rows that go to Claude instead of the chart")
-        self.btn_clear = QPushButton("Clear")
-        self.btn_clear.setToolTip("Take the data out, to start with another file")
-        for b, slot in ((self.btn_import, self._on_import), (self.btn_text, self._show_page),
-                        (self.btn_clear, lambda: self.inp_data.clear())):
-            b.setAutoDefault(False)
-            b.clicked.connect(lambda _=False, go=slot: go())
-            top.addWidget(b)
-        lay.addLayout(top)
-
+        self.inp_symptom = QLineEdit(placeholderText="e.g. IDF-A bearing vibration rising (needed for Analyze)")
+        self.btn_import = kit.button("Import CSV…", "folder-open", self._on_import,
+                                     "Read one or more .csv / .tsv / .txt exports. The chart shows every row;\n"
+                                     "Claude gets the rows that fit its prompt, taken across the whole time\n"
+                                     "span with the highest and lowest values kept.")
+        self.shown = kit.Segments([("chart", "Chart", "Every row, with the alarm and trip levels"),
+                                   ("text", "Text", "The rows that go to Claude")])
+        self.shown.picked.connect(lambda _key: self._sync())
         self.inp_data = QTextEdit()
+        self.btn_clear = kit.button("Clear", "x", self.inp_data.clear, "Take the data out, to start with another file", "quiet")
+
         self.inp_data.setAcceptRichText(False)
+        self.inp_data.setProperty("bare", "true")
         self.inp_data.setPlaceholderText(
             "Paste a table here, keeping its columns, or use Import CSV:\n\n"
             "Time\tTag\tValue\n"
             "02:00\tIDF-A brg vib\t4.2 mm/s\n"
             "02:30\tIDF-A brg vib\t6.8 mm/s")
-        self.inp_data.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
+        font = QFont("Consolas")
+        font.setPixelSize(13)
+        self.inp_data.setFont(font)
         self.chart = trend_chart.TrendView(db_path, dcs_folder)
         self.chart.ready.connect(self._on_ready)
         self._pages = QStackedWidget()
         self._pages.addWidget(self.inp_data)
         self._pages.addWidget(self.chart)
-        lay.addWidget(self._pages, 1)
-
-        low = QHBoxLayout()
-        self.lbl_status = QLabel("")
-        self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet("color:#666666; font-size:11px")
-        low.addWidget(self.lbl_status, 1)
-        btn_cancel = QPushButton("Close")
-        btn_cancel.setAutoDefault(False)
-        btn_cancel.clicked.connect(lambda: self.reject())
-        self.btn_ok = QPushButton("🔬 Analyze")
+        self.lbl_status = kit.label("", "3", wrap=True)
+        self.btn_ok = kit.button("Analyze", "stethoscope", self._on_ok, kind="primary")
         self.btn_ok.setDefault(True)
-        self.btn_ok.clicked.connect(lambda: self._on_ok())
-        low.addWidget(btn_cancel)
-        low.addWidget(self.btn_ok)
-        lay.addLayout(low)
 
-        self._typed = QTimer(self)          # a pasted table is read once typing rests
-        self._typed.setSingleShot(True)
-        self._typed.setInterval(600)
-        self._typed.timeout.connect(self._read_box)
+        sheet = kit.Card(margins=(6, 6, 6, 8))
+        sheet.col.addWidget(self._pages)
+        self.col.addLayout(kit.line(kit.label("Fault symptom", "title"), (self.inp_symptom, 1),
+                                    self.btn_import, self.shown, self.btn_clear))
+        self.col.addWidget(sheet, 1)
+        self.col.addLayout(kit.line((self.lbl_status, 1), kit.button("Close", slot=self.reject), self.btn_ok))
+
+        self._typed = QTimer(self, singleShot=True, interval=600, timeout=self._read_box)    # once typing rests
         self.inp_data.textChanged.connect(self._on_typed)
         self._sync()
-        self.resize(720, 440)
+        self.resize(820, 520)
 
     # ── the data ─────────────────────────────────────────────────────────────
 
@@ -227,7 +189,7 @@ class TrendDataDialog(QDialog):
             if job.report.failures:
                 QMessageBox.warning(self, "Some files were skipped" if job.text else "Nothing imported",
                                     job.report.failure_text())
-        self.btn_text.setChecked(False)
+        self.shown.choose("chart")
         self.chart.set_signals(job.found)
         if job.found and not self.isMaximized() and self.width() < 1000:
             middle = self.geometry().center()
@@ -241,15 +203,12 @@ class TrendDataDialog(QDialog):
         if not job.found:
             self._on_ready()                # there are no levels to wait for
 
-    def _show_page(self) -> None:
-        self._sync()
-
     def _sync(self) -> None:
         chart = bool(self.chart.found)
-        self._pages.setCurrentWidget(self.chart if chart and not self.btn_text.isChecked() else self.inp_data)
-        self.btn_text.setVisible(chart)
+        self._pages.setCurrentWidget(self.chart if chart and self.shown.key() == "chart" else self.inp_data)
+        self.shown.setVisible(chart)
         self.btn_clear.setVisible(bool(self.inp_data.toPlainText().strip()))
-        self.btn_ok.setText("Preparing…" if self._accept_when_ready else "🔬 Analyze")
+        self.btn_ok.setText("Preparing…" if self._accept_when_ready else "Analyze")
         self.btn_ok.setEnabled(not self._accept_when_ready)
 
     # ── the answer ───────────────────────────────────────────────────────────

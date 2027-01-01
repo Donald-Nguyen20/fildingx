@@ -1,7 +1,7 @@
 """
 core/tag_sheets.py — the data sheets of the equipment a KKS tag names.
 
-DB Search shows them in the Properties panel, under the values core/tag_data.py
+DB Search shows them (ui/equipment_panel.py) beside the values core/tag_data.py
 reads from the lists: a list gives a motor's power, its data sheet the rest.
 Nothing is read out of a sheet, whose form differs with every maker; the page
 itself is shown. Qt-free; the database and the PDFs are only read.
@@ -12,7 +12,8 @@ in the motor or valve list cites by number ("MOTOR DATA SHEET NO."). A boiler
 supplier's data sheets sit in "Specification and Drawings for ...": such a
 document counts when the tag stands on a page that reads like a data sheet.
 So does a cited outline drawing; most valves are only in the table of tags at
-the front of theirs, and that is not shown.
+the front of theirs, which is not shown here: the values link to the drawing
+itself (core/tag_maker.py).
 For a measurement, also the sheets of the machine it sits on: the pump, fan or
 mill of the same system section (10PAC02CT009 -> 10PAC02AP001).
 

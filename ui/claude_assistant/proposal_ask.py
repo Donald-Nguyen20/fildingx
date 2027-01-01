@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import json
 import re
-from html import escape
 from urllib.parse import quote, unquote
 
 import paths
 from core import feed_pumps, mills
 from core import proposal_case as pc
+from ui.claude_assistant import chat_render
+from ui.paper import esc
 
 LINK_SCHEME = "case:"
 _TEXT = r'"(?:[^"\\]|\\.)*"'
@@ -30,7 +31,8 @@ _RAN = re.compile(rf'"case": ({_TEXT}),\s+"before": ({_TEXT}),\s+"steps": (\[\s*
 _NO_FOLDER = """
 A PROPOSAL about the feedwater pumps, the mills, the Hold button or a load change is tried on the DCS
 logic before it is answered. No DCS folder is set, so this one cannot be: say that first, and that
-the button "Select logic" in this tab sets it. What the documents say comes after it, as that and no more.
+a click on "No logic folder" at the top of this tab sets it. What the documents say comes after it, as that and no
+more.
 """
 
 
@@ -160,10 +162,9 @@ def links_html(runs) -> str:
     """A link for each case the answer rests on; "" when it ran none."""
     if not runs:
         return ""
-    rows = "".join(f'<br>▸ <a href="{LINK_SCHEME}{quote(run["case"], safe="")}" '
-                   f'style="color:#1d66b8">{escape(run["said"])}</a>' for run in runs)
-    return ('<p style="color:#64748b;font-size:12px;margin:4px 0">Tried on the DCS logic. '
-            f'Open a run to see it second by second, or to change it:{rows}</p>')
+    rows = "".join(f'<br><a href="{LINK_SCHEME}{quote(run["case"], safe="")}">{esc(run["said"])}</a>' for run in runs)
+    return chat_render.note_html(f"Tried on the DCS logic. Open a run to see it second by second, or to change it:{rows}",
+                                 "2", "list-checks", "accent")
 
 
 def case_of(link: str) -> pc.Case | None:

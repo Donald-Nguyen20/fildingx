@@ -1,37 +1,19 @@
 # ui/help_dialog.py
 from __future__ import annotations
 
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QTextEdit
+from PySide6.QtWidgets import QListWidget, QTextEdit
 from PySide6.QtCore import Qt
 
-try:
-    # HUD theme (nếu có)
-    from ui.hud_widgets import qss_hud_metal_header_feel, qss_white_results
-except Exception:
-    qss_hud_metal_header_feel = None
-    qss_white_results = None
+from ui import kit, themes
+from ui.claude_assistant.modes import MODES
 
 
-class HelpDialog(QDialog):
-    """
-    User Guide – mở bằng F1
-    Không có button, không có menu
-    """
+class HelpDialog(kit.Window):
+    """The guide (F1): a list of pages at the left, the page picked at the right."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("User Guide")
-        self.setGeometry(520, 160, 980, 680)
-        self.setModal(True)
-
-        # Apply HUD theme nếu có
-        try:
-            if qss_hud_metal_header_feel and qss_white_results:
-                self.setStyleSheet(qss_hud_metal_header_feel() + qss_white_results())
-        except Exception:
-            pass
-
-        layout = QHBoxLayout(self)
+        super().__init__("User Guide", parent)
+        self.resize(980, 680)
 
         # ===== LEFT: TOC =====
         self.toc = QListWidget()
@@ -43,29 +25,27 @@ class HelpDialog(QDialog):
         self.viewer.setReadOnly(True)
         self.viewer.setFocusPolicy(Qt.NoFocus)
 
-        layout.addWidget(self.toc)
-        layout.addWidget(self.viewer, 1)
+        self.col.addLayout(kit.line(self.toc, (self.viewer, 1), gap=kit.GAP))
 
         # ===== CONTENT =====
         self.pages = {
             "Overview": self.page_overview(),
-            "Quick Start (5 phút)": self.page_quick_start(),
-            "Search by Name": self.page_search_by_name(),
-            "Advanced Query (% / * / @ / synonyms)": self.page_advanced_query(),
-            "Result Table (cột & thao tác)": self.page_results_table(),
-            "Claude Assistant (AI Co-Pilot)": self.page_claude_assistant(),
-            "Data Brain — Install & Sign-in": self.page_data_brain_setup(),
-            "Containers (nhóm công việc)": self.page_containers(),
-            "Preview & Notes (PDF + ghi chú AI)": self.page_notes(),
-            "Search Duplicates (file trùng)": self.page_duplicates(),
-            "Batch Rename (đổi tên hàng loạt)": self.page_batch_rename(),
-            "DB Search (Index Search — SQLite)": self.page_index_search(),
-            "Tools / EXE Launcher": self.page_tools_exe(),
-            "NotebookLM & Dịch thuật": self.page_notebooklm(),
-            "Shortcuts & Mouse Actions": self.page_shortcuts(),
-            "Workflow Templates (Best practice)": self.page_workflow_templates(),
+            "Quick start": self.page_quick_start(),
+            "File Search": self.page_file_search(),
+            "What can be typed": self.page_advanced_query(),
+            "Preview & Notes": self.page_notes(),
+            "DB Search": self.page_index_search(),
+            "NotebookLM": self.page_notebooklm(),
+            "Data Brain": self.page_data_brain(),
+            "Data Brain: install and sign in": self.page_data_brain_setup(),
+            "Containers": self.page_containers(),
+            "Tools and Add-ons": self.page_tools(),
+            "Create DB": self.page_create_db(),
+            "Duplicates": self.page_duplicates(),
+            "Batch Rename": self.page_batch_rename(),
+            "Keys and mouse": self.page_shortcuts(),
+            "Workflow templates": self.page_workflow_templates(),
             "Troubleshooting": self.page_troubleshooting(),
-            "Prompt (lệnh ẩn)": self.page_prompt(),
         }
 
         self.toc.addItems(self.pages.keys())
@@ -79,23 +59,23 @@ class HelpDialog(QDialog):
     # ================= HTML HELPERS =================
     @staticmethod
     def _base_style() -> str:
-        # Dùng CSS nhẹ để đọc dễ hơn (QTextEdit HTML support basic)
-        return """
+        # What Qt's rich text knows of CSS, in the colours in use.
+        c = themes.now()
+        return f"""
         <style>
-            body { font-family: Segoe UI, Arial; font-size: 13px; line-height: 1.45; }
-            h2 { margin: 12px 0 6px 0; }
-            h3 { margin: 10px 0 6px 0; }
-            .hint { padding: 8px 10px; border-left: 4px solid #888; background: rgba(128,128,128,0.08); margin: 8px 0; }
-            .warn { padding: 8px 10px; border-left: 4px solid #c67; background: rgba(200,80,80,0.08); margin: 8px 0; }
-            .ok { padding: 8px 10px; border-left: 4px solid #6a8; background: rgba(80,200,120,0.08); margin: 8px 0; }
-            code { background: rgba(0,0,0,0.06); padding: 1px 4px; border-radius: 4px; }
-            .kbd { border: 1px solid rgba(0,0,0,0.25); padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,0.04); }
-            pre { background: rgba(0,0,0,0.06); margin: 4px 0 8px 0; }
-            table { border-collapse: collapse; width: 100%; margin: 8px 0; }
-            th, td { border: 1px solid rgba(0,0,0,0.18); padding: 6px 8px; vertical-align: top; }
-            th { background: rgba(0,0,0,0.05); }
-            ul { margin: 6px 0 10px 18px; }
-            ol { margin: 6px 0 10px 18px; }
+            body {{ font-size: 13px; line-height: 1.45; }}
+            h2 {{ margin: 12px 0 6px 0; color: {c.accent}; }}
+            h3 {{ margin: 10px 0 6px 0; }}
+            .hint {{ background: {c.soft}; margin: 8px 0; }}
+            .warn {{ background: {c.red_bg}; margin: 8px 0; }}
+            .ok {{ background: {c.green_bg}; margin: 8px 0; }}
+            code, .kbd, pre {{ background: {c.line2}; font-family: Consolas; }}
+            pre {{ margin: 4px 0 8px 0; }}
+            table {{ border-collapse: collapse; width: 100%; margin: 8px 0; border-color: {c.line}; }}
+            th, td {{ border: 1px solid {c.line}; padding: 6px 8px; vertical-align: top; }}
+            th {{ background: {c.page}; }}
+            ul {{ margin: 6px 0 10px 18px; }}
+            ol {{ margin: 6px 0 10px 18px; }}
         </style>
         """
 
@@ -104,69 +84,37 @@ class HelpDialog(QDialog):
         return f"""
         {self._base_style()}
         <body>
-        <h2>File Search & Management</h2>
-        <p>Ứng dụng hỗ trợ: <b>tìm file kỹ thuật</b>, <b>gom nhóm</b> theo công việc, <b>ghi chú</b> theo file, <b>phát hiện file trùng</b>, và <b>tra cứu chỉ mục SQLite</b>.</p>
+        <h2>File Search &amp; Management</h2>
+        <p>The app finds plant documents, keeps those of one job together, and answers questions from them.
+        The bar at the left has the four tabs at the top and the panels that open beside them at the
+        bottom. The button above the tabs changes the colours of the app.</p>
 
         <table>
-          <tr><th>Module</th><th>Chức năng chính</th><th>Dùng khi nào?</th></tr>
-          <tr>
-            <td><b>Search by Name</b></td>
-            <td>Tìm theo tên file + query nâng cao</td>
-            <td>Khi nhớ "một phần tên", mã KKS, tag, số hiệu bản vẽ…</td>
-          </tr>
-          <tr>
-            <td><b>Containers</b></td>
-            <td>Gom file theo dự án/ca/khoản mục</td>
-            <td>Tạo "bộ hồ sơ" cho từng công việc (SOP, bản vẽ, báo cáo…)</td>
-          </tr>
-          <tr>
-            <td><b>📄 Preview & Notes</b></td>
-            <td>Xem PDF trong app + ghi chú (text/ảnh), tóm tắt & mind map bằng NotebookLM</td>
-            <td>Lưu nhanh insight/khuyến nghị khi mở file PDF</td>
-          </tr>
-          <tr>
-            <td><b>Duplicates</b></td>
-            <td>Phát hiện file trùng nội dung theo nhóm</td>
-            <td>Dọn thư mục rác, tránh trùng bản vẽ/bản scan</td>
-          </tr>
-          <tr>
-            <td><b>Index Search</b></td>
-            <td>Tìm theo SQLite database (name/content tùy DB)</td>
-            <td>Khi đã có DB index, cần tìm rất nhanh & chính xác</td>
-          </tr>
-          <tr>
-            <td><b>Tools / EXE</b></td>
-            <td>Gắn phần mềm/EXE hay dùng vào giao diện</td>
-            <td>Mở tool theo workflow (CAD, PDF, DCS viewer, …)</td>
-          </tr>
-          <tr>
-            <td><b>NotebookLM</b></td>
-            <td>Chat hỏi tài liệu qua Google NotebookLM, tóm tắt file trong Notes</td>
-            <td>Hỏi "theo tài liệu kỹ thuật" có trích nguồn, tóm tắt nhanh PDF</td>
-          </tr>
-          <tr>
-            <td><b>🤖 Claude</b></td>
-            <td>AI Co-Pilot: hỏi đáp DB tài liệu, chẩn đoán sự cố (cây nguyên nhân + bằng chứng), sinh báo cáo KV-OP tự động</td>
-            <td>Khi cần tra cứu nhanh + phân tích nguyên nhân gốc + soạn báo cáo vận hành</td>
-          </tr>
-          <tr>
-            <td><b>🎨 Studio</b></td>
-            <td>Generate Mind Map, Briefing Doc, Flashcards, Quiz, Audio… từ notebook; lưu/xem Notes</td>
-            <td>Tạo tài liệu học, sơ đồ tư duy, quiz từ bộ tài liệu kỹ thuật</td>
-          </tr>
-          <tr>
-            <td><b>Vision AI</b></td>
-            <td>Phân tích bản vẽ kỹ thuật (P&amp;ID, FBD, sơ đồ) bằng LLM Vision khi Add File</td>
-            <td>Khi PDF chứa bản vẽ thuần ảnh, không có text layer</td>
-          </tr>
-          <tr>
-            <td><b>Dịch thuật</b></td>
-            <td>Dịch nội dung Notes sang tiếng Việt qua LLM API</td>
-            <td>Khi cần đọc hiểu tài liệu kỹ thuật tiếng Anh</td>
-          </tr>
+          <tr><th>Where</th><th>What it does</th><th>Use it when</th></tr>
+          <tr><td><b>File Search</b></td>
+              <td>Finds files by name in any folder, shows their pages and keeps your notes on them</td>
+              <td>You remember part of a name or a document number, or files are to be copied, moved or deleted</td></tr>
+          <tr><td><b>DB Search</b></td>
+              <td>Finds words, KKS tags and switchboards inside the documents of a database, and equipment by its
+              name; shows what the plant's lists and the DCS logic say about it</td>
+              <td>You look for what a document says, or for the values of a motor, a valve or a measurement</td></tr>
+          <tr><td><b>NotebookLM</b></td>
+              <td>Asks your notebooks at Google, with the passages an answer rests on; makes mind maps, reports,
+              slides, quizzes and more of them</td>
+              <td>You study a set of documents</td></tr>
+          <tr><td><b>Data Brain</b></td>
+              <td>Claude answers from the document database and the DCS logic, diagnoses faults, writes reports,
+              fills in forms and tries operating proposals on the logic</td>
+              <td>The answer has to be put together from several documents, or from the logic</td></tr>
+          <tr><td><b>Containers</b></td><td>Keeps the files of one job together, without moving them</td>
+              <td>The same documents are needed again and again</td></tr>
+          <tr><td><b>Tools</b></td><td>Duplicates, folder lists, folder sync, notes in Excel, Google Sheet, Create DB</td>
+              <td>A folder is to be tidied, or a database is to be made</td></tr>
+          <tr><td><b>Add-ons</b></td><td>Opens your own programs</td><td>You use a CAD viewer, a PDF tool… beside the app</td></tr>
+          <tr><td><b>Config LLM</b></td><td>The keys and models for translation and Vision AI</td><td>Once, on a new computer</td></tr>
         </table>
 
-        <div class="ok"><b>Phím tắt quan trọng:</b> <span class="kbd">F1</span> mở User Guide.</div>
+        <div class="ok"><span class="kbd">F1</span> opens this guide anywhere in the app.</div>
         </body>
         """
 
@@ -174,66 +122,39 @@ class HelpDialog(QDialog):
         return f"""
         {self._base_style()}
         <body>
-        <h2>Quick Start (5 phút)</h2>
+        <h2>Quick start</h2>
 
-        <h3>1) Tìm file nhanh</h3>
+        <h3>1) Find a file by its name</h3>
         <ol>
-          <li><b>Browse folder</b> → chọn thư mục gốc (ví dụ: Documents / SOP / Drawings).</li>
-          <li>Nhập keyword → bấm <b>Search</b>.</li>
-          <li>Double-click kết quả để mở file.</li>
+          <li><b>File Search</b>: choose the folder with the button that has a folder on it.</li>
+          <li>Type part of the name and press Enter.</li>
+          <li>Click a file to read it beside the list; double-click to open it in its own program.</li>
         </ol>
 
-        <h3>2) Gom file thành 1 bộ hồ sơ (Container)</h3>
+        <h3>2) Find what a document says</h3>
         <ol>
-          <li>Nhập tên container (VD: <code>UAT Trip 2026-01</code>) → <b>Create</b>.</li>
-          <li>Chọn file ở kết quả search → <b>Add File</b> vào container.</li>
-          <li>Mở container để xem lại danh sách file bất cứ lúc nào.</li>
+          <li><b>DB Search</b>: type words, a KKS tag (<code>10LCB10AP010</code>), a piece of equipment
+              (<code>condensate pump A</code>) or a switchboard (<code>MCC-STG-1B</code>) and press Enter.</li>
+          <li>Click a document: its page opens with the words framed in red.</li>
         </ol>
 
-        <h3>3) Ghi chú theo file (PDF)</h3>
+        <h3>3) Ask a question</h3>
         <ol>
-          <li>Chọn 1 file PDF → bấm <b>📄 Preview</b> ở sidebar phải để mở panel xem trước.</li>
-          <li>Chuyển sang tab <b>📝 Notes</b>: ghi text + chèn ảnh (ảnh hiện trường / ảnh đồ thị).</li>
-          <li><b>💾 Save</b> để lưu (app cũng tự lưu khi bạn chuyển file khác).</li>
+          <li><b>Data Brain</b>: type the question and press Enter. Signing in to Claude is done once, with <b>Login</b>.</li>
         </ol>
 
-        <h3>4) Dọn trùng</h3>
+        <h3>4) Keep the files of a job together</h3>
         <ol>
-          <li>Chọn folder → bấm <b>Search Duplicates</b>.</li>
-          <li>App hiển thị theo GROUP các file giống nội dung.</li>
-          <li>Mở từng file để quyết định giữ/xóa (app không tự xóa).</li>
+          <li><b>Containers</b>, at the bottom of the bar, then <b>New</b>: give it a name
+              (<code>UAT Trip 2026-01</code>).</li>
+          <li>Pick a file in File Search, then <b>Add file</b> in the panel.</li>
         </ol>
 
-        <div class="hint">
-          <b>Mẹo:</b> Nếu thư mục rất lớn, hãy thử scan theo từng tầng (năm/tháng/dự án) để nhanh hơn.
-        </div>
-        </body>
-        """
-
-    def page_search_by_name(self) -> str:
-        return f"""
-        {self._base_style()}
-        <body>
-        <h2>Search by Name</h2>
-
-        <h3>Cách dùng cơ bản</h3>
+        <h3>5) Keep notes on a PDF</h3>
         <ol>
-          <li><b>Browse folder</b> để chọn thư mục cần tìm.</li>
-          <li>Nhập keyword vào ô tìm kiếm.</li>
-          <li>Bấm <b>Search</b> → kết quả hiện trong bảng.</li>
+          <li>Click the PDF in File Search and change from <b>Page</b> to <b>Notes</b> beside the list.</li>
+          <li>Write, and add pictures. The notes are saved when you pick another file, or with <b>Save notes</b>.</li>
         </ol>
-
-        <h3>Gợi ý keyword hiệu quả (dành cho file kỹ thuật)</h3>
-        <ul>
-          <li>Mã thiết bị / KKS / tag: <code>21G</code>, <code>87G</code>, <code>GSUT</code>, <code>UAT2A</code>…</li>
-          <li>Mã bản vẽ: <code>SLD</code>, <code>Wiring</code>, <code>GA</code>, <code>P&ID</code>…</li>
-          <li>Tên hạng mục: <code>Generator</code>, <code>Transformer</code>, <code>Boiler</code>, <code>Turbine</code>…</li>
-          <li>Từ khóa ca/kế hoạch: <code>trip</code>, <code>shutdown</code>, <code>commissioning</code>, <code>maintenance</code>…</li>
-        </ul>
-
-        <div class="hint">
-          <b>Mẹo:</b> Nếu bạn chỉ nhớ "na ná" tên file, hãy dùng <b>fuzzy</b> (xem mục Advanced Query).
-        </div>
         </body>
         """
 
@@ -241,200 +162,167 @@ class HelpDialog(QDialog):
         return f"""
         {self._base_style()}
         <body>
-        <h2>Advanced Query (% / * / @ / synonyms)</h2>
+        <h2>What can be typed</h2>
+        <p>In the box of <b>File Search</b>. Small and capital letters are the same.</p>
+        <table>
+          <tr><th>You type</th><th>It finds</th></tr>
+          <tr><td><code>trip</code></td><td>Names that hold these letters</td></tr>
+          <tr><td><code>pump, fan</code></td><td>Names with either word</td></tr>
+          <tr><td><code>UAT*trip</code></td><td>Names with both, in any order. Three or more have to stand in the order typed</td></tr>
+          <tr><td><code>report % backup</code></td><td>Names with the first and without the second: leaves out backups and
+              old copies. <code>UAT*trip % old</code> works too</td></tr>
+          <tr><td><code>@deareator</code></td><td>Names nearly like it, for a word you are not sure how to spell</td></tr>
+          <tr><td><code>folder:boiler</code></td><td>Folders in place of files; the comma and <code>*</code> work here too. A
+              double-click opens a folder, a right-click can add it to those searched</td></tr>
+        </table>
+        <div class="hint">Too many files: add a second word with <code>*</code>, or shut out with <code>%</code> what is in
+        the way. None: type less of the name, then try <code>@</code>.</div>
 
-        <h3>1) Wildcard bằng dấu *</h3>
-        <p>Dùng <code>*</code> để tìm file chứa nhiều phần theo thứ tự linh hoạt.</p>
-        <ul>
-          <li><code>UAT*Trip</code> → tên file có "UAT" và sau đó có "Trip".</li>
-          <li><code>Trip*UAT</code> → đảo thứ tự.</li>
-          <li><b>Gợi ý:</b> dùng khi file có format tên dài: "system_subsystem_topic_date".</li>
-        </ul>
-
-        <h3>2) Query kiểu A % B (include/exclude)</h3>
-        <p>Dạng này rất mạnh khi bạn muốn <b>chứa A nhưng loại B</b>.</p>
-        <div class="ok">
-          <b>Ví dụ:</b><br/>
-          <code>UAT % drawing</code> → tìm các file có "UAT" nhưng <b>không</b> chứa "drawing".<br/>
-          <code>Generator % old</code> → chứa "Generator", loại các file có "old".
-        </div>
-        <div class="hint">
-          <b>Lưu ý:</b> Dấu <code>%</code> là "lọc loại trừ", cực hợp để tránh file backup: <code>report % backup</code>, <code>P&ID % temp</code>.
-        </div>
-
-        <h3>3) Fuzzy search bằng tiền tố @</h3>
-        <p>Dùng <code>@keyword</code> để tìm "gần đúng" (khi bạn nhớ sai chính tả, hoặc file bị viết tắt).</p>
-        <ul>
-          <li><code>@deareator</code> → vẫn có thể ra "deaerator".</li>
-          <li><code>@vibration</code> → ra cả "vib", "vibra", "vibration".</li>
-        </ul>
-
-        <h3>4) Tìm Folder bằng tiền tố folder:</h3>
-        <p>Dùng <code>folder:tên</code> để tìm <b>thư mục</b> thay vì file.</p>
-        <ul>
-          <li><code>folder:boiler</code> → tìm tất cả thư mục có tên chứa "boiler".</li>
-          <li><code>folder:UAT*trip</code> → thư mục chứa cả "UAT" và "trip" (kết hợp với <code>*</code>).</li>
-          <li>Kết quả hiển thị với icon 📁, cột TYPE = <b>DIR</b>, không có SIZE.</li>
-          <li>Double-click → mở thư mục trong Explorer.</li>
-        </ul>
-        <div class="ok">
-          <b>Ví dụ thực tế:</b><br/>
-          <code>folder:Commissioning</code> → tìm nhanh tất cả thư mục Commissioning trong folder đang chọn.<br/>
-          <code>folder:2024*boiler</code> → thư mục có năm 2024 và chứa "boiler".
-        </div>
-
-        <h3>5) Synonyms (từ đồng nghĩa) & chỉnh sửa</h3>
-        <p>App có file <code>synonyms.json</code> để mở rộng từ khóa. Bạn có thể chỉnh từ đồng nghĩa trong UI.</p>
-        <ul>
-          <li>Ví dụ: "UAT" đồng nghĩa "Unit Aux Transformer".</li>
-          <li>Ví dụ: "GSU" đồng nghĩa "GSUT", "Generator Step-up Transformer".</li>
-        </ul>
-
-        <div class="warn">
-          <b>Chú ý:</b> Fuzzy + synonyms mạnh nhưng có thể ra nhiều kết quả. Hãy kết hợp thêm <code>%</code> để loại bớt.
-        </div>
+        <h3>Commands</h3>
+        <p>These need no folder.</p>
+        <table>
+          <tr><th>You type</th><th>It does</th></tr>
+          <tr><td><code>$synonym</code></td><td>Opens the list of synonyms that <code>@</code> uses</td></tr>
+          <tr><td><code>$stats</code></td><td>Shows the files opened most often, by year and by month, with the days of the
+              last 16 weeks on which each was opened</td></tr>
+          <tr><td><code>@colour0</code> to <code>@colour{len(themes.PALETTES) - 1}</code></td>
+              <td>The colours of the app: {", ".join(p.name for p in themes.PALETTES)}. The button at the top of the bar at
+              the left does the same</td></tr>
+        </table>
         </body>
         """
 
-    def page_results_table(self) -> str:
+    def page_file_search(self) -> str:
         return f"""
         {self._base_style()}
         <body>
-        <h2>Result Table (cột & thao tác)</h2>
+        <h2>File Search</h2>
 
-        <h3>Các cột trong kết quả</h3>
-        <table>
-          <tr><th>Cột</th><th>Ý nghĩa</th><th>Dùng để làm gì?</th></tr>
-          <tr><td><b>FILE NAME</b></td><td>Tên file</td><td>Nhận dạng nhanh, copy name</td></tr>
-          <tr><td><b>DATE MODIFIED</b></td><td>Ngày sửa gần nhất</td><td>Chọn bản mới nhất/đúng phiên bản</td></tr>
-          <tr><td><b>TYPE</b></td><td>Định dạng (.pdf/.docx/.dwg…)</td><td>Lọc theo loại tài liệu</td></tr>
-          <tr><td><b>SIZE (MB)</b></td><td>Dung lượng</td><td>Phân biệt bản scan nặng vs bản text nhẹ</td></tr>
-          <tr><td><b>PATH</b></td><td>Đường dẫn đầy đủ</td><td>Mở folder, copy path, quản lý lưu trữ</td></tr>
-        </table>
-
-        <h3>Thao tác phổ biến</h3>
+        <h3>Searching</h3>
         <ul>
-          <li><b>Double-click</b> → mở file.</li>
-          <li><b>Right-click</b> (nếu app có menu ngữ cảnh) → mở folder / copy path / thao tác nhanh.</li>
-          <li><b>Copy</b> → copy file name hoặc full path để dán sang email/biên bản.</li>
+          <li>Choose the folder, type part of the name, press Enter. The folders inside it are searched too.</li>
+          <li>The folder is chosen with the button that has a folder on it. The box before it only shows where is
+              searched, and nothing is typed in it; a long path keeps its last folders. Point at it for the whole.</li>
+          <li>Click the word <b>Folder</b> to search in several folders at once, and again for one.</li>
+          <li>Words that work well: a document number, a KKS code (<code>LCB</code>, <code>10LCB10</code>), a kind of
+              drawing (<code>P&amp;ID</code>, <code>SLD</code>, <code>wiring</code>), a machine (<code>feed pump</code>).
+              What else can be typed is on the next page.</li>
         </ul>
 
-        <h3>Group by function</h3>
-        <p>With <b>Group by function</b> ticked (beside the keyword box), the files found are put under
-        P&amp;ID, Piping, Logic, Instruments &amp; control, Manuals, Equipment, Electrical,
-        Commissioning &amp; tests, Layout &amp; structure, Training and Other — the groups of DB Search,
-        told from the file name and folder alone, with no file opened. Untick it for one list.</p>
+        <h3>The list</h3>
+        <ul>
+          <li>Each file has its name, its folder, its date and its size. The picture says what it is for: P&amp;ID,
+              piping, logic, instruments, manual and so on, told from the name and the folder alone, with no
+              file opened.</li>
+          <li>The coloured chips above count the kinds. A click on one shows only those files; <b>All</b> shows
+              all again.</li>
+          <li><b>Function</b>, at the right, is the order of the list: by function, name, date, size, type or
+              folder. Pick the same again to turn it round.</li>
+          <li>The button with the lines puts each file on one line, to see more of them. <b>Preview</b> shows or
+              hides the pages beside the list.</li>
+        </ul>
 
-        <div class="hint">
-          <b>Mẹo:</b> Khi có nhiều bản, hãy ưu tiên theo <b>Date Modified</b> và kiểm tra nội dung nhanh trước khi dùng.
-        </div>
+        <h3>What can be done with a file</h3>
+        <ul>
+          <li><b>Click</b>: read it beside the list (PDF). <b>Double-click</b>: open it.</li>
+          <li><b>Click its picture</b>, or press Space: tick it. <b>Ctrl+A</b> ticks all that are shown,
+              <b>Ctrl+Shift+A</b> none.</li>
+          <li><b>Right-click</b>: open its folder, copy its path or name, add it to NotebookLM, ask about it, copy,
+              move or delete it. This is done with the files that are ticked, or with the ones picked when none is.</li>
+        </ul>
         </body>
         """
 
-    def page_claude_assistant(self) -> str:
+    def page_data_brain(self) -> str:
         return f"""
         {self._base_style()}
         <body>
-        <h2>Claude Assistant (AI Co-Pilot)</h2>
-        <p>Tab <b>🤖 Claude</b> là trợ lý AI chạy bằng Claude Code SDK, có thể đọc database tài liệu kỹ thuật
-        (schema <code>chunks_fts</code> theo <code>DATABRAIN.md</code> — a database built by Tools → Create DB, which DB Search can read too),
-        chẩn đoán sự cố và tự soạn báo cáo vận hành.</p>
+        <h2>Data Brain</h2>
+        <p>Claude answers from the documents of a database made with <b>Tools, Create DB</b>, and from the DCS logic.
+        It says where each statement comes from: a click on a citation opens the page, with its words framed.</p>
 
-        <h3>Đăng nhập (chỉ cần 1 lần)</h3>
+        <h3>Before the first question</h3>
         <ul>
-          <li>Bấm <b>🔑 Login</b> → mở cửa sổ console chạy <code>claude auth login</code>.</li>
-          <li>Đăng nhập xong, tab Claude dùng được ngay, không cần lặp lại mỗi lần mở app.</li>
-          <li>First time on a new machine: install the Claude Code CLI first — see
-              <b>Data Brain — Install &amp; Sign-in</b>.</li>
+          <li><b>Login</b>, top right, signs in to Claude: once on each computer, see <b>Data Brain: install and sign in</b>.</li>
+          <li>Top left stand the <b>database of documents</b> and the <b>folder of DCS logic</b> it answers from. Click
+              one to choose it, to choose another or to leave it out. Both are remembered.</li>
+          <li>Beside the account: the <b>model</b> that answers and how long it thinks, and the gear, which holds
+              instructions sent with every question, for example "Answer briefly, in Vietnamese". The gear is
+              coloured while there are some.</li>
         </ul>
 
-        <h3>Chọn Database tài liệu</h3>
+        <h3>Asking</h3>
         <ul>
-          <li><b>Select DB</b>: chọn file <code>.db/.sqlite</code> chứa tài liệu kỹ thuật đã index (bảng <code>files</code>/<code>chunks</code> + FTS5).</li>
-          <li>App tự nhớ đường dẫn DB đã chọn (lưu vào <code>claude_db.json</code>) — mở app lần sau không cần chọn lại.</li>
-          <li><b>×</b> beside it clears the DB; <b>Select logic</b> picks the folder of DCS logic databases.
-              A question that names a device, a signal or a level is then looked up in the logic at once: the
-              result stands on a card above the answer, and a click on a name there opens the sheet of the
-              DCS design that makes it. Logic in an answer is shown as that sheet too, cut to the part that
-              makes the signal: click it to open the whole sheet and follow its rows.</li>
-          <li><b>⚙</b> (top right): extra instructions sent with every question, e.g. "Answer in Vietnamese".
-              The gear turns indigo while some are set.</li>
+          <li>Pick how to ask over the input line, type, press Enter. The next question may follow up on the last
+              answer; <b>New question</b> starts afresh.</li>
+          <li>The paper clip attaches files. They can be dropped on the chat too, and a picture pasted with
+              <b>Ctrl+V</b>. What is attached stands over the input line, where × takes it off.</li>
+          <li>While an answer is made the dot pulses and the input line says for how long; <b>Stop</b> ends it.</li>
+          <li>A question that names a device, a signal or a level is looked up in the logic at once: the result stands
+              on a card above the answer, and a click on a name there opens the sheet of the DCS design that makes
+              it. Logic in an answer is shown as that sheet too, cut to the part that makes the signal: click it to
+              open the whole sheet and follow its rows.</li>
+          <li>The sign at the top right of an answer copies it.</li>
         </ul>
 
-        <h3>The modes (left column)</h3>
-        <p>The lit tile is the mode the next question goes to.</p>
+        <h3>The ways of asking</h3>
         <table>
-          <tr><th>Nút</th><th>Chế độ</th><th>Dùng khi nào?</th></tr>
-          <tr><td>💬 <b>Ask</b></td><td>Chat tự do</td><td>Hỏi bất kỳ câu hỏi kỹ thuật nào</td></tr>
-          <tr><td>🔍 <b>Find Docs</b></td><td>Tìm trong DB tài liệu</td><td>Cần tra cứu nhanh nội dung/tài liệu liên quan 1 chủ đề</td></tr>
-          <tr><td>📝 <b>Make Report</b></td><td>Soạn báo cáo vận hành</td><td>Cần bản nháp báo cáo về 1 chủ đề/sự kiện</td></tr>
-          <tr><td>🔬 <b>Diagnose</b></td><td>Chẩn đoán sự cố (Co-Pilot)</td><td>Có triệu chứng bất thường, cần tìm nguyên nhân gốc</td></tr>
-          <tr><td>📇 <b>Quick Card</b></td><td>Thẻ tra cứu nhanh thiết bị</td><td>Cần tóm tắt thông số/thông tin 1 thiết bị</td></tr>
-          <tr><td>🔧 <b>Work Pack</b></td><td>Gói chuẩn bị công việc</td><td>Sắp làm 1 công việc (VD thay bearing IDF-A), cần gom đủ procedure + drawing + setpoint + safety</td></tr>
-          <tr><td>📈 <b>Trend Data</b></td><td>Chẩn đoán kèm số liệu trend/log</td><td>Có bảng số liệu DCS/log sheet, cần phân tích và đối chiếu setpoint trước khi tìm nguyên nhân</td></tr>
-          <tr><td>📄 <b>Create File</b></td><td>Fill a form of your own</td><td>A Word, Excel or PDF form from the template library, filled from the DB. Right-click a form in the list to edit its keywords, show it in its folder or remove it</td></tr>
-          <tr><td>🌐 <b>Web Ask</b></td><td>Answer from the internet</td><td>Standards and vendor information; every source is checked against the pages actually opened</td></tr>
+          <tr><th>Button</th><th>What it is for</th></tr>
+          {"".join(f"<tr><td><b>{mode.label}</b></td><td>{mode.what}</td></tr>" for mode in MODES)}
         </table>
-        <div class="warn">
-          <b>Lưu ý:</b> Các chế độ <b>Diagnose</b>, <b>Quick Card</b>, <b>Work Pack</b>, <b>Trend Data</b>
-          cần đã chọn DB trước, nếu chưa app sẽ nhắc chọn.
-        </div>
+        <div class="warn">All but <b>Ask</b> and <b>Web Ask</b> need a database of documents, <b>Check Proposal</b> the DCS logic.
+        The app says so when it is missing.</div>
 
-        <h3>🔬 Diagnose — Cây chẩn đoán sự cố</h3>
-        <ol>
-          <li>Bấm <b>🔬 Diagnose</b> → nhập mô tả triệu chứng (VD: "IDF bearing vibration high") → Enter.</li>
-          <li>Panel bên phải hiện <b>cây nguyên nhân</b> (Cause) xếp hạng theo <b>% confidence</b>
-              (xanh = tin cậy cao, vàng = trung bình, đỏ = thấp).</li>
-          <li>Click 1 nguyên nhân → xem <b>bằng chứng</b> (trích đoạn tài liệu, doc number, section) bên phải;
-              click bằng chứng để mở file nguồn tương ứng.</li>
-          <li>Dropdown lịch sử (góc trên) cho phép mở lại các lần chẩn đoán trước đó.</li>
-          <li>Bấm <b>📝 Generate KV-OP Report</b> → app tự soạn báo cáo <code>.docx</code> theo format chuẩn
-              (Introduction / Abnormal Status / Analysis / Suggestion / Execution Plan / Conclusion)
-              từ chính cây nguyên nhân + bằng chứng đang hiển thị.</li>
-        </ol>
-        <div class="ok">
-          <b>File báo cáo lưu ở đâu?</b> Thư mục <code>app_data/reports/</code> nằm <b>cạnh file chạy của app</b>
-          (cạnh .exe khi đã đóng gói, hoặc cạnh <code>Finding9.py</code> khi chạy từ source).
-        </div>
+        <h3>Old questions</h3>
+        <p>The list at the left holds the last 20 conversations asked on this computer, each under its first question:
+        a conversation is the questions asked one after the other, from one <b>New question</b> to the next. Click one to
+        see all of it as it was answered; a question typed then goes on with it and is kept in it. When a 21st is begun,
+        the oldest goes. Type in the box above the list to find words in any question or answer: a click on what is
+        found shows the conversation at that question. A right-click deletes a conversation, <b>Delete all…</b> all of
+        them.</p>
 
-        <h3>🔧 Work Pack — Gói chuẩn bị công việc</h3>
+        <h3>Diagnose</h3>
         <ol>
-          <li>Bấm <b>🔧 Work Pack</b> → mô tả công việc (VD: "Replace IDF-A bearing") → Enter.</li>
-          <li>Claude tự query DB gom: <b>Safety precautions</b>, <b>Procedures</b> (doc number thật),
-              <b>Drawings</b>, <b>Alarm/Trip setpoints</b> cần lưu ý, <b>Tools & Materials</b>,
-              <b>Spare parts</b>, trình tự chính và <b>References</b>.</li>
-          <li>App tự render file <code>.docx</code> vào thư mục <code>app_data/reports/</code> và mở lên —
-              dùng ngay cho họp toolbox / chuẩn bị hiện trường.</li>
+          <li>Describe the symptom, for example <code>IDF bearing vibration high</code>.</li>
+          <li>The causes stand at the right, the likeliest first. A click on one shows why, with its evidence; a click
+              on the evidence opens the page.</li>
+          <li><b>Write the KV-OP report</b> makes a Word file of it: Introduction, Abnormal Status, Analysis, Suggestion,
+              Execution Plan, Conclusion.</li>
+          <li>The clock over the causes brings back earlier diagnoses.</li>
         </ol>
 
-        <h3>📈 Trend Data — the chart with its alarm and trip levels, and a diagnosis</h3>
+        <h3>Work Pack and Quick Card</h3>
+        <p>Both make a Word file and open it. A <b>Work Pack</b> gathers what a job needs: safety, procedures with their
+        document numbers, drawings, alarm and trip set points, tools, spare parts, the sequence and the references.
+        A <b>Quick Card</b> is one page on a machine.</p>
+        <div class="ok">Reports and files are kept in <code>app_data/reports</code>, beside the program.</div>
+
+        <h3>Create File</h3>
+        <p>Say what the file should contain and pick one of your forms (Word, Excel or PDF), the best match first. It is
+        filled in from the documents. <b>Add form…</b> copies a form into your library; a right-click on one edits its
+        keywords, shows it in its folder or removes it.</p>
+
+        <h3>Trend Data</h3>
         <ol>
-          <li>Press <b>📈 Trend Data</b>, then <b>Import CSV…</b> (one or more exports of the Long Term Data
-              viewer, or any table with a time column) or paste a table.</li>
-          <li>The chart draws <b>every sample</b>, one lane a signal, with the <b>alarm</b> (amber) and
-              <b>trip</b> (red) levels of its KKS tag from the set point lists and the DCS. The table below
-              lists what was passed, <b>what came first being 1</b>. A level far from the data is named at the
-              lane's edge (▲ Trip HH 110). Point at a signal's name to see which list each level comes from.</li>
-          <li>Ctrl + wheel zooms, a drag moves, a double-click shows the whole span. A column whose name holds
-              no KKS tag has <b>Set KKS tag…</b>; a right-click changes the tag of any other.</li>
-          <li>To have the fault diagnosed, type a <b>short symptom</b> and press <b>🔬 Analyze</b>: Claude gets
-              the data and the order in which the levels were passed, and answers as in Diagnose, with the
-              cause tree and <b>Generate KV-OP Report</b>. <b>Open the chart</b> in the chat shows the chart again.</li>
+          <li><b>Import CSV…</b>: one or more exports of the Long Term Data viewer, or any table with a time column. A
+              table can be pasted too.</li>
+          <li>The chart draws every sample, one lane for a signal, with the <b>alarm</b> (amber) and <b>trip</b> (red)
+              levels of its KKS tag from the set point lists and the DCS. The table below lists what was passed, what
+              came first being 1. A level far from the data is named at the lane's edge (▲ Trip HH 110). Point at a
+              signal's name to see which list each level comes from.</li>
+          <li>Ctrl + wheel zooms, a drag moves, a double-click shows the whole span. A column whose name holds no KKS
+              tag has <b>Set KKS tag…</b>; a right-click changes the tag of any other.</li>
+          <li>To have the fault diagnosed, type a short symptom and press <b>Analyze</b>: Claude gets the data and the
+              order in which the levels were passed, and answers as in Diagnose. <b>Open the chart</b> in the chat
+              shows the chart again.</li>
         </ol>
         <p>Passing a level is not proof that the alarm or trip acted: delays and permissives are not in the data.</p>
 
-        <p>The document codes an answer cites are links that open the file. In Web Ask, the line under
-        the answer names the cited pages that were never opened. The dot beside the title glows green while an
-        answer is being worked on.</p>
-
-        <h3>Chat panel (bên phải)</h3>
-        <ul>
-          <li><b>Send</b> (or Enter): send the question.</li>
-          <li>The paper clip attaches files to the question. You can also drop files on the chat, or
-              paste a screenshot with <b>Ctrl+V</b>; click its chip above the input box to remove it.</li>
-          <li>The clock button opens History; the bin clears the chat and the attached files.</li>
-          <li>Câu trả lời hiển thị dạng streaming (chữ chạy dần), có thể kèm trích dẫn <code>Doc:</code>/<code>Section:</code> khi lấy từ DB.</li>
-        </ul>
+        <h3>Check Proposal</h3>
+        <p>Say in your own words what you want to do. The steps are run on the DCS logic of the folder chosen, second by
+        second, and the answer says what trips, runs back or is refused. A click on a run in the answer opens it as
+        fields: change a step and press <b>Check</b> to try it again, without Claude. The times of the machines
+        themselves are assumptions, named in the window.</p>
         </body>
         """
 
@@ -442,7 +330,7 @@ class HelpDialog(QDialog):
         return f"""
         {self._base_style()}
         <body>
-        <h2>Data Brain — Install &amp; Sign-in</h2>
+        <h2>Data Brain: install and sign in</h2>
         <p>Data Brain answers through <b>Claude Code</b>. The app does not ship the Claude Code CLI,
         so every machine installs it once and signs in once. Nothing else is needed — no Python,
         no Node.js.</p>
@@ -471,44 +359,43 @@ del install.cmd</pre>
 
         <h3>Step 2 — Sign in (once per Windows user)</h3>
         <ol>
-          <li>Open the <b>Data Brain</b> tab and click <b>🔑 Login</b>.</li>
+          <li>Open the <b>Data Brain</b> tab and click <b>Login</b>.</li>
           <li>A console window opens and runs <code>claude auth login</code>, then the browser opens the
               Claude sign-in page. Sign in and approve the access request.</li>
           <li>If the browser does not open, copy the link the console prints into a browser. If the page
               shows a code, paste it back into the console.</li>
-          <li>Back in the app, the badge at the top right turns to <b>✅ email · plan</b> within about two
-              minutes (the app checks every 4 seconds). Data Brain is ready.</li>
+          <li>Back in the app, the badge at the top right turns to your <b>email · plan</b> within about two
+              minutes. Data Brain is ready.</li>
         </ol>
         <div class="ok">
           The sign-in is kept by Claude Code, not by the app: it survives restarts and does not have
           to be repeated.
         </div>
 
-        <h3>The sign-in badge (top right of the Data Brain tab)</h3>
+        <h3>The words beside Login (top right of the Data Brain tab)</h3>
         <table>
-          <tr><th>Badge</th><th>Meaning</th><th>What to do</th></tr>
-          <tr><td><b>✅ email · plan</b></td><td>Signed in</td><td>Nothing — ask away</td></tr>
-          <tr><td><b>⚠ not signed in</b></td><td>CLI installed, nobody signed in</td>
-              <td>Click <b>🔑 Login</b></td></tr>
-          <tr><td><b>⛔ Claude CLI not found</b></td><td>CLI not installed on this machine</td>
-              <td>Step 1, then <b>🔑 Login</b> — no restart needed</td></tr>
-          <tr><td><b>⋯ sign-in unknown</b></td><td>The app could not read <code>claude auth status</code></td>
-              <td>Hover the badge for the reason</td></tr>
+          <tr><th>It says</th><th>Meaning</th><th>What to do</th></tr>
+          <tr><td><b>email · plan</b></td><td>Signed in</td><td>Nothing — ask away</td></tr>
+          <tr><td><b>not signed in</b></td><td>CLI installed, nobody signed in</td>
+              <td>Click <b>Login</b></td></tr>
+          <tr><td><b>Claude CLI not found</b></td><td>CLI not installed on this machine</td>
+              <td>Step 1, then <b>Login</b>. No restart is needed</td></tr>
+          <tr><td><b>sign-in unknown</b></td><td>The app could not read <code>claude auth status</code></td>
+              <td>Point at the words for the reason</td></tr>
         </table>
 
         <h3>If it does not work</h3>
         <ul>
-          <li><b>Still ⚠ after signing in:</b> the app stops checking two minutes after
-              <b>🔑 Login</b>. Close and reopen the app — it reads the state again on start.</li>
-          <li><b>⛔ right after installing:</b> run <code>claude --version</code> in a new PowerShell
+          <li><b>Still "not signed in" after signing in:</b> the app looks again once the console window has closed.
+              If that did not help, close and reopen the app.</li>
+          <li><b>"Claude CLI not found" right after installing:</b> run <code>claude --version</code> in a new PowerShell
               window. If that fails too, run the installer again.</li>
           <li><b>Signed in, but every question fails:</b> check the plan (Free cannot use Claude Code)
               and that the network reaches <code>claude.ai</code>.</li>
           <li><b>Billing through an Anthropic Console account (API credit) instead of a plan:</b>
-              <b>🔑 Login</b> signs in with a Claude plan. Run
+              <b>Login</b> signs in with a Claude plan. Run
               <code>claude auth login --console</code> in PowerShell instead.</li>
-          <li><b>Switch to another account:</b> run <code>claude auth logout</code> in PowerShell,
-              then click <b>🔑 Login</b> again.</li>
+          <li><b>Another account:</b> click <b>Login</b> again and sign in with it.</li>
         </ul>
         </body>
         """
@@ -517,79 +404,37 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>Containers (nhóm công việc)</h2>
-        <p>Containers giúp bạn gom file thành "bộ hồ sơ" theo công việc – giống playlist nhưng dành cho tài liệu kỹ thuật.</p>
+        <h2>Containers</h2>
+        <p>A container keeps the files of one job together, as a playlist keeps songs: the files stay where they are.
+        <b>Containers</b>, at the bottom of the bar at the left, opens the panel.</p>
 
-        <h3>Tạo container</h3>
+        <h3>Making one and filling it</h3>
         <ol>
-          <li>Nhập tên container (VD: <code>Boiler Metal Temp – Mar 2025</code>).</li>
-          <li>Bấm <b>Create</b>.</li>
+          <li><b>New</b>, then a name. A good one tells system, subject and date:
+              <code>Generator-Protection-2026-01-Trip</code>.</li>
+          <li>Pick a file in File Search, then <b>Add file</b> over the files of the container.</li>
+          <li><b>Remove</b> takes the file picked out of the container. The file itself is not touched.</li>
         </ol>
 
-        <h3>Thêm file vào container</h3>
-        <ol>
-          <li>Tìm file bằng Search.</li>
-          <li>Chọn file trong kết quả.</li>
-          <li>Bấm <b>Add File</b> → file được đưa vào container đang chọn.</li>
-        </ol>
+        <h3>Containers in containers</h3>
+        <p>A right-click on a container offers:</p>
+        <table>
+          <tr><td><b>New Sub Container</b></td><td>Makes one inside it</td></tr>
+          <tr><td><b>Rename</b></td><td>Changes its name</td></tr>
+          <tr><td><b>Set Parent…</b></td><td>Puts it into another container</td></tr>
+          <tr><td><b>Make Root</b></td><td>Takes it out of the one it is in</td></tr>
+          <tr><td><b>Delete</b></td><td>Deletes the container and those inside it. No file on the disk is deleted</td></tr>
+        </table>
 
-        <h3>Xem & quản lý container</h3>
+        <h3>Seeing them</h3>
         <ul>
-          <li>Click container để xem danh sách file trong container.</li>
-          <li>Mở file: double-click file trong container.</li>
-          <li>Copy nhanh: copy file name / copy full path để share.</li>
+          <li>The three signs at the top show them as a list, or as a chart from top to bottom or from left to right.
+              In a chart the wheel zooms and a click picks a container.</li>
+          <li>The sign beside them gives the panel the whole window, and gives it back.</li>
+          <li><b>Search containers…</b> keeps the names that match in the list, and marks them in a chart.</li>
+          <li>A click on a file shows its pages in File Search, a double-click opens it. A right-click opens its folder
+              or adds it, or all files of the container, to NotebookLM.</li>
         </ul>
-
-        <h3>Thanh công cụ Container (search / layout / fullscreen)</h3>
-        <table>
-          <tr><th>Điều khiển</th><th>Chức năng</th></tr>
-          <tr><td>🔍 <b>Search containers…</b></td><td>Ở chế độ List: lọc danh sách container theo tên. Ở chế độ sơ đồ (TB/LR): <b>highlight</b> container khớp trên sơ đồ</td></tr>
-          <tr><td>⛶ <b>Fullscreen</b></td><td>Phóng to/thu nhỏ panel Container để xem dễ hơn</td></tr>
-          <tr><td>☰/⇅/⇄ <b>Switch layout</b></td><td>Đổi cách hiển thị container — xem chi tiết bên dưới</td></tr>
-        </table>
-
-        <h3>3 chế độ hiển thị container</h3>
-        <table>
-          <tr><th>Chế độ</th><th>Mô tả</th></tr>
-          <tr><td>☰ <b>List</b> (mặc định)</td><td>Danh sách phẳng, gọn, dễ thao tác nhanh (create/rename/right-click)</td></tr>
-          <tr><td>⇅ <b>Top → Bottom</b></td><td>Vẽ container dạng <b>sơ đồ tổ chức</b> (org chart) từ trên xuống, thể hiện rõ quan hệ cha–con</td></tr>
-          <tr><td>⇄ <b>Left → Right</b></td><td>Sơ đồ tổ chức theo chiều ngang</td></tr>
-        </table>
-        <div class="hint">
-          <b>Mẹo:</b> Ở 2 chế độ sơ đồ (TB/LR), dùng <b>lăn chuột (wheel)</b> để zoom in/out; click vào 1 node để chọn container đó (đồng bộ với danh sách file bên dưới).
-        </div>
-
-        <h3>Cây container (phân cấp cha–con)</h3>
-        <p>Container có thể lồng nhau thành cây (VD: container mẹ "Boiler" chứa các container con theo từng sự cố).
-        Click <b>phải</b> vào 1 container để mở menu:</p>
-        <table>
-          <tr><th>Mục menu</th><th>Chức năng</th></tr>
-          <tr><td>➕ <b>New Sub Container</b></td><td>Tạo container con bên trong container đang chọn</td></tr>
-          <tr><td>✏️ <b>Rename</b></td><td>Đổi tên container</td></tr>
-          <tr><td>🔗 <b>Set Parent…</b></td><td>Chuyển container vào làm con của 1 container khác</td></tr>
-          <tr><td>⬆ <b>Make Root</b></td><td>Đưa container ra khỏi container cha, trở thành container gốc</td></tr>
-          <tr><td>🗑 <b>Delete</b></td><td>Xóa container này (và toàn bộ container con bên trong nếu có)</td></tr>
-        </table>
-        <div class="warn">
-          <b>Lưu ý:</b> Xóa container chỉ xóa <b>nhóm</b> (danh sách liên kết đến file), <b>không xóa file gốc trên ổ đĩa</b>.
-        </div>
-
-        <h3>Gỡ file khỏi container</h3>
-        <ul>
-          <li>Chọn 1 file trong danh sách → bấm nút <b>Remove File</b> bên dưới danh sách để gỡ file đó khỏi container đang chọn.</li>
-          <li>Thao tác này chỉ gỡ liên kết trong container, <b>không xóa file gốc trên ổ đĩa</b>.</li>
-          <li>Nút hình vuông cạnh bên (⛶) <b>mở rộng/thu gọn khung tài liệu</b> (panel file list) khi cần xem nhiều dòng hơn.</li>
-        </ul>
-        <div class="hint">
-          Click phải trên 1 file trong container hiện chỉ có: 📁 Open Folder, 📓 Add to NotebookLM
-          (chưa có Delete/Remove trong menu này — dùng nút <b>Remove File</b> thay thế).
-        </div>
-
-        <div class="hint">
-          <b>Gợi ý đặt tên container chuẩn kỹ thuật:</b><br/>
-          <code>[System]-[Topic]-[Date/Shift]-[Case]</code><br/>
-          Ví dụ: <code>Generator-Protection-2026-01-Trip</code>
-        </div>
         </body>
         """
 
@@ -597,59 +442,46 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>📄 Preview & Notes (PDF viewer + ghi chú AI)</h2>
+        <h2>Preview &amp; Notes</h2>
+        <p>A PDF picked in <b>File Search</b> opens beside the list; <b>Preview</b>, over the list, shows or hides
+        this side. Other kinds of file are not shown: double-click them.</p>
 
-        <p>Bấm nút <b>📄 Preview</b> ở sidebar phải để bật/tắt panel xem trước — panel này chỉ hoạt động với
-        <b>file PDF</b> (file khác sẽ không load được nội dung xem trước). Panel gồm 2 tab.</p>
-
-        <h3>Tab "📄 Page" — xem PDF</h3>
+        <h3>Page</h3>
         <ul>
-          <li>Xem PDF trực tiếp trong app (không cần mở app ngoài).</li>
-          <li><b>Ctrl+F</b> hoặc chuột phải → <b>Find…</b>: tìm chữ trong PDF (Prev/Next/Close).</li>
-          <li>Chuột phải → <b>Copy</b>: copy đoạn text đã bôi đen.</li>
+          <li>The pages of the file. <b>Find</b> (Ctrl+F) looks for words in it; right-click copies what is marked.</li>
         </ul>
 
-        <h3>Tab "📝 Notes" — ghi chú cho file đang xem</h3>
+        <h3>Notes</h3>
         <table>
-          <tr><th>Nút</th><th>Chức năng</th></tr>
-          <tr><td><b>Size / B / I</b></td><td>Cỡ chữ, đậm, nghiêng cho phần đang bôi đen</td></tr>
-          <tr><td>🖼 <b>Image</b></td><td>Chèn ảnh minh họa (hiện trường, đồ thị…) vào note</td></tr>
-          <tr><td>🌐 <b>VI/EN</b></td><td>Dịch nhanh nội dung note Anh↔Việt (có cache, không gọi API lại nếu đã dịch)</td></tr>
-          <tr><td>📓 <b>NbLM</b></td><td>Nhờ NotebookLM tóm tắt file (tự upload → lấy summary → xoá khỏi NotebookLM)</td></tr>
-          <tr><td>🗺 <b>Mind Map</b></td><td>Tạo sơ đồ tư duy bằng NotebookLM; có nút 🔄 tạo lại và ⛶ xem toàn màn hình</td></tr>
-          <tr><td>💾 <b>Save</b></td><td>Lưu note thủ công (app cũng <b>tự động lưu</b> khi bạn chuyển sang file khác hoặc đóng panel)</td></tr>
+          <tr><th>Button</th><th>What it does</th></tr>
+          <tr><td><b>Size, B, I</b></td><td>The letters of what is marked: size, bold, italic</td></tr>
+          <tr><td><b>Picture</b></td><td>Puts a picture into the notes</td></tr>
+          <tr><td><b>Vietnamese</b></td><td>Translates the summary into Vietnamese, and back; the translation is kept.
+              Needs a key in <b>Config LLM</b></td></tr>
+          <tr><td><b>Summary</b></td><td>Lets NotebookLM summarize the file. The notebook made for it is deleted again</td></tr>
+          <tr><td><b>Mind map</b></td><td>Lets NotebookLM draw a mind map of the file, or hides it. Beside it: draw it
+              again, and open it in a window of its own</td></tr>
+          <tr><td><b>Save notes</b></td><td>They are saved by themselves too, when another file is picked</td></tr>
         </table>
-
         <div class="hint">
-          Note được lưu theo <b>đường dẫn file PDF</b> (không lưu theo container) — cùng 1 file PDF xuất hiện ở
-          nhiều container khác nhau vẫn dùng chung 1 note.
+          Notes belong to the <b>file</b>: one file in several containers has one set of notes.
+          Summary and Mind map need you to be signed in to NotebookLM.
         </div>
 
-        <h4>🗺 Mind Map — cách dùng chi tiết</h4>
-        <ol>
-          <li>Mở PDF trong Preview → tab Notes → bấm <b>🗺 Mind Map</b>.</li>
-          <li>Yêu cầu đã <b>đăng nhập NotebookLM</b> (🔑 Switch Account ở tab NotebookLM) — nếu chưa, app báo "Not Logged In".</li>
-          <li>App tạo notebook tạm, upload file, nhờ NotebookLM sinh sơ đồ, rồi <b>xóa notebook tạm ngay sau đó</b> —
-          kết quả chỉ được cache local (theo đường dẫn file), <u>không</u> lưu vào tài khoản NotebookLM của bạn.</li>
-          <li>Bấm 🗺 lại trên <b>cùng file đang xem</b> → ẩn/hiện lại sơ đồ đã có (không tạo lại, không tốn quota).</li>
-          <li>Chuyển sang file PDF khác rồi bấm 🗺 → luôn tạo/hiện sơ đồ <b>của file mới</b>, không bị kẹt ở sơ đồ file cũ.</li>
-          <li>🔄 <b>Regenerate</b>: xóa cache và tạo lại từ đầu (dùng khi tài liệu đã cập nhật).</li>
-          <li>⛶ <b>Fullscreen</b>: mở sơ đồ toàn màn hình để xem dễ hơn.</li>
-          <li>Click vào 1 <b>node</b> trong sơ đồ → app tự chuyển qua tab NotebookLM và hỏi thêm về node đó (cần notebook tương ứng đã được chọn/tự động khớp file).</li>
-        </ol>
-        <div class="hint">
-          Có <b>3 cách</b> tạo mind map trong app, khác nhau ở chỗ có lưu lại hay không — xem so sánh ở trang
-          <i>NotebookLM &amp; Studio</i>.
-        </div>
+        <h3>The mind map</h3>
+        <ul>
+          <li>Drag to move, the wheel zooms, <b>Fit</b> shows all of it. <b>Open all</b>, <b>Two levels</b> and
+              <b>Close all</b> say how much is unfolded.</li>
+          <li><b>Find in the map</b> marks the nodes that hold your words.</li>
+          <li>A click on a node shows all that is known of it, with a question to the notebook about it, and the
+              page it stands on when there is one.</li>
+          <li>The map of a file is kept on this computer, so opening it again asks Google for nothing. One to keep in
+              the notebook itself is made in <b>NotebookLM, Studio</b>.</li>
+        </ul>
 
         <div class="ok">
-          <b>Best practice:</b><br/>
-          Mỗi note nên có 3 phần:
-          <ol>
-            <li><b>Summary</b> – 1-3 dòng kết luận</li>
-            <li><b>Evidence</b> – trích dẫn/ảnh/đồ thị</li>
-            <li><b>Action</b> – bước cần làm tiếp theo</li>
-          </ol>
+          <b>A good note</b> has three parts: the <b>conclusion</b> in one to three lines, the <b>evidence</b>
+          (a quotation, a picture, a trend), and the <b>next step</b>.
         </div>
         </body>
         """
@@ -658,35 +490,17 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>Search Duplicates (file trùng)</h2>
-
-        <p>Chức năng này tìm các file có <b>nội dung giống nhau</b> và gom thành từng <b>GROUP</b>.</p>
-
-        <h3>Cách dùng</h3>
+        <h2>Duplicates</h2>
+        <p>Finds files with the same content, whatever their names, in the folder of File Search and in those inside it.</p>
         <ol>
-          <li>Chọn folder cần quét.</li>
-          <li>Bấm <b>Search Duplicates</b>.</li>
-          <li>Chờ quét xong → kết quả hiển thị theo nhóm.</li>
+          <li>Choose the folder in File Search.</li>
+          <li><b>Tools</b>, then <b>Duplicates</b>. The groups come into the list of File Search, the one with the most
+              copies first.</li>
+          <li>Open the files of a group to see which to keep, by their folders and dates. Tick the others: a right-click
+              deletes them.</li>
         </ol>
-
-        <h3>Hiểu kết quả GROUP</h3>
-        <ul>
-          <li>Mỗi GROUP gồm các file trùng nội dung.</li>
-          <li>Trong group thường có: bản gốc, bản copy, bản rename, bản nằm ở folder khác…</li>
-          <li>Hãy mở từng file để quyết định giữ cái nào (theo date/đường dẫn/phiên bản).</li>
-        </ul>
-
-        <div class="warn">
-          <b>Lưu ý hiệu năng:</b> Folder lớn (nhiều file hoặc file dung lượng lớn) sẽ quét lâu.
-          Nếu chậm, hãy quét theo từng thư mục con hoặc theo từng loại file.
-        </div>
-
-        <h3>Cơ chế phát hiện (mô tả dễ hiểu)</h3>
-        <ul>
-          <li>App thường dùng <b>size</b> để lọc sơ bộ.</li>
-          <li>Sau đó dùng <b>hash nội dung</b> (VD: SHA-256) để xác nhận trùng.</li>
-          <li>Vì vậy file cùng tên nhưng khác nội dung sẽ không bị xem là trùng.</li>
-        </ul>
+        <p>Files of the same name with another content are not duplicates, and are not listed.</p>
+        <div class="warn">Every file is read whole, so a large folder takes long. Take one folder after another.</div>
         </body>
         """
 
@@ -694,27 +508,17 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>Batch Rename (đổi tên hàng loạt)</h2>
-
-        <p>Chức năng đổi tên nhiều file theo quy tắc để đồng bộ naming convention.</p>
-
-        <h3>Khi nào nên dùng?</h3>
-        <ul>
-          <li>Chuẩn hóa tên file theo hệ thống (System-Equipment-DocType-Date).</li>
-          <li>Thêm prefix/suffix cho một nhóm file.</li>
-          <li>Loại bỏ ký tự thừa, khoảng trắng, "final-final-2" …</li>
-        </ul>
-
-        <h3>Quy trình an toàn</h3>
+        <h2>Batch Rename</h2>
+        <p>Gives many files new names by one rule: words put before the name, words put after it, or words taken out.</p>
         <ol>
-          <li>Chọn danh sách file (từ result hoặc container).</li>
-          <li>Mở <b>Batch Rename</b>.</li>
-          <li>Preview kết quả trước khi rename.</li>
-          <li>Chỉ rename khi chắc chắn không trùng tên.</li>
+          <li><b>Tools</b>, then <b>List Files</b>: choose the folders. All their files are ticked at first.</li>
+          <li>Untick the folder and tick the files to be renamed. A folder that is ticked itself counts as one thing,
+              and is not renamed.</li>
+          <li><b>Batch Rename</b>, fill in what you need, <b>Rename</b>.</li>
         </ol>
-
         <div class="warn">
-          <b>Khuyến nghị:</b> Rename xong hãy test mở vài file để chắc chắn đường dẫn & link tham chiếu vẫn đúng.
+          The files are renamed at once, and there is no way back. Try it on one or two files first, and make sure that
+          no document or shortcut refers to the old names.
         </div>
         </body>
         """
@@ -723,32 +527,52 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>🗄 DB Search (Index Search — SQLite)</h2>
+        <h2>DB Search</h2>
+        <p>Searches a database made with <b>Tools, Create DB</b>: the names of the files and the text of PDF, Word,
+        Excel, PowerPoint and drawings, without opening the files. <b>Data Brain</b> can use the same database.</p>
 
-        <p>The <b>🗄 DB Search</b> tab searches a database built by <b>Tools → Create DB</b>: file names and
-        the text extracted from PDF, Word, Excel, PowerPoint and drawings, without opening the files
-        themselves. The same database file can also be selected in <b>Data Brain</b>.</p>
-
-        <h3>How to use</h3>
+        <h3>How to use it</h3>
         <ol>
-          <li><b>📂 Import DB</b>: pick one or more <code>.db</code> files (multi-select).</li>
-          <li>The DB dropdown: <b>All DBs</b> searches every imported database at once, or pick one by name.</li>
-          <li>Type a keyword or a KKS tag → Enter or <b>🔍 Search</b>.</li>
-          <li>Tick <b>Latest revision only</b> to hide files that a later revision of the same document supersedes.</li>
-          <li>Click a row to see where it is on its page, double-click it to open the file;
-              <b>📋 Copy</b> copies the selected file name.</li>
+          <li>At the left of the search box is the list of databases: one of them, or <b>All databases</b>. Its last
+              line imports one (<code>.db</code>); the × beside a name takes it off the list, and the file stays.</li>
+          <li>Type words, a KKS tag, a piece of equipment by its name or a switchboard and press Enter.</li>
+          <li><b>Keyword</b> finds the words as they are written, <b>Semantic</b> what is meant, for databases that
+              were made with Semantic ticked.</li>
+          <li><b>Latest revision only</b> hides files that a later revision of the same document replaces.</li>
+          <li>Click a document to see where the words stand on its page, double-click to open the file. A right-click
+              copies its name.</li>
         </ol>
 
-        <h3>The result columns</h3>
+        <h3>The list</h3>
         <ul>
-          <li><b>Name</b> — files whose name contains the keyword come first. Hover over it for the
-              file's folder.</li>
-          <li><b>Rev</b> — the revision read from the document number, marked <i>(superseded)</i> when a
-              later revision of the same document is in the database too.</li>
-          <li><b>Pages</b> — the pages (PowerPoint: slides) the keyword was found on. Empty for Word and
-              Excel files, which have no pages, and for files that matched by name only.</li>
+          <li>Each document has its title, its number and its revision, and at the right the pages the words were found
+              on (slides in PowerPoint). Word and Excel files have no pages. Point at one for its folder and how its
+              text was read.</li>
+          <li>The coloured chips count what the documents are for, P&amp;ID, piping, logic and so on; a click shows only
+              those. The order is by function, or the one picked at the right of the count.</li>
+          <li>In grey: every word is there, but not together.</li>
+          <li><b>Logic in the DCS</b> lists the signals whose names hold your words, when Data Brain has a folder of DCS
+              logic.</li>
         </ul>
-        <p>At most 500 files are shown per database; the count line says so when more matched.</p>
+        <p>At most 500 documents are shown for each database; a line under the count says so when more matched.</p>
+
+        <h3>A tag: what the plant's lists say of it</h3>
+        <p>When you search a whole KKS tag, cards beside the list show what matters most about it: the power, voltage
+        and current of a motor, what feeds it and through which breaker; the type, size, fail position and maker of a valve;
+        the alarm and trip points of a measurement. Then its DCS logic: what stops it, keeps it from starting and
+        starts it. Then the measurements on the machine, its spare parts and its data sheets. A value links to the page
+        it comes from, and the number of a valve's <b>Maker's drawing</b> to the drawing, or to the list that gives the
+        number where the library has no such drawing.
+        <b>What if…</b> supposes something, such as a valve closed or a load, and tells what follows for certain. The
+        sign at the top right copies the values.</p>
+
+        <h3>Its spare parts</h3>
+        <p>The card <b>Spare parts</b> lists what the plant's mandatory and strategic spare part lists give for the
+        machine or the valve: each part with its material or part number, its size, its maker and the quantity listed
+        for both units, which is not what the store has. A document number opens the drawing or the manual at the page
+        that tells of the part, <b>Picture</b> the part's picture in the list, and the page at the right its row. Where
+        there are many, the line at the top of the card looks through them: a part, a maker, a drawing. Parts listed
+        without a KKS tag, most of those inside the steam turbine among them, are on no card.</p>
 
         <h3>KKS tags</h3>
         <p>A keyword that is a whole KKS tag with its unit prefix — <code>00</code>, <code>10</code> or
@@ -758,26 +582,36 @@ del install.cmd</pre>
         <code>10HAC10AA001</code>.</p>
 
         <h3>The page window</h3>
-        <p>Click a result and its page opens in a window of its own, with what you searched framed in red.
-        <b>◀ ▶</b> beside <i>Page</i> turn the pages; beside <i>Place</i>, there when it stands in several
-        places, they go from one to the next (<b>F3</b>, <b>Shift+F3</b>). <b>Ctrl + wheel</b> zooms, and
-        the page moves when you drag it. While the window is open, the next row you click, or reach with
-        the arrow keys, shows in it too; <b>Esc</b> closes it. Move it and size it as you like: it comes
-        back the same. Word, Excel and PowerPoint files have no page to show: double-click them.</p>
-        <p>Beside the page, the KKS tags on it are listed by what they are: pumps, valves, temperatures,
-        pressures and so on. Click one to frame it and to see what the lists say about it in
-        <b>Properties</b>. <b>◀</b> at the top of Properties goes back to what you searched;
-        <b>✕ Close</b> closes a card when you searched neither a tag nor a board.</p>
-        <p>A signal listed under <b>Logic in the DCS</b>, and the logic in <b>Properties</b>, open the
-        sheet of the DCS design that makes the signal, in a window of its own, the signal marked in
-        orange. A row at either edge of the sheet goes to the sheet it comes from or goes to, as on the
-        printed sheet (a menu asks which when there are several); <b>◀ ▶</b> go back and forth, and a
-        right-click on a row shows its signal in <b>Properties</b>. <b>Ctrl + wheel</b> zooms, and the
-        sheet moves when you drag it.</p>
+        <p>Click a document and its page opens in a window of its own, with what you searched framed in red.
+        The arrows beside <i>Page</i> turn the pages; those beside <i>Place</i>, there when it stands in several
+        places, go from one to the next (<b>F3</b>, <b>Shift+F3</b>). <b>Ctrl + wheel</b> zooms, and the page moves
+        when you drag it. While the window is open, the next document you click, or reach with the arrow keys, shows
+        in it too; <b>Esc</b> closes it. Move it and size it as you like: it comes back the same. Word, Excel and
+        PowerPoint files have no page to show: double-click them.</p>
+        <p>Beside the page, the KKS tags on it are listed by what they are: pumps, valves, temperatures, pressures and
+        so on. Click one to frame it and to see its cards. The arrow at the top of the cards goes back to what you
+        searched.</p>
+
+        <h3>The logic sheet window</h3>
+        <p>A signal under <b>Logic in the DCS</b>, or a sheet number on the card <b>DCS logic</b>, opens the sheet of
+        the DCS design that makes the signal, the signal marked in orange; a signal's name on the card goes on to that
+        signal's own cards. A row at either edge of the
+        sheet goes to the sheet it comes from or goes to, as on the printed sheet (a menu asks which when there are
+        several); <b>Alt+Left</b> and <b>Alt+Right</b> go back and forth, and a right-click on a row shows its signal
+        on the cards. <b>Ctrl + wheel</b> zooms, and the sheet moves when you drag it.</p>
+
+        <h3>Equipment by its name</h3>
+        <p>Words that are the name of equipment, in English, in Vietnamese or as the DCS abbreviates it
+        (<code>condensate extraction pump</code>, <code>CEP A</code>), list the equipment called that beside the
+        documents: machines first, then valves, measurements and pipes. A click on a tag shows its cards, and the
+        arrow at the top goes back. The names are those of the equipment, motor, valve, instrument, line, load, set
+        point and I/O lists, mostly written in Unit 1's numbers; <b>Unit 2</b> beside a row opens the same item of
+        the other unit. The lists are read once, in the background, the first time the tab is shown with a database,
+        and again when the database has changed; until then a line says so.</p>
 
         <h3>A switchboard: what it feeds</h3>
         <p>Search a board's code (<code>10BFD01</code>) or name (<code>MCC-STG-1B</code>) and
-        <b>Properties</b> lists its loads from the board's pages of the Electrical Load List, each with its
+        the cards list its loads from the board's pages of the Electrical Load List, each with its
         rating, its breaker from the single line diagrams and its drawer from a cable list, every value
         with the page it came from. Above them, what feeds the board and through which breaker. Loads that
         only another list puts on the board are listed apart, saying which list does: when the lists
@@ -785,15 +619,6 @@ del install.cmd</pre>
         Breakers with no load read above them — spares, the incomer, or a label OCR did not read — are
         listed at the end. A breaker in amber is written on its diagram with another board's code. Click a
         load's tag for everything the lists say about its supply.</p>
-
-        <h3>Building a database for DB Search</h3>
-        <ol>
-          <li>Open <b>Tools → Create DB</b> and choose the document folder and the database file.</li>
-          <li>Build into a <b>new file</b>, or untick <b>Incremental</b> when rebuilding an existing one:
-              an incremental run skips the files it has already indexed, so they would get no page numbers
-              or KKS tags.</li>
-          <li>Import the file here with <b>📂 Import DB</b>.</li>
-        </ol>
 
         <div class="warn">
           <b>Older databases are skipped.</b> A database from <code>create_index2.1.py</code> (such as
@@ -804,6 +629,34 @@ del install.cmd</pre>
         <div class="hint">
           The list of imported databases is remembered between sessions (in <code>db_list.json</code>).
         </div>
+
+        </body>
+        """
+
+    def page_create_db(self) -> str:
+        return f"""
+        {self._base_style()}
+        <body>
+        <h2>Create DB</h2>
+        <p><b>Tools, Create DB</b> reads a folder of documents into a database, for <b>DB Search</b> and
+        <b>Data Brain</b>.</p>
+        <ol>
+          <li>The button under <b>Database</b> makes a new one or opens one. The same menu writes the library report and
+              changes the base path of a database whose folder has moved.</li>
+          <li>Choose the folder. <b>Scan</b> counts its files by kind; a click on a kind lists them, or builds a database of
+              them alone.</li>
+          <li>Tick what is wanted and press <b>Start</b>. The bar says how far it is, <b>Pages being read</b> shows the
+              pages. <b>Stop</b> ends after the file being read, and nothing read is lost.</li>
+          <li>Import the file in DB Search.</li>
+        </ol>
+        <ul>
+          <li><b>Incremental</b>: read only what is new or has changed. A file deleted from the folder leaves the database.</li>
+          <li><b>OCR for scanned PDFs</b>, <b>OCR drawings</b>: read scans, and the tags drawn on drawings. Slow, and only
+              worth it with an NVIDIA graphics card.</li>
+          <li><b>Semantic</b>: for the search by meaning.</li>
+        </ul>
+        <p>The window can stay open while you work in the app, and a build goes on when it is closed by mistake: the app
+        shows it again before it ends. <b>Search</b> in it looks through the database being made.</p>
 
         <h3>Damaged text layers</h3>
         <p>Some PDFs look right but copy as nonsense (<code>GLVFKDUJH</code> for <i>discharge</i>), so a
@@ -838,44 +691,30 @@ del install.cmd</pre>
         </body>
         """
 
-    def page_tools_exe(self) -> str:
+    def page_tools(self) -> str:
         return f"""
         {self._base_style()}
         <body>
-        <h2>Tools / EXE Launcher</h2>
+        <h2>Tools and Add-ons</h2>
 
-        <h3>Panel "Tools" (sidebar phải)</h3>
-        <p>Các tool dựng sẵn trong app:</p>
+        <h3>Tools</h3>
         <table>
-          <tr><th>Nút</th><th>Chức năng</th></tr>
-          <tr><td>📋 <b>List Files</b></td><td>Chọn nhiều thư mục cùng lúc (Ctrl/Shift+click), xem dạng cây phân cấp folder/file, tick chọn để thêm vào phạm vi search</td></tr>
-          <tr><td>🔄 <b>Sync Folders</b></td><td>Đồng bộ nội dung Folder A → Folder B, xem song song 2 cây thư mục (Source | Target); cấu hình lưu ở <code>sync_config.json</code></td></tr>
-          <tr><td>🔍 <b>Duplicates</b></td><td>Quét file trùng nội dung — xem chi tiết ở mục <i>Search Duplicates</i></td></tr>
-          <tr><td>📝 <b>Open Notes</b></td><td>Mở/tạo file <code>Notes.xlsm</code> (sổ ghi chú dạng Excel — khác với tab 📝 Notes trong panel <b>Preview</b>, vốn là note HTML gắn theo từng file PDF)</td></tr>
-          <tr><td>🔗 <b>Hyperlink Notes</b></td><td>Chọn file đã tick trong cây kết quả → gắn hyperlink các file đó vào 1 ô trong <code>Notes.xlsm</code></td></tr>
-          <tr><td>📊 <b>Google Sheet</b></td><td>So sánh nội dung 2 tab trong 1 Google Sheet (diff checker) — hoạt động không cần API key (sheet "Anyone with link"), có API key thì tự load tên tab</td></tr>
+          <tr><th>Button</th><th>What it does</th></tr>
+          <tr><td><b>Duplicates</b></td><td>Finds files with the same content in the folder of File Search</td></tr>
+          <tr><td><b>List Files</b></td><td>Lists the files of one or more folders as a tree, to copy their paths, rename or
+              delete them, or to add the folders to those searched</td></tr>
+          <tr><td><b>Sync Folders</b></td><td>Shows two folders side by side and copies what is new from the first to the second</td></tr>
+          <tr><td><b>Open Notes</b></td><td>Opens <code>Notes.xlsm</code>, a notebook in Excel. The notes on a PDF are another
+              thing: they stand beside its pages in File Search</td></tr>
+          <tr><td><b>Hyperlink Notes</b></td><td>Puts links to the ticked files into a cell of <code>Notes.xlsm</code></td></tr>
+          <tr><td><b>Google Sheet</b></td><td>Compares two tabs of a Google Sheet that anyone with the link can read. With a
+              key it lists the tabs by itself</td></tr>
+          <tr><td><b>Create DB</b></td><td>Makes the databases that DB Search and Data Brain read</td></tr>
         </table>
 
-        <h3>Panel "ADD ON" — gắn EXE ngoài</h3>
-        <p>Giúp bạn "gắn" các phần mềm/EXE hay dùng vào giao diện để mở nhanh.</p>
-        <h4>Ví dụ tool nên gắn</h4>
-        <ul>
-          <li>PDF reader</li>
-          <li>CAD viewer (DWG/DXF)</li>
-          <li>DCS/SCADA viewer (nếu có)</li>
-          <li>Notepad++ / VS Code</li>
-          <li>Tool nội bộ công ty</li>
-        </ul>
-        <h4>Cách dùng</h4>
-        <ol>
-          <li>Bấm <b>ADD ON ➕</b> → chọn file .exe.</li>
-          <li>Tool xuất hiện trong danh sách bên dưới nút ADD ON.</li>
-          <li>Click để mở tool nhanh.</li>
-        </ol>
-        <div class="hint">
-          <b>Gợi ý:</b> Bạn nên đặt tên tool theo workflow:
-          <code>PDF</code>, <code>DWG Viewer</code>, <code>OCR</code>, <code>Log Viewer</code>, <code>Trend Tool</code>…
-        </div>
+        <h3>Add-ons</h3>
+        <p><b>Add a program</b> puts a program of yours (a CAD viewer, a PDF tool, Notepad++…) into the panel; a click
+        starts it. A right-click and <b>Release</b> take it out again.</p>
         </body>
         """
 
@@ -883,128 +722,73 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>NotebookLM &amp; Studio</h2>
+        <h2>NotebookLM</h2>
+        <p>The notebooks of your Google account, asked from here.</p>
 
-        <h3>Đăng nhập lần đầu</h3>
+        <h3>Signing in</h3>
         <ol>
-          <li>Bấm <b>🔑 Switch Account</b> → trình duyệt tự mở → đăng nhập Google.</li>
-          <li>Sau khi đăng nhập xong, bấm <b>✅ Save Login</b> trong app.</li>
-          <li>Các lần sau app tự load danh sách notebook, không cần đăng nhập lại.</li>
+          <li><b>Log in</b>, top right: a browser window opens. Sign in to Google until it shows your notebooks.</li>
+          <li><b>Save login</b> in the app. It is remembered; <b>Switch account</b> signs in with another one.</li>
         </ol>
-        <div class="hint">
-          <b>File session:</b> <code>%USERPROFILE%\\.notebooklm\\storage_state.json</code> —
-          xóa file này để đăng nhập tài khoản khác.
-        </div>
+        <p>When Google asks for one more step (a code, a selfie), do it in that window and press <b>Save login</b> again.</p>
 
-        <h3>Cây Notebooks (panel trái)</h3>
+        <h3>The notebooks</h3>
         <ul>
-          <li>Danh sách notebook hiển thị dạng <b>cây</b>. Click chọn notebook để load chat.</li>
-          <li><b>Double-click</b> (hoặc bấm mũi tên ▶) để <b>expand</b> và xem danh sách source con.</li>
-          <li>Mỗi source con có <b>checkbox</b> — tick để chọn file tham gia generate artifact.</li>
-          <li>Dòng đầu <b>☑ Select All</b>: tick/bỏ tick toàn bộ source của notebook đó.</li>
-          <li>Mặc định tất cả source được tick (dùng tất cả khi generate).</li>
-          <li>Click phải source → menu: <i>View Content, Create Mind Map, Delete</i>.</li>
+          <li>Click one to open it. Click its <b>picture</b> to tick it: a question then goes to all that are ticked, and
+              <b>Merge…</b> makes one new notebook of their files.</li>
+          <li><b>New notebook</b> makes one, <b>Upload a folder…</b> makes them of all the documents in a folder, 100 in
+              each. Files can also come from File Search and from a container, with a right-click.</li>
+          <li>A right-click renames or deletes a notebook (<b>F2</b>, <b>Delete</b>).</li>
         </ul>
 
-        <div class="ok">
-          <b>3 cách tạo Mind Map — khác nhau ở chỗ có lưu lại hay không:</b>
-          <table>
-            <tr><th>Cách</th><th>Nơi bấm</th><th>Có lưu vĩnh viễn?</th></tr>
-            <tr><td>1. Preview panel</td><td>Tab 📝 Notes → nút 🗺 Mind Map</td>
-                <td>❌ Không — notebook tạm, xóa ngay sau khi xong, chỉ cache local theo file</td></tr>
-            <tr><td>2. Click phải Source</td><td>Cây Notebooks/Sources → <i>Create Mind Map</i></td>
-                <td>❌ Không — có file local thì giống Cách 1; không có file local thì tạo online tạm thời (không thành artifact)</td></tr>
-            <tr><td>3. Studio panel</td><td>🎨 Studio → nút 🗺 Mind Map</td>
-                <td>✅ Có — lưu thành <b>artifact thật</b> trong notebook, hiện trong "Existing Artifacts", mở lại bất cứ lúc nào</td></tr>
-          </table>
-          Muốn giữ lại mind map lâu dài (chia sẻ, xem lại sau) → luôn dùng <b>Cách 3 (Studio)</b>.
-          Muốn xem nhanh không cần lưu → dùng Cách 1 hoặc 2.
-        </div>
-
-        <h3>Tab Chat</h3>
+        <h3>Asking</h3>
         <ul>
-          <li>Nhập câu hỏi → <b>Send</b>. Kết quả có trích nguồn bên dưới.</li>
-          <li>Click đoạn trích → app tự mở file PDF và nhảy đến trang tương ứng (nếu file có local path).</li>
-          <li>Câu trả lời dạng bảng → click link <b>📊 .xlsx</b> để mở file Excel tự động tạo.</li>
-          <li><b>📌 Note</b>: lưu nội dung chat hiện tại thành Note trong Studio. App tự mở Studio panel sau khi lưu.</li>
+          <li>Each notebook has a conversation of its own. While one is answering you can ask another.</li>
+          <li>A number in the answer is a source: a click opens the file at that page when it is on this computer.
+              The passages stand under the answer.</li>
+          <li>Under each answer: <b>Save as note</b> keeps it in the notebook, <b>Save to Obsidian</b> writes it into your
+              vault, <b>Open the table in Excel</b> is there when it has one. A right-click on the first two offers more.</li>
+          <li><b>Ask next</b> suggests questions; a click asks one.</li>
+          <li>The picture button, or Ctrl+V, adds a picture to a question. Vision AI reads it, with a key in
+              <b>Config LLM</b>.</li>
         </ul>
 
-        <h3>Tab Sources</h3>
+        <h3>Sources</h3>
         <ul>
-          <li>Danh sách file đã add vào notebook đang chọn.</li>
-          <li>Mỗi file có <b>checkbox</b> — sync 2 chiều với cây Notebooks bên trái.</li>
-          <li><b>☐ Select All</b> ở header: chọn/bỏ chọn tất cả.</li>
-          <li>Khi có file được tick → nút <b>🗑 Delete Selected</b> hiện ra để xóa hàng loạt.</li>
-          <li><b>📄 Add File</b>: thêm file PDF/DOCX/TXT vào notebook.</li>
-          <li><b>📡 Phân tích Sơ đồ (Vision AI)</b>: tick trước khi Add File để phân tích bản vẽ kỹ thuật bằng Vision LLM, tạo thêm nguồn mô tả cấu trúc sơ đồ.</li>
+          <li><b>Add files…</b> adds PDF, Word, text and other files. With <b>Vision AI</b> ticked, pages of a PDF that are
+              drawings are also described by a model that sees them; pages with text are read as they are, which costs
+              nothing.</li>
+          <li>The ticks say which sources the <b>Studio</b> works from. A question always goes to all of them.</li>
+          <li>A right-click shows a source's text as Google has read it, draws a mind map of it or deletes it.</li>
+        </ul>
+
+        <h3>Studio</h3>
+        <ul>
+          <li>One click makes a mind map, a briefing, a study guide, flashcards, a quiz, a data table, an infographic,
+              slides or an audio talk from the sources that are ticked. It is made at Google and kept in the notebook;
+              you can go on working, and the app says when it is ready.</li>
+          <li>Below stands all that was made, and the notes. A click opens one, a right-click offers the rest. A note can
+              be made a source.</li>
         </ul>
         <div class="hint">
-          <b>Vision AI — Hybrid mode:</b> App tự detect từng trang PDF.<br>
-          • Trang có ≥50 từ text → dùng fitz extract (nhanh, chính xác, 0 chi phí).<br>
-          • Trang có ít text (bản vẽ thuần ảnh) → gọi Vision LLM để phân tích.<br>
-          Kết quả ghi rõ: <i>[Hybrid: 12 trang fitz, 3 trang Vision via Gemini]</i>
+          <b>A mind map in three ways:</b> of the PDF beside File Search, or of one source here with a right-click, for a
+          look at it now; with the Studio, to keep it in the notebook.
         </div>
 
-        <h3>🎨 Studio Panel</h3>
-        <p>Bấm nút <b>🎨 Studio</b> ở thanh sidebar trái (bên dưới Preview) để mở/đóng panel Studio.</p>
+        <h3>The language</h3>
+        <p>Beside the account: what NotebookLM writes in. It counts for all your notebooks.</p>
 
-        <h4>Generate Artifact</h4>
+        <h3>Config LLM: translation and Vision AI</h3>
+        <p><b>Config LLM</b>, at the bottom of the bar at the left, holds the keys and the models:</p>
         <table>
-          <tr><th>Nút</th><th>Tạo ra</th></tr>
-          <tr><td>🗺 Mind Map</td><td>Sơ đồ tư duy dạng HTML tương tác, có thể zoom/collapse</td></tr>
-          <tr><td>📄 Briefing Doc</td><td>Tóm tắt ngắn gọn theo dạng báo cáo</td></tr>
-          <tr><td>📚 Study Guide</td><td>Tài liệu học theo cấu trúc câu hỏi–giải đáp</td></tr>
-          <tr><td>🃏 Flashcards</td><td>Thẻ ghi nhớ hỏi–đáp</td></tr>
-          <tr><td>❓ Quiz</td><td>Bộ câu hỏi trắc nghiệm</td></tr>
-          <tr><td>📊 Data Table</td><td>Bảng dữ liệu trích xuất từ tài liệu</td></tr>
-          <tr><td>🖼 Infographic</td><td>Infographic tóm tắt</td></tr>
-          <tr><td>🎞 Slide Deck</td><td>Bộ slide trình bày</td></tr>
-          <tr><td>🎙 Audio</td><td>File audio (podcast style)</td></tr>
+          <tr><th>Provider</th><th>What it is good for</th></tr>
+          <tr><td>Gemini</td><td>Text and pictures: the first choice for Vision AI</td></tr>
+          <tr><td>Groq</td><td>Fast, text only: it takes no pictures</td></tr>
+          <tr><td>OpenRouter</td><td>Has free models, also for pictures</td></tr>
+          <tr><td>Ollama</td><td>Runs on this computer: no key, no internet</td></tr>
         </table>
-        <div class="ok">
-          <b>Lọc theo source:</b> Tick chọn file ở cây Notebooks hoặc tab Sources trước khi Generate —
-          artifact sẽ chỉ dùng những file đã tick. Không tick → dùng toàn bộ notebook.
-        </div>
-
-        <h4>Notes (trong Studio)</h4>
-        <ul>
-          <li>Hiển thị danh sách Note đã lưu trong notebook.</li>
-          <li>Double-click Note → xem nội dung. Có thể <b>Convert to Source</b> để thêm vào nguồn.</li>
-          <li>Click phải → <i>Delete Note</i>.</li>
-        </ul>
-
-        <h4>Existing Artifacts</h4>
-        <ul>
-          <li>Danh sách artifact đã tạo trước (Mind Map, Report, Audio…).</li>
-          <li>Double-click → mở artifact. Click phải → <i>Delete</i>.</li>
-        </ul>
-
-        <h3>Tóm tắt PDF trong Notes (NbLM)</h3>
-        <p>Mở PDF trong Preview → tab <b>Notes</b> → bấm <b>📓 NbLM</b>:</p>
-        <ol>
-          <li>App upload file lên notebook → tóm tắt → xóa source → trả kết quả vào ô Notes.</li>
-        </ol>
-        <div class="warn">Cần đã đăng nhập NotebookLM trước. Nếu chưa có notebook nào, app tự tạo <i>Auto Summary</i>.</div>
-
-        <h3>Dịch thuật (🌐 VI)</h3>
-        <ul>
-          <li>Tab <b>Notes</b> → bấm <b>🌐 VI</b> để dịch sang tiếng Việt qua LLM API.</li>
-          <li>Bấm lại để toggle về bản gốc.</li>
-          <li>Provider dịch cấu hình tại <b>⚙ Config LLM</b> → <i>Translate Provider</i>.</li>
-        </ul>
-
-        <h3>Cấu hình LLM (API Keys &amp; Models)</h3>
-        <p>Bấm <b>⚙ Config LLM</b> ở thanh sidebar trái (dưới <b>Add-ons</b>) để mở <b>LLM Settings</b>. Có thể nhập key và <b>chỉnh model</b> cho từng provider:</p>
-        <table>
-          <tr><th>Provider</th><th>Model mặc định</th><th>Ghi chú</th></tr>
-          <tr><td>Gemini</td><td>gemini-3.6-flash</td><td>Hỗ trợ Vision AI cho bản vẽ — provider Vision chính</td></tr>
-          <tr><td>Groq</td><td>openai/gpt-oss-120b</td><td>Nhanh, chỉ text — <b>không</b> nhận ảnh</td></tr>
-          <tr><td>OpenRouter</td><td>google/gemma-4-31b-it:free</td><td>Free tier, có Vision — dự phòng</td></tr>
-          <tr><td>Ollama</td><td>llama3.1:8b</td><td>Chạy local, không cần key, không cần internet</td></tr>
-        </table>
-        <div class="hint">Model trên cloud bị nhà cung cấp gỡ bỏ theo thời gian. Nếu gặp lỗi
-        <code>404 model not found</code>, mở <b>⚙ Config LLM</b> và nhập tên model mới.</div>
-        <div class="hint">File cấu hình: <code>&lt;thư mục app&gt;\\app_data\\llm_config.json</code></div>
+        <div class="hint">Providers withdraw models from time to time. When one answers <code>404 model not found</code>,
+        choose another there. The settings are in <code>app_data\\llm_config.json</code>.</div>
         </body>
         """
 
@@ -1012,26 +796,26 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>Shortcuts & Mouse Actions</h2>
-
-        <h3>Phím tắt</h3>
+        <h2>Keys and mouse</h2>
+        <table>
+          <tr><th>Where</th><th>Keys</th><th>What they do</th></tr>
+          <tr><td rowspan="2">Everywhere</td><td>F1</td><td>This guide</td></tr>
+          <tr><td>Ctrl+Tab, Ctrl+Shift+Tab</td><td>The next tab, the one before</td></tr>
+          <tr><td rowspan="3">File Search</td><td>Space, or a click on the picture</td><td>Tick a file</td></tr>
+          <tr><td>Ctrl+A, Ctrl+Shift+A</td><td>Tick all, tick none</td></tr>
+          <tr><td>Ctrl+F</td><td>Find words in the PDF shown</td></tr>
+          <tr><td rowspan="2">DB Search</td><td>Up, Down</td><td>The next document; its page follows while the page window is open</td></tr>
+          <tr><td>Enter, Esc</td><td>Open its page, close it</td></tr>
+          <tr><td>Page window</td><td>Page Up, Page Down, F3, Shift+F3, Ctrl + wheel</td><td>Turn the page, the next place, zoom</td></tr>
+          <tr><td>Logic sheet</td><td>Alt+Left, Alt+Right, Ctrl+0, Ctrl + wheel</td><td>Back, forth, the whole width, zoom</td></tr>
+          <tr><td>Data Brain</td><td>Enter, Ctrl+V</td><td>Send, attach what was copied</td></tr>
+          <tr><td>NotebookLM</td><td>F2, Delete</td><td>Rename, delete the notebook picked</td></tr>
+        </table>
         <ul>
-          <li><span class="kbd">F1</span> → mở User Guide</li>
-          <li>(Nếu có) <span class="kbd">Esc</span> → đóng dialog</li>
+          <li><b>Double-click</b> opens a file in its own program, <b>right-click</b> shows what else can be done.</li>
+          <li><b>Drag the gap</b> between a list and what stands beside it to share the width; the small arrow in it folds
+              the list away.</li>
         </ul>
-
-        <h3>Chuột</h3>
-        <ul>
-          <li><b>Double-click</b> kết quả → mở file</li>
-          <li><b>Click</b> container → xem danh sách file</li>
-          <li><b>Click</b> trích dẫn nguồn trong tab NotebookLM/Claude → mở file nguồn tương ứng</li>
-          <li><b>Lăn chuột</b> trên sơ đồ container (chế độ TB/LR) → zoom in/out</li>
-        </ul>
-
-        <div class="hint">
-          <b>Gợi ý:</b> Nếu bạn muốn thêm shortcut khác (VD: Ctrl+F focus search box, Ctrl+L load store),
-          có thể gắn trong <code>keyPressEvent</code> ở app chính.
-        </div>
         </body>
         """
 
@@ -1039,29 +823,30 @@ del install.cmd</pre>
         return f"""
         {self._base_style()}
         <body>
-        <h2>Workflow Templates (Best practice)</h2>
+        <h2>Workflow templates</h2>
 
-        <h3>Template 1 – Xử lý sự cố (Trip / Alarm)</h3>
+        <h3>A trip or an alarm</h3>
         <ol>
-          <li>Search theo tag/KKS: <code>87G</code>, <code>40</code>, <code>UAT</code>…</li>
-          <li>Tạo container: <code>Trip-YYYY-MM-DD-Shift</code></li>
-          <li>Add vào container: SLD, logic trip, SOE/log, SOP, báo cáo cũ</li>
-          <li>Notes: ghi "Symptom → Evidence → Hypothesis → Action"</li>
-          <li>Tab <b>🤖 Claude</b>: bấm <b>🔬 Diagnose</b>, mô tả triệu chứng → xem cây nguyên nhân + bằng chứng → <b>Generate KV-OP Report</b> để có bản nháp báo cáo ngay</li>
+          <li>Search the tag or the protection: <code>87G</code>, <code>UAT</code>, <code>10LCB10</code>.</li>
+          <li>Make a container: <code>Trip-2026-01-15-Shift-A</code>.</li>
+          <li>Put into it the single line diagram, the trip logic, the event log, the procedure and earlier reports.</li>
+          <li>Write into the notes: symptom, evidence, hypothesis, action.</li>
+          <li><b>Data Brain</b>, <b>Diagnose</b>: describe the symptom and look through the causes with their evidence, then
+              <b>Write the KV-OP report</b> for a first draft.</li>
         </ol>
 
-        <h3>Template 2 – Commissioning / Test</h3>
+        <h3>Commissioning or a test</h3>
         <ol>
-          <li>Container: <code>Commissioning-[System]-[Test]</code></li>
-          <li>Nhóm file: procedure, datasheet, ITP, forms, drawings</li>
-          <li>Notes: lưu checklist + acceptance criteria</li>
+          <li>Make a container for each: <code>Commissioning-Boiler-Hydrotest</code>.</li>
+          <li>Put into it the procedure, the data sheets, the inspection plan, the forms and the drawings.</li>
+          <li>Keep the checklist and the acceptance criteria in the notes.</li>
         </ol>
 
-        <h3>Template 3 – Dọn tài liệu (khử trùng)</h3>
+        <h3>Tidying documents</h3>
         <ol>
-          <li>Quét Duplicates theo từng thư mục con</li>
-          <li>Giữ bản mới nhất hoặc bản "đúng chuẩn naming"</li>
-          <li>Batch rename để đồng bộ tên</li>
+          <li><b>Duplicates</b>, one folder after another.</li>
+          <li>Keep the latest revision, or the copy that has the proper name.</li>
+          <li><b>Batch Rename</b> makes the names alike.</li>
         </ol>
         </body>
         """
@@ -1072,145 +857,29 @@ del install.cmd</pre>
         <body>
         <h2>Troubleshooting</h2>
 
-        <h3>1) Search không ra kết quả</h3>
+        <h3>A search finds nothing</h3>
         <ul>
-          <li>Kiểm tra bạn đã chọn đúng folder gốc chưa.</li>
-          <li>Thử keyword ngắn hơn, bỏ ký tự đặc biệt.</li>
-          <li>Dùng <code>@keyword</code> để fuzzy.</li>
-          <li>Dùng <code>*</code> nếu file có tên dài.</li>
-          <li>Dùng <code>%</code> để loại bớt keyword gây nhiễu.</li>
+          <li><b>File Search</b>: look whether the right folder is chosen. Then type less of the name, or
+              <code>@</code> before it.</li>
+          <li><b>DB Search</b>: it knows only what was read into the database. A file added since needs <b>Create DB</b> with
+              <b>Incremental</b>, a scan needs it with OCR.</li>
         </ul>
 
-        <h3>2) Duplicates quét lâu</h3>
+        <h3>Data Brain does not answer</h3>
         <ul>
-          <li>Folder quá lớn hoặc nhiều file dung lượng lớn.</li>
-          <li>Giải pháp: quét theo từng thư mục con / theo từng loại file.</li>
+          <li>Top right it says <b>not signed in</b>: click <b>Login</b> and sign in, in the console window that opens.</li>
+          <li>It says <b>Claude CLI not found</b>: see <b>Data Brain: install and sign in</b>.</li>
+          <li>Top left it says <b>No document DB</b>: click it and choose a database made with <b>Tools, Create DB</b>. One
+              made with the old <code>create_index2.1.py</code>, such as <code>AB Drawings.db</code>, cannot be used.</li>
         </ul>
 
-        <h3>3) Tab Claude không phản hồi / báo lỗi</h3>
-        <ul>
-          <li>Chưa đăng nhập Claude Code CLI → bấm <b>🔑 Login</b>, đăng nhập trong cửa sổ console hiện ra.</li>
-          <li>Nếu vẫn lỗi, kiểm tra máy đã cài <code>claude</code> CLI (Claude Code) chưa.</li>
-          <li>Step-by-step install and sign-in: see <b>Data Brain — Install &amp; Sign-in</b>.</li>
-        </ul>
+        <h3>NotebookLM says that the sign-in has expired</h3>
+        <p>Google ends a sign-in after some time, or when the password changes. Click <b>Log in</b> and sign in again.</p>
 
-        <h3>4) Tab Claude — Diagnose / Quick Card / Work Pack / Trend Data không chạy được</h3>
+        <h3>Notes are not kept, or a picture does not show</h3>
         <ul>
-          <li>Chưa chọn DB → bấm <b>📂 Select DB</b>, chọn đúng file <code>.db/.sqlite</code> chứa tài liệu kỹ thuật
-              (bảng <code>files</code>/<code>chunks</code> + FTS5, built by Tools → Create DB — <b>not</b> an
-              old <code>create_index2.1.py</code> database such as <code>AB Drawings.db</code>).</li>
-          <li>Nếu chọn nhầm DB (thiếu bảng <code>chunks</code>/FTS5), app sẽ không tìm được ngữ cảnh phù hợp.</li>
+          <li>The app writes into the folder <code>app_data</code> beside it. In a folder that is read-only nothing is kept.</li>
+          <li>Make a very large picture smaller before you put it in.</li>
         </ul>
-
-        <h3>5) NotebookLM báo "Không thể tự làm mới session"</h3>
-        <ul>
-          <li>Nguyên nhân: session/cookie Google đã hết hạn (thường do lâu ngày không dùng hoặc đổi mật khẩu),
-              không phải lỗi code.</li>
-          <li>Giải pháp: bấm <b>🔑 Switch Account</b> để đăng nhập Google lại thủ công 1 lần.</li>
-        </ul>
-
-        <h3>6) Notes không lưu / không hiện ảnh</h3>
-        <ul>
-          <li>Kiểm tra quyền ghi file (folder chỉ đọc).</li>
-          <li>Ảnh quá lớn: thử resize ảnh trước khi insert.</li>
-        </ul>
-
-        <div class="ok">
-          <b>Pro tip:</b> Nếu bạn muốn app "không bao giờ đơ", các tác vụ nặng (search folder lớn, duplicates,
-          gọi AI) đều nên chạy trong <b>QThread/QRunnable</b> nền — app hiện đã làm vậy cho Duplicates, Claude chat.
-        </div>
         </body>
         """
-
-
-    def page_prompt(self) -> str:
-        return f"""
-        {self._base_style()}
-        <body>
-        <h2>Prompt (lệnh ẩn)</h2>
-        <p>Gõ các lệnh đặc biệt vào ô <b>Filename Keyword</b> rồi bấm <b>Search</b> để kích hoạt chức năng ẩn.</p>
-
-        <table>
-          <tr><th>Lệnh</th><th>Chức năng</th><th>Ghi chú</th></tr>
-          <tr>
-            <td><code>$synonym</code></td>
-            <td>Mở trình chỉnh sửa từ đồng nghĩa</td>
-            <td>Thêm / sửa / xóa từ đồng nghĩa dùng cho tìm kiếm <code>@keyword</code></td>
-          </tr>
-          <tr>
-            <td><code>$stats</code></td>
-            <td>Xem thống kê file đã mở</td>
-            <td>
-              Mở dialog <b>File Open Statistics</b>: lưới nhiệt kiểu GitHub contribution graph (16 tuần gần nhất,
-              đậm nhạt theo số lần mở/ngày) + bảng xếp hạng file mở nhiều nhất (🔥 nhiều nhất, 📈/📄/🗒️ theo mức độ).
-              Có thể lọc theo <b>Year</b>/<b>Month</b> rồi bấm <b>View</b>.
-            </td>
-          </tr>
-          <tr>
-            <td><code>@keyword</code></td>
-            <td>Tìm kiếm mờ (fuzzy) + từ đồng nghĩa</td>
-            <td>Dùng khi không nhớ chính xác tên file</td>
-          </tr>
-          <tr>
-            <td><code>A % B</code></td>
-            <td>Tìm chứa A, loại trừ B</td>
-            <td>Ví dụ: <code>report % backup</code></td>
-          </tr>
-          <tr>
-            <td><code>A * B</code></td>
-            <td>Tìm chứa cả A và B (thứ tự bất kỳ)</td>
-            <td>Ví dụ: <code>UAT * trip</code></td>
-          </tr>
-          <tr>
-            <td><code>folder:name</code></td>
-            <td>Tìm <b>thư mục</b> theo tên (thay vì file)</td>
-            <td>Ví dụ: <code>folder:boiler</code>, <code>folder:UAT*trip</code> — kết quả hiện icon 📁, double-click mở Explorer</td>
-          </tr>
-          <tr>
-            <td><code>@colour0</code></td>
-            <td>Đổi giao diện → <b>Metal Blue</b> (màu gốc)</td>
-            <td rowspan="7">Gõ vào ô Keyword rồi bấm Search. Không cần chọn folder.</td>
-          </tr>
-          <tr>
-            <td><code>@colour1</code></td>
-            <td>Đổi giao diện → <b>Navy Gold</b></td>
-          </tr>
-          <tr>
-            <td><code>@colour2</code></td>
-            <td>Đổi giao diện → <b>Emerald</b></td>
-          </tr>
-          <tr>
-            <td><code>@colour3</code></td>
-            <td>Đổi giao diện → <b>Violet</b></td>
-          </tr>
-          <tr>
-            <td><code>@colour4</code></td>
-            <td>Đổi giao diện → <b>Rose Gold</b></td>
-          </tr>
-          <tr>
-            <td><code>@colour5</code></td>
-            <td>Đổi giao diện → <b>Arctic Frost</b></td>
-          </tr>
-          <tr>
-            <td><code>@colour6</code></td>
-            <td>Đổi giao diện → <b>Ghost Purple</b></td>
-          </tr>
-        </table>
-
-        <div class="hint">
-          <b>Lưu ý:</b> Các lệnh <code>$</code> không phân biệt hoa thường.
-          Không cần chọn folder trước khi dùng lệnh <code>$</code>.<br>
-          Lệnh <code>@colour</code> đổi màu ngay lập tức, không cần folder.
-        </div>
-        </body>
-        """
-
-# (Optional) quick manual test
-if __name__ == "__main__":
-    from PySide6.QtWidgets import QApplication
-    import sys
-
-    app = QApplication(sys.argv)
-    dlg = HelpDialog()
-    dlg.show()
-    sys.exit(app.exec())

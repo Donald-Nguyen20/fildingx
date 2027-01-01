@@ -1,888 +1,323 @@
 """
-ui/themes.py — 7 bộ màu cho toàn app.
-Mỗi theme gồm:
-  - name : tên hiển thị
-  - qss  : stylesheet toàn app
+ui/themes.py — the colours of the app, and the one stylesheet made from them.
+
+A Palette names each colour by the job it does: what a card is filled with, what a
+link is written in, what a selected row lies on. Widgets that paint themselves read
+it from now(); all the others get it through qss(), which is set on the whole
+application, so a dialog looks like the window it came from. A colour is written
+anywhere else only where the colour itself is the message.
+
+The palette in use is kept in ui_state.json. It is changed with the button at the top
+of the bar at the left (ui/main_window.py), or with @colour0 … @colour5 typed as a
+keyword in File Search.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+
+from PySide6.QtCore import QPointF, QRect
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QRadialGradient
+
+import paths
+from ui import ui_state
+
+_KEY = "colours"                     # in ui_state.json: the palette's key
+FONT = "Segoe UI Variable Text", "Segoe UI"
+FONT_BIG = "Segoe UI Variable Display", "Segoe UI"
+
+
+@dataclass(frozen=True)
+class Palette:
+    key: str
+    name: str
+    accent: str                      # buttons, links, what is chosen
+    soft: str                        # the accent, thinned: a chosen row, a page's chip
+    page: str                        # behind the cards
+    rail: tuple                      # the bar at the left, top to bottom
+    line: str                        # round a card or a field
+    line2: str                       # between two rows
+    ink: str
+    ink2: str                        # the second thing read
+    ink3: str                        # notes, dates, what is off
+    rail_ink: str = "#c9dcf2"
+    rail_on: str = "#ffffff"         # the tab in front: what its tile is filled with
+    rail_on_ink: str = ""            # and its picture and name; the accent
+    card: str = "#ffffff"
+    glass: int = 255                 # how much of the page a card hides
+    field: str = "#ffffff"
+    on_accent: str = "#ffffff"
+    amber: str = "#8a5200"           # an alarm, a limit
+    amber_bg: str = "#fdf0d8"
+    red: str = "#c0281b"             # a trip, a fault
+    red_bg: str = "#fde8e5"
+    green: str = "#1a7a43"           # done, running, in use
+    green_bg: str = "#e0f3e6"
+    shadow: str = "#12304f"
+    bubble: tuple = ()               # behind a question, from one side to the other; the accent
+    glow: tuple = ()                 # lights on the page: (x, y, radius, colour, strength), of 1600 x 1000
+    dark: bool = False
+
+
+PALETTES = (
+    Palette("dawn", "Dawn", "#2f58c6", "#e3eafc", "#eef2fd", ("#dfeafd", "#e9e6fb"), "#dbe0f0", "#e8ebf6",
+            "#17203a", "#50597a", "#666f8f", rail_ink="#50597a", glass=218, bubble=("#7a64d3", "#2f58c6"),
+            glow=((180, 60, 900, "#bcd9ff", 235), (1010, -120, 820, "#d9cdfb", 215),
+                  (1560, 900, 900, "#ffd3bd", 235), (420, 1060, 760, "#c6efe6", 215))),
+    Palette("ocean", "Ocean", "#0b67c2", "#e2eefa", "#edf3fa", ("#0a2440", "#10497f"), "#d8e3ee", "#e8eff6",
+            "#0f1b29", "#4b5b6e", "#667585"),
+    Palette("jade", "Jade", "#0a7770", "#dcf0ec", "#edf5f3", ("#04312f", "#0c5f59"), "#d4e4e0", "#e5efec",
+            "#0c2321", "#465d5a", "#5f7471", rail_ink="#c5e3de"),
+    Palette("pine", "Pine", "#23753f", "#e1f1e3", "#f1f6ee", ("#14301d", "#27603a"), "#dae6d6", "#e8f0e5",
+            "#14231a", "#4c5e51", "#627466", rail_ink="#cbe3cf"),
+    Palette("indigo", "Indigo", "#4a45bd", "#e8e7fb", "#f1f1fa", ("#1c1a47", "#3a3591"), "#dddcf0", "#eae9f6",
+            "#191833", "#525172", "#6a6987", rail_ink="#d5d3f3"),
+    Palette("night", "Night", "#62b4ff", "#1c3750", "#111920", ("#0b1118", "#0f1a26"), "#293744", "#22303b",
+            "#e9f0f6", "#a5b4c2", "#8799a5", rail_ink="#a5b4c2", rail_on="#1c3750",
+            card="#1a242e", field="#141d26", on_accent="#0b1118", amber="#f5bd66", amber_bg="#3b2d14",
+            red="#ff9384", red_bg="#43211d", green="#6fd39a", green_bg="#173526", shadow="#000000",
+            bubble=("#1d4a70", "#205b8c"), dark=True),
+)
+
+# What answers and cards are written in, as HTML.
+_WRITTEN = ("ink", "ink2", "ink3", "accent", "soft", "line", "line2", "card", "amber", "amber_bg", "red", "red_bg",
+            "green", "green_bg")
+
+_now = next((p for p in PALETTES if p.key == ui_state.get(_KEY)), PALETTES[0])
+
+
+def now() -> Palette:
+    return _now
+
+
+def choose(palette: Palette) -> None:
+    """Take this palette from now on; use() puts it on the screen."""
+    global _now
+    _now = palette
+    ui_state.put(_KEY, palette.key)
+
+
+def colour(name: str) -> str:
+    """The colour of that name in the palette ("amber"), or one picked for a light card
+    ("#c58208") as it has to be on this palette's."""
+    return getattr(_now, name, None) or (QColor(name).lighter(150).name() if _now.dark else name)
+
+
+def turns(old: Palette) -> dict:
+    """{a colour of `old`: the one that does its job now}, each as six hex digits."""
+    return {getattr(old, name)[1:]: getattr(_now, name)[1:] for name in reversed(_WRITTEN)}
+
+
+def turned(text: str, key: str) -> str:
+    """HTML written in the palette `key`, in the colours in use now."""
+    old = next((p for p in PALETTES if p.key == key), _now)
+    pairs = turns(old)
+    return re.sub("|".join(pairs), lambda m: pairs[m[0]], text) if old is not _now else text
+
+
+def rgba(colour: str, alpha: int) -> str:
+    """The colour as a stylesheet writes it, letting through what is behind it."""
+    c = QColor(colour)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{alpha})"
+
+
+def paint_page(p: QPainter, rect: QRect) -> None:
+    """The page behind the cards: its colour, and the lights that lie on it."""
+    p.fillRect(rect, QColor(_now.page))
+    p.save()
+    p.scale(rect.width() / 1600, rect.height() / 1000)
+    for x, y, radius, colour, strength in _now.glow:
+        light = QRadialGradient(QPointF(x, y), radius)
+        inner, outer = QColor(colour), QColor(colour)
+        inner.setAlpha(strength)
+        outer.setAlpha(0)
+        light.setColorAt(0, inner)
+        light.setColorAt(1, outer)
+        p.fillRect(0, 0, 1601, 1001, light)
+    p.restore()
+
+
+# ── The stylesheet ───────────────────────────────────────────────────────────
+
+def _drawn() -> dict:
+    """The few pictures a stylesheet can only take from files, drawn anew for this
+    palette: {name: path}. Without them (no folder to write to) a box has no tick."""
+    from ui import icons
+    folder = os.path.join(paths.CACHE_DIR, "look")
+    out = {}
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for name, picture, ink, size in (
+                ("down", "chevron-down", _now.ink3, 14), ("up", "chevron-up", _now.ink3, 14),
+                ("right", "chevron-right", _now.ink3, 14), ("tick", "check", _now.on_accent, 14),
+                ("half", "minus", _now.on_accent, 14)):
+            path = os.path.join(folder, f"{_now.key}-{name}.png")
+            for times, file in ((1, path), (2, path[:-4] + "@2x.png")):
+                image = icons.pixmap(picture, ink, size, ratio=times).toImage()
+                image.setDevicePixelRatio(1)
+                if not os.path.exists(file):
+                    image.save(file)
+            out[name] = path.replace("\\", "/")
+    except OSError:
+        pass
+    return out
+
+
+def qss() -> str:
+    c, drawn = _now, _drawn()
+    shown = {name: f"image: url({path});" for name, path in drawn.items()}
+    glass = rgba(c.card, c.glass)
+    hover, pressed = rgba(c.accent, 22), rgba(c.accent, 44)
+    return f"""
+QWidget {{ color: {c.ink}; }}
+QDialog, QMessageBox, QFrame#page {{ background: {c.page}; }}
+QLabel {{ background: transparent; }}
+QLabel[ink="2"], QCheckBox[ink="2"] {{ color: {c.ink2}; }}
+QLabel[ink="3"] {{ color: {c.ink3}; }}
+QLabel[ink="green"] {{ color: {c.green}; }}
+QLabel[ink="amber"] {{ color: {c.amber}; }}
+QLabel[ink="red"] {{ color: {c.red}; }}
+QLabel[ink="title"] {{ font-size: 15px; font-weight: 600; }}
+QLabel[ink="large"] {{ font-family: "Segoe UI Variable Display", "Segoe UI"; font-size: 24px; font-weight: 600; }}
+QLabel#shown {{ background: {c.line2}; border: 1px solid {c.line2}; border-radius: 8px; padding: 5px 9px; min-height: 20px; }}
+QToolTip {{ background: {c.card}; color: {c.ink}; border: 1px solid {c.line}; padding: 6px 8px; font-size: 12px; }}
+
+QFrame#rule {{ background: {c.line2}; border: none; max-height: 1px; min-height: 1px; }}
+
+QLineEdit, QTextEdit, QPlainTextEdit, QTextBrowser, QAbstractSpinBox, QComboBox, QKeySequenceEdit {{
+    background: {c.field}; color: {c.ink}; border: 1px solid {c.line}; border-radius: 8px;
+    selection-background-color: {c.accent}; selection-color: {c.on_accent}; }}
+QLineEdit, QAbstractSpinBox, QComboBox {{ padding: 5px 9px; min-height: 20px; }}
+QTextEdit, QPlainTextEdit, QTextBrowser {{ padding: 6px; }}
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QAbstractSpinBox:focus, QComboBox:focus {{ border-color: {c.accent}; }}
+QTextBrowser:focus {{ border-color: {c.line}; }}
+QLineEdit:disabled, QTextEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{ background: {c.line2}; color: {c.ink3}; }}
+QLineEdit[bare="true"], QTextEdit[bare="true"], QPlainTextEdit[bare="true"], QTextBrowser[bare="true"],
+QComboBox[bare="true"] {{ background: transparent; border: none; }}
+QTextBrowser[bare="true"] {{ padding: 0; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ {shown.get("down", "")} width: 14px; height: 14px; }}
+QComboBox QAbstractItemView {{ background: {c.card}; border: 1px solid {c.line}; padding: 4px; }}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ border: none; background: transparent; width: 18px; }}
+QAbstractSpinBox::up-arrow {{ {shown.get("up", "")} width: 10px; height: 10px; }}
+QAbstractSpinBox::down-arrow {{ {shown.get("down", "")} width: 10px; height: 10px; }}
+
+QPushButton, QToolButton {{ background: {c.field}; color: {c.ink}; border: 1px solid {c.line}; border-radius: 8px;
+    padding: 6px 14px; }}
+QPushButton[bare="true"] {{ padding: 6px; }}
+QToolButton {{ padding: 5px 8px; }}
+QPushButton:hover, QToolButton:hover {{ background: {c.soft}; border-color: {rgba(c.accent, 90)}; }}
+QPushButton:pressed, QToolButton:pressed {{ background: {pressed}; }}
+QPushButton:checked, QToolButton:checked {{ background: {c.accent}; border-color: {c.accent}; color: {c.on_accent}; }}
+QPushButton:disabled, QToolButton:disabled {{ color: {rgba(c.ink3, 150)}; background: transparent; border-color: {c.line2}; }}
+QPushButton::menu-indicator, QToolButton::menu-indicator {{ image: none; width: 0; }}
+QPushButton[kind="primary"], QMessageBox QPushButton:default, QDialogButtonBox QPushButton:default {{
+    background: {c.accent}; color: {c.on_accent}; border: 1px solid {c.accent}; font-weight: 600; }}
+QPushButton[kind="primary"]:hover, QMessageBox QPushButton:default:hover, QDialogButtonBox QPushButton:default:hover {{
+    background: {QColor(c.accent).lighter(114).name()}; }}
+QPushButton[kind="primary"]:pressed {{ background: {QColor(c.accent).darker(114).name()}; }}
+QPushButton[kind="primary"]:disabled {{ background: {rgba(c.accent, 110)}; border-color: transparent; color: {c.on_accent}; }}
+QPushButton[kind="folder"] {{ background: {c.amber_bg}; color: {c.amber}; border-color: {rgba(c.amber, 110)}; font-weight: 600; }}
+QPushButton[kind="folder"]:hover {{ background: {c.amber_bg}; border-color: {c.amber}; }}
+QPushButton[kind="folder"]:checked {{ background: {c.amber}; color: {c.on_accent}; border-color: {c.amber}; }}
+QPushButton[kind="danger"] {{ color: {c.red}; }}
+QPushButton[kind="danger"]:hover {{ background: {c.red_bg}; border-color: {rgba(c.red, 110)}; }}
+QPushButton[kind="quiet"], QToolButton[kind="quiet"] {{ background: transparent; border: 1px solid transparent; color: {c.ink2}; }}
+QPushButton[kind="quiet"]:hover, QToolButton[kind="quiet"]:hover {{ background: {hover}; color: {c.ink}; }}
+QPushButton[kind="quiet"]:checked, QToolButton[kind="quiet"]:checked {{ background: {c.soft}; color: {c.accent}; }}
+QPushButton[kind="link"] {{ background: transparent; border: none; color: {c.accent}; padding: 2px 0; }}
+QPushButton[kind="link"]:hover {{ text-decoration: underline; }}
+QPushButton[kind="chip"] {{ border-radius: 13px; padding: 3px 9px; min-height: 18px; }}
+QPushButton[kind="mode"] {{ background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 7px 10px; color: {c.ink2}; }}
+QPushButton[kind="mode"]:hover {{ background: {hover}; color: {c.ink}; }}
+QPushButton[kind="mode"]:checked {{ background: {c.accent}; color: {c.on_accent}; }}
+QPushButton[kind="mode"]:disabled {{ border-color: transparent; }}
+QPushButton[kind="mode"]:checked:disabled {{ background: {c.line2}; color: {c.ink3}; }}
+QPushButton[kind="part"] {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 13px;
+    color: {c.ink2}; }}
+QPushButton[kind="part"]:checked {{ background: {c.field}; color: {c.accent}; border-color: {c.line}; }}
+QFrame#segments {{ background: {c.soft}; border: none; border-radius: 9px; }}
+
+QCheckBox, QRadioButton {{ background: transparent; spacing: 8px; }}
+QCheckBox::indicator, QTreeView::indicator, QListView::indicator, QTableView::indicator {{ width: 16px; height: 16px;
+    border: 1px solid {rgba(c.ink3, 150)}; border-radius: 4px; background: {c.field}; }}
+QCheckBox::indicator:hover, QTreeView::indicator:hover, QListView::indicator:hover {{ border-color: {c.accent}; }}
+QCheckBox::indicator:checked, QTreeView::indicator:checked, QListView::indicator:checked, QTableView::indicator:checked {{
+    background: {c.accent}; border-color: {c.accent}; {shown.get("tick", "")} }}
+QCheckBox::indicator:indeterminate, QTreeView::indicator:indeterminate {{ background: {c.accent}; border-color: {c.accent}; {shown.get("half", "")} }}
+QCheckBox::indicator:disabled {{ background: {c.line2}; border-color: {c.line}; }}
+QCheckBox::indicator:checked:disabled {{ background: {rgba(c.accent, 110)}; border-color: transparent; }}
+QCheckBox:disabled, QRadioButton:disabled {{ color: {c.ink3}; }}
+QRadioButton::indicator {{ width: 15px; height: 15px; border: 1px solid {rgba(c.ink3, 150)}; border-radius: 8px; background: {c.field}; }}
+QRadioButton::indicator:checked {{ border: 5px solid {c.accent}; width: 7px; height: 7px; background: {c.on_accent}; }}
+
+QAbstractItemView {{ background: {c.field}; color: {c.ink}; border: 1px solid {c.line}; border-radius: 8px; outline: 0;
+    alternate-background-color: {rgba(c.soft, 90)}; selection-background-color: {c.soft}; selection-color: {c.ink}; }}
+QTreeView::item, QListView::item {{ padding: 3px 4px; border: none; }}
+QTreeView::item:hover, QListView::item:hover, QTableView::item:hover {{ background: {rgba(c.accent, 14)}; }}
+QTreeView::item:selected, QListView::item:selected, QTableView::item:selected {{ background: {c.soft}; color: {c.ink}; }}
+QTableView::item {{ padding: 0 5px; }}
+QTreeView::branch {{ background: transparent; }}
+QTreeView::branch:has-children:closed {{ {shown.get("right", "")} }}
+QTreeView::branch:has-children:open {{ {shown.get("down", "")} }}
+QTableView {{ gridline-color: {c.line2}; }}
+QTableView[bare="true"] {{ background: transparent; border: none; border-radius: 0; }}
+QHeaderView {{ background: transparent; border: none; }}
+QHeaderView::section {{ background: {c.page}; color: {c.ink2}; border: none; border-bottom: 1px solid {c.line};
+    padding: 6px 8px; font-weight: 600; }}
+QTableCornerButton::section {{ background: {c.page}; border: none; }}
+QAbstractItemView#rows {{ background: transparent; border: none; border-radius: 0; }}
+QAbstractItemView#rows::item, QAbstractItemView#rows::item:hover, QAbstractItemView#rows::item:selected {{ background: transparent; }}
+
+QScrollArea, QStackedWidget, QSplitter {{ background: transparent; border: none; }}
+QGraphicsView {{ background: {c.line}; border: none; border-radius: 8px; }}
+QGraphicsView#chart {{ background: {c.page}; }}
+QScrollArea > QWidget > QWidget#inner {{ background: transparent; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; border: none; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; border: none; }}
+QScrollBar::handle {{ background: {rgba(c.ink3, 90)}; border-radius: 3px; min-height: 32px; min-width: 32px; }}
+QScrollBar::handle:hover {{ background: {rgba(c.ink3, 160)}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QAbstractScrollArea::corner {{ background: transparent; border: none; }}
+QSplitter::handle {{ background: transparent; }}
+
+QMenu {{ background: {c.card}; border: 1px solid {c.line}; padding: 5px; }}
+QMenu::item {{ padding: 6px 26px 6px 8px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {c.soft}; color: {c.ink}; }}
+QMenu::item:disabled {{ color: {c.ink3}; }}
+QMenu::separator {{ height: 1px; background: {c.line2}; margin: 5px 6px; }}
+QMenu::icon {{ padding-left: 8px; }}
+QMenu::indicator {{ width: 14px; height: 14px; padding-left: 8px; }}
+QMenu::indicator:checked {{ background: {c.accent}; border-radius: 4px; {shown.get("tick", "")} }}
+
+QGroupBox {{ border: 1px solid {c.line}; border-radius: 10px; margin-top: 20px; padding: 10px; background: {glass}; }}
+QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; padding: 0 4px; color: {c.ink2}; font-weight: 600; }}
+QProgressBar {{ background: {c.line2}; border: none; border-radius: 6px; min-height: 12px; text-align: center; color: {c.ink}; }}
+QProgressBar::chunk {{ background: {rgba(c.accent, 130)}; border-radius: 6px; }}
+QStatusBar {{ background: transparent; color: {c.ink2}; }}
+QStatusBar::item {{ border: none; }}
 """
 
-# ── 6 THEMES ──────────────────────────────────────────────────────────────────
-THEMES = [
 
-    # ── 0) ORIGINAL: Metal Pastel Blue ────────────────────────────────────────
-    {
-        "name": "Metal Blue",
-        "light_page": True,   # dark frame, white page
-        "ink":  "#0A192D",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(55,65,85,255), stop:0.45 rgba(72,85,105,255), stop:1 rgba(95,110,130,255));
-}
-QWidget { color: rgba(220,230,245,235); font-size: 13px; }
-QFrame, QGroupBox {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(245,250,255,160), stop:0.3 rgba(220,236,250,145),
-        stop:0.75 rgba(200,224,245,135), stop:1 rgba(185,212,238,140));
-    border: 1px solid rgba(40,110,160,65); border-radius: 12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(220,230,245,235); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(220,230,245,235); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(252,254,255,245); border:1px solid rgba(60,120,165,85);
-    border-radius:10px; padding:7px 10px; color:rgba(10,25,45,245);
-    selection-background-color:rgba(20,20,40,210); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(10,25,45,145); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(255,255,255,255); border:1px solid rgba(0,220,255,140);
-}
-QComboBox QAbstractItemView {
-    background:rgba(252,254,255,255); border:1px solid rgba(60,120,165,85);
-    color:rgba(10,25,45,245); selection-background-color:rgba(20,20,40,210); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(210,230,248,235), stop:0.45 rgba(170,205,235,235), stop:1 rgba(145,185,220,235));
-    border:1.5px solid rgba(40,110,160,85); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(10,25,45,235);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(230,255,240,245), stop:0.45 rgba(165,235,195,245), stop:1 rgba(120,210,165,245));
-    border:1.5px solid rgba(40,160,110,120); color:rgba(10,35,25,245);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(200,245,220,255), stop:0.5 rgba(130,215,170,255), stop:1 rgba(95,185,140,255));
-    border:1.5px solid rgba(35,140,95,150);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(205,220,235,140); border:1.5px solid rgba(40,110,160,45); color:rgba(10,25,45,120);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(40,110,160,70); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(40,110,160,110); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(40,110,160,35); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(255,255,255,255); color:rgba(15,23,42,255);
-    border:1px solid rgba(180,190,200,255); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:rgba(245,247,250,255); color:rgba(15,23,42,255);
-    padding:8px 10px; border:1px solid rgba(210,215,220,255); font-weight:900;
-}
-""",
-    },
-
-    # ── 1) Deep Navy Gold ─────────────────────────────────────────────────────
-    {
-        "name": "Navy Gold",
-        "ink":  "#140F05",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(15,20,42,255), stop:0.45 rgba(20,26,52,255), stop:1 rgba(25,33,65,255));
-}
-QWidget { color: rgba(240,225,185,235); font-size: 13px; }
-QFrame, QGroupBox {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(255,220,120,38), stop:0.3 rgba(240,200,90,28),
-        stop:0.75 rgba(220,175,65,22), stop:1 rgba(200,155,50,30));
-    border:1px solid rgba(255,200,80,55); border-radius:12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(255,230,160,245); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(240,225,185,235); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(12,16,34,235); border:1px solid rgba(255,200,80,70);
-    border-radius:10px; padding:7px 10px; color:rgba(240,225,185,245);
-    selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(240,225,185,100); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(18,24,48,250); border:1px solid rgba(255,215,0,180);
-}
-QComboBox QAbstractItemView {
-    background:rgba(20,26,52,255); border:1px solid rgba(255,200,80,70);
-    color:rgba(240,225,185,245); selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(255,225,130,230), stop:0.45 rgba(240,195,85,230), stop:1 rgba(215,165,50,230));
-    border:1.5px solid rgba(200,150,40,120); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(20,15,5,240);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(255,240,170,245), stop:0.45 rgba(255,210,100,245), stop:1 rgba(230,175,60,245));
-    border:1.5px solid rgba(255,215,0,160); color:rgba(15,10,0,245);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(220,175,70,255), stop:0.5 rgba(195,148,45,255), stop:1 rgba(170,125,30,255));
-    border:1.5px solid rgba(180,135,30,160);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(60,55,40,120); border:1.5px solid rgba(120,100,50,60); color:rgba(180,160,110,100);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(255,200,80,65); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(255,215,0,110); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(255,200,80,30); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(12,16,34,245); color:rgba(235,220,175,255);
-    border:1px solid rgba(255,200,80,60); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:rgba(22,28,55,255); color:rgba(255,215,100,245);
-    padding:8px 10px; border:1px solid rgba(255,200,80,50); font-weight:900;
-}
-""",
-    },
-
-    # ── 2) Obsidian Emerald ───────────────────────────────────────────────────
-    {
-        "name": "Emerald",
-        "ink":  "#05140C",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(10,14,12,255), stop:0.45 rgba(13,19,16,255), stop:1 rgba(16,24,20,255));
-}
-QWidget { color: rgba(185,235,210,230); font-size: 13px; }
-QFrame, QGroupBox {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(0,200,100,30), stop:0.3 rgba(0,180,85,20),
-        stop:0.75 rgba(0,155,70,16), stop:1 rgba(0,135,60,24));
-    border:1px solid rgba(0,220,110,50); border-radius:12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(120,255,180,245); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(185,235,210,230); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(6,10,8,235); border:1px solid rgba(0,220,110,65);
-    border-radius:10px; padding:7px 10px; color:rgba(185,235,210,245);
-    selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(185,235,210,90); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(8,14,11,250); border:1px solid rgba(0,255,136,180);
-}
-QComboBox QAbstractItemView {
-    background:rgba(10,16,13,255); border:1px solid rgba(0,220,110,65);
-    color:rgba(185,235,210,245); selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(60,200,130,220), stop:0.45 rgba(30,175,105,220), stop:1 rgba(10,150,85,220));
-    border:1.5px solid rgba(0,180,90,110); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(5,20,12,245);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(100,255,175,240), stop:0.45 rgba(55,230,145,240), stop:1 rgba(20,200,115,240));
-    border:1.5px solid rgba(0,255,136,160); color:rgba(2,14,8,245);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(30,165,100,255), stop:0.5 rgba(15,140,80,255), stop:1 rgba(5,115,60,255));
-    border:1.5px solid rgba(0,160,80,160);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(20,40,28,110); border:1.5px solid rgba(0,120,60,50); color:rgba(100,160,120,90);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(0,200,100,60); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(0,255,136,105); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(0,200,100,28); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(6,10,8,245); color:rgba(185,235,210,255);
-    border:1px solid rgba(0,200,100,55); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:rgba(10,16,13,255); color:rgba(80,255,160,245);
-    padding:8px 10px; border:1px solid rgba(0,200,100,45); font-weight:900;
-}
-""",
-    },
-
-    # ── 3) Midnight Violet ────────────────────────────────────────────────────
-    {
-        "name": "Violet",
-        "ink":  "#0C061C",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(20,10,42,255), stop:0.45 rgba(26,13,54,255), stop:1 rgba(32,16,65,255));
-}
-QWidget { color: rgba(215,200,255,230); font-size: 13px; }
-QFrame, QGroupBox {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(140,80,255,32), stop:0.3 rgba(120,60,230,22),
-        stop:0.75 rgba(100,45,200,17), stop:1 rgba(85,35,175,25));
-    border:1px solid rgba(155,90,255,52); border-radius:12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(200,170,255,245); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(215,200,255,230); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(14,7,30,238); border:1px solid rgba(155,90,255,68);
-    border-radius:10px; padding:7px 10px; color:rgba(215,200,255,245);
-    selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(215,200,255,90); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(18,10,38,252); border:1px solid rgba(180,130,255,185);
-}
-QComboBox QAbstractItemView {
-    background:rgba(18,9,38,255); border:1px solid rgba(155,90,255,65);
-    color:rgba(215,200,255,245); selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(175,130,255,220), stop:0.45 rgba(145,100,240,220), stop:1 rgba(115,72,210,220));
-    border:1.5px solid rgba(130,80,230,115); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(12,6,28,245);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(210,175,255,242), stop:0.45 rgba(175,130,255,242), stop:1 rgba(140,95,235,242));
-    border:1.5px solid rgba(180,130,255,165); color:rgba(8,4,20,245);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(120,80,210,255), stop:0.5 rgba(95,60,185,255), stop:1 rgba(72,42,160,255));
-    border:1.5px solid rgba(110,70,200,165);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(40,25,70,110); border:1.5px solid rgba(90,55,150,50); color:rgba(140,110,200,90);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(155,90,255,62); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(180,130,255,110); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(155,90,255,28); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(14,7,30,246); color:rgba(215,200,255,255);
-    border:1px solid rgba(155,90,255,58); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:rgba(20,10,42,255); color:rgba(190,150,255,245);
-    padding:8px 10px; border:1px solid rgba(155,90,255,48); font-weight:900;
-}
-""",
-    },
-
-    # ── 4) Carbon Rose Gold ───────────────────────────────────────────────────
-    {
-        "name": "Rose Gold",
-        "ink":  "#1C0C08",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(20,16,20,255), stop:0.45 rgba(26,21,25,255), stop:1 rgba(32,26,30,255));
-}
-QWidget { color: rgba(245,228,218,230); font-size: 13px; }
-QFrame, QGroupBox {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(232,155,125,30), stop:0.3 rgba(210,135,108,20),
-        stop:0.75 rgba(188,115,92,16), stop:1 rgba(168,98,78,24));
-    border:1px solid rgba(232,160,135,50); border-radius:12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(248,210,192,245); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(245,228,218,230); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(14,10,12,238); border:1px solid rgba(220,150,125,68);
-    border-radius:10px; padding:7px 10px; color:rgba(245,228,218,245);
-    selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(245,228,218,88); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(18,13,16,252); border:1px solid rgba(248,185,165,188);
-}
-QComboBox QAbstractItemView {
-    background:rgba(18,14,16,255); border:1px solid rgba(220,150,125,65);
-    color:rgba(245,228,218,245); selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(240,185,162,222), stop:0.45 rgba(218,155,130,222), stop:1 rgba(192,125,102,222));
-    border:1.5px solid rgba(195,128,105,115); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(28,12,8,245);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(255,215,198,242), stop:0.45 rgba(240,185,165,242), stop:1 rgba(215,155,135,242));
-    border:1.5px solid rgba(240,175,155,165); color:rgba(22,8,5,245);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(185,120,98,255), stop:0.5 rgba(162,100,80,255), stop:1 rgba(138,80,62,255));
-    border:1.5px solid rgba(165,105,85,165);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(48,35,32,110); border:1.5px solid rgba(130,85,70,50); color:rgba(185,148,132,88);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(220,150,125,62); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(245,180,158,112); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(220,150,125,28); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(14,10,12,246); color:rgba(245,228,218,255);
-    border:1px solid rgba(220,150,125,55); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:rgba(20,16,18,255); color:rgba(240,185,162,245);
-    padding:8px 10px; border:1px solid rgba(210,140,115,48); font-weight:900;
-}
-""",
-    },
-
-    # ── 5) Arctic Frost ───────────────────────────────────────────────────────
-    {
-        "name": "Arctic",
-        "light_page": True,   # dark frame, white page
-        "light_bar": True,    # ... and a near-white window behind the tabs
-        #: The shared rail is a desaturated grey beside this theme's saturated
-        #: ice; these two stops sit at hue 209/208, between the window's 214
-        #: and the accent's 196-207, so the rail belongs to both. Solid rather
-        #: than the shared rgba(...,180), which only let the pale window show
-        #: through and washed it out.
-        "chrome": {
-            "sidebar": """
-            QFrame#sidebar {
-                background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 rgba(19,57,92,255), stop:1 rgba(11,39,64,255));
-                border: none;
-                border-radius: 10px;
-            }
-            QPushButton {
-                background: transparent;
-                border: none;
-                border-radius: 8px;
-                color: rgba(220,230,255,200);
-                padding-top: 6px;
-            }
-            QPushButton:hover {
-                background: rgba(125,211,252,45);
-                border: 1px solid rgba(125,211,252,90);
-                color: white;
-            }
-            QPushButton:checked {
-                background: rgba(40,180,110,50);
-                border-left: 3px solid rgba(60,210,140,220);
-                color: white;
-            }
-        """,
-        },
-        "ink":  "#FFFFFF",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(228,238,252,255), stop:0.45 rgba(218,230,248,255), stop:1 rgba(205,222,244,255));
-}
-QWidget { color: rgba(15,35,75,225); font-size: 13px; }
-QFrame, QGroupBox {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(255,255,255,175), stop:0.3 rgba(240,248,255,155),
-        stop:0.75 rgba(220,238,255,140), stop:1 rgba(205,228,252,148));
-    border:1px solid rgba(0,150,255,55); border-radius:12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(10,50,120,245); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(15,35,75,225); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(255,255,255,245); border:1px solid rgba(0,150,255,72);
-    border-radius:10px; padding:7px 10px; color:rgba(10,30,70,245);
-    selection-background-color:rgba(20,20,40,210); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(10,30,70,95); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(255,255,255,255); border:1px solid rgba(0,170,255,188);
-}
-QComboBox QAbstractItemView {
-    background:rgba(245,250,255,255); border:1px solid rgba(0,150,255,68);
-    color:rgba(10,30,70,245); selection-background-color:rgba(20,20,40,210); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(120,195,255,228), stop:0.45 rgba(70,165,248,228), stop:1 rgba(30,138,235,228));
-    border:1.5px solid rgba(0,130,220,115); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(255,255,255,248);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(165,218,255,242), stop:0.45 rgba(100,188,255,242), stop:1 rgba(50,158,248,242));
-    border:1.5px solid rgba(0,170,255,165); color:rgba(255,255,255,255);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(20,115,210,255), stop:0.5 rgba(10,95,188,255), stop:1 rgba(5,75,165,255));
-    border:1.5px solid rgba(0,110,195,165);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(190,215,240,130); border:1.5px solid rgba(0,120,200,55); color:rgba(80,120,175,105);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(0,150,255,62); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(0,180,255,112); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(0,150,255,30); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(255,255,255,252); color:rgba(10,28,65,255);
-    border:1px solid rgba(0,150,255,58); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:rgba(235,245,255,255); color:rgba(10,60,145,245);
-    padding:8px 10px; border:1px solid rgba(0,140,235,50); font-weight:900;
-}
-""",
-    },
-
-    # ── 6) Ghost Purple ───────────────────────────────────────────────────────
-    {
-        "name": "Ghost Purple",
-        "ink":  "#140C22",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(24,20,36,255), stop:0.45 rgba(30,25,46,255), stop:1 rgba(36,30,56,255));
-}
-QWidget { color: rgba(224,214,250,232); font-size: 13px; }
-QFrame, QGroupBox {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(166,111,245,30), stop:0.3 rgba(150,100,235,21),
-        stop:0.75 rgba(132,88,215,16), stop:1 rgba(118,78,195,24));
-    border:1px solid rgba(190,150,255,50); border-radius:12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(210,185,255,245); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(224,214,250,232); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(18,14,28,238); border:1px solid rgba(190,150,255,64);
-    border-radius:10px; padding:7px 10px; color:rgba(224,214,250,246);
-    selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(224,214,250,92); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(22,17,34,252); border:1px solid rgba(201,169,245,190);
-}
-QComboBox QAbstractItemView {
-    background:rgba(22,17,34,255); border:1px solid rgba(190,150,255,62);
-    color:rgba(224,214,250,246); selection-background-color:rgba(20,20,40,230); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(201,169,245,224), stop:0.45 rgba(178,138,240,224), stop:1 rgba(150,108,225,224));
-    border:1.5px solid rgba(160,115,235,118); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(20,12,34,246);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(224,200,255,244), stop:0.45 rgba(196,160,255,244), stop:1 rgba(166,120,248,244));
-    border:1.5px solid rgba(201,169,245,170); color:rgba(14,8,26,246);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 rgba(140,96,228,255), stop:0.5 rgba(120,74,205,255), stop:1 rgba(109,40,217,255));
-    border:1.5px solid rgba(125,82,215,170);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(44,32,64,112); border:1.5px solid rgba(100,68,160,52); color:rgba(160,135,210,92);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(190,150,255,62); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(201,169,245,112); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(190,150,255,28); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(18,14,28,246); color:rgba(224,214,250,255);
-    border:1px solid rgba(190,150,255,56); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:rgba(24,19,36,255); color:rgba(201,169,245,245);
-    padding:8px 10px; border:1px solid rgba(190,150,255,46); font-weight:900;
-}
-""",
-    },
-
-    # -- 7) Daylight: white canvas, emerald actions, sky navigation ------------
-    {
-        "name": "Daylight",
-        "light": True,
-        "light_page": True,
-        "ink":  "#13263D",   # icon colour on buttons, matches this theme's button text
-        "qss": r"""
-QMainWindow, QWidget {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 rgba(248,251,254,255), stop:0.5 rgba(241,246,252,255), stop:1 rgba(232,240,249,255));
-}
-QWidget { color: rgba(17,32,51,235); font-size: 13px; }
-QFrame, QGroupBox {
-    background: rgba(255,255,255,255);
-    border: 1px solid rgba(206,220,236,255); border-radius: 12px;
-}
-QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-    padding:0 8px; color:rgba(17,32,51,235); font-weight:900; }
-QLabel { background:transparent; border:none; color:rgba(17,32,51,235); font-weight:700; }
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {
-    background:rgba(255,255,255,255); border:1px solid rgba(206,220,236,255);
-    border-radius:10px; padding:7px 10px; color:rgba(13,26,43,255);
-    selection-background-color:rgba(16,185,129,215); selection-color:rgba(255,255,255,255);
-}
-QLineEdit::placeholder { color:rgba(109,128,150,190); }
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {
-    background:rgba(255,255,255,255); border:1px solid rgba(16,185,129,230);
-}
-QComboBox QAbstractItemView {
-    background:rgba(255,255,255,255); border:1px solid rgba(206,220,236,255);
-    color:rgba(13,26,43,255); selection-background-color:rgba(16,185,129,215); selection-color:rgba(255,255,255,255);
-}
-QPushButton, QToolButton {
-    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-        stop:0 rgba(255,255,255,255), stop:1 rgba(238,244,251,255));
-    border:1.5px solid rgba(201,216,233,255); border-radius:10px;
-    padding:8px 14px; font-weight:900; color:rgba(19,38,61,255);
-}
-QPushButton:hover, QToolButton:hover {
-    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-        stop:0 rgba(226,252,241,255), stop:1 rgba(190,242,220,255));
-    border:1.5px solid rgba(16,185,129,200); color:rgba(6,78,59,255);
-}
-QPushButton:pressed, QToolButton:pressed {
-    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-        stop:0 rgba(167,235,208,255), stop:1 rgba(110,219,180,255));
-    border:1.5px solid rgba(5,150,105,230); color:rgba(5,60,45,255);
-}
-QPushButton:disabled, QToolButton:disabled {
-    background:rgba(241,245,250,255); border:1.5px solid rgba(217,227,238,255); color:rgba(148,163,184,255);
-}
-QScrollBar:vertical { background:transparent; width:10px; margin:4px; }
-QScrollBar::handle:vertical { background:rgba(148,172,198,110); border-radius:5px; min-height:30px; }
-QScrollBar::handle:vertical:hover { background:rgba(16,185,129,190); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }
-QSplitter::handle { background:rgba(210,224,239,255); }
-QTreeWidget, QListWidget, QTableWidget, QTextBrowser, QWidget#pdfContent {
-    background:rgba(255,255,255,255); color:rgba(15,23,42,255);
-    border:1px solid rgba(214,226,240,255); border-radius:10px; padding:8px;
-}
-QHeaderView::section {
-    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-        stop:0 rgba(250,252,255,255), stop:1 rgba(240,246,252,255));
-    color:rgba(30,58,92,255); padding:8px 10px;
-    border:none; border-right:1px solid rgba(226,235,245,255);
-    border-bottom:2px solid rgba(14,165,233,160); font-weight:900;
-}
-""",
-    },
-]
-
-# Index theme đang active (lưu giữa các lần đổi)
-# Arctic: a near-white window framing a white page, its own deep glacier rail,
-# and tab inks measured against that window rather than inherited from the dark
-# chrome. Metal Blue is still here at @colour0 and Daylight at @colour7.
-_current_index = 5
-
-def get_current() -> dict:
-    return THEMES[_current_index]
-
-def ink() -> str:
-    """Icon colour for the active theme — see ui/icons.py."""
-    return THEMES[_current_index]["ink"]
-
-
-def set_index(i: int):
-    global _current_index
-    _current_index = i % len(THEMES)
-
-# -- Chrome ------------------------------------------------------------------
-# Six surfaces the theme QSS cannot reach. Each sets its own stylesheet when it
-# is built, and a widget's own stylesheet beats the one on main_widget, so a
-# rule in "qss" above loses to it. They were all written against a dark window
-# -- white at 3-6% alpha, pale blue captions -- which is invisible on a light
-# one, so a light theme has to supply its own set.
-#
-# _CHROME_DARK repeats, character for character, what those six widgets have
-# always carried. Themes 0-6 therefore render exactly as before; only a theme
-# marked "light": True gets the other set.
-
-_CHROME_DARK = {
-    "toolbar": """
-            QFrame#toolbarFrame {
-                background: rgba(255,255,255,8);
-                border: 1px solid rgba(255,255,255,15);
-                border-radius: 8px;
-            }
-        """,
-    "sidebar": """
-            QFrame#sidebar {
-                background: rgba(30,40,60,180);
-                border-radius: 8px;
-            }
-            QPushButton {
-                background: transparent;
-                border: none;
-                border-radius: 8px;
-                color: rgba(220,230,255,200);
-                padding-top: 6px;
-            }
-            QPushButton:hover {
-                background: rgba(255,255,255,25);
-                border: 1px solid rgba(255,255,255,60);
-                color: white;
-            }
-            QPushButton:checked {
-                background: rgba(40,180,110,50);
-                border-left: 3px solid rgba(60,210,140,220);
-                color: white;
-            }
-        """,
-    "tabs": """
-            QTabWidget::pane { border: none; }
-            QTabBar::tab {
-                background: rgba(255,255,255,10);
-                color: rgba(220,230,255,180);
-                padding: 6px 18px;
-                border-radius: 4px;
-                margin-right: 2px;
-                font-size: 12px;
-            }
-            QTabBar::tab:selected {
-                background: rgba(40,180,110,50);
-                color: white;
-                border-bottom: 2px solid rgba(60,210,140,220);
-            }
-            QTabBar::tab:hover { background: rgba(255,255,255,20); }
-        """,
-    "splitter": "QSplitter::handle { background: rgba(255,255,255,15); border-radius: 2px; }",
-    "tree": """
-            QTreeWidget { outline:0; selection-background-color: transparent; }
-            QTreeWidget::item:hover                   { background: rgba(0,120,215,25); }
-            QTreeWidget::item:selected:active,
-            QTreeWidget::item:selected:focus          { background: rgba(0,120,215,170); color:white; }
-            QTreeWidget::item:selected:!active        { background: rgba(0,120,215,80);  color:black; }
-            QTreeWidget::item:focus                   { outline: none; }
-        """,
-    "separator": "color: rgba(255,255,255,40);",
-    "sidebar_caption": "color: rgba(200,220,255,200);",
-    "nb_check_all": """
-            QPushButton {
-                background: #1e3a5f; color: #93c5fd;
-                border: 1px solid #3b82f6; border-radius: 6px;
-                font-size: 12px; padding: 0 10px;
-            }
-            QPushButton:hover   { background: #2a4f80; color: #bfdbfe; }
-            QPushButton:pressed { background: #1a3050; }
-            QPushButton:disabled { background: #1a2535; color: #4a6080; border-color: #2a3a4a; }
-        """,
-    #: The NotebookLM tab's own labels -- they sit on the panel, not on the
-    #: white page inside it, so they follow the frame like the rest of this dict.
-    "nb_label":       "#89b4fa",
-    "nb_label_muted": "#a6adc8",
-    "tab_ink": ("#DCE6FF", "#FFFFFF"),
-}
-
-#: The rail stays dark on the light theme too. It is the one surface that reads
-#: as navigation rather than content, and its active state is already the
-#: emerald this palette builds on. Only the translucency goes: 180/255 of a dark
-#: blue over a near-white window washes out to grey.
-_CHROME_LIGHT = {
-    "toolbar": """
-            QFrame#toolbarFrame {
-                background: rgba(255,255,255,255);
-                border: 1px solid rgba(206,220,236,255);
-                border-radius: 10px;
-            }
-        """,
-    "sidebar": """
-            QFrame#sidebar {
-                background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 rgba(26,38,56,255), stop:1 rgba(19,29,45,255));
-                border: none;
-                border-radius: 10px;
-            }
-            QPushButton {
-                background: transparent;
-                border: none;
-                border-radius: 8px;
-                color: rgba(220,230,255,200);
-                padding-top: 6px;
-            }
-            QPushButton:hover {
-                background: rgba(255,255,255,28);
-                border: 1px solid rgba(255,255,255,65);
-                color: white;
-            }
-            QPushButton:checked {
-                background: rgba(16,185,129,60);
-                border-left: 3px solid rgba(52,211,153,235);
-                color: white;
-            }
-        """,
-    "tabs": """
-            QTabWidget::pane { border: none; }
-            QTabBar::tab {
-                background: rgba(255,255,255,0);
-                color: rgba(88,106,130,255);
-                padding: 6px 18px;
-                border-radius: 4px;
-                margin-right: 2px;
-                font-size: 12px;
-            }
-            QTabBar::tab:selected {
-                background: rgba(255,255,255,255);
-                color: rgba(12,74,110,255);
-                border-bottom: 2px solid rgba(14,165,233,230);
-            }
-            QTabBar::tab:hover { background: rgba(14,165,233,28); }
-        """,
-    "splitter": "QSplitter::handle { background: rgba(203,219,236,255); border-radius: 2px; }",
-    "tree": """
-            QTreeWidget { outline:0; selection-background-color: transparent; }
-            QTreeWidget::item:hover                   { background: rgba(14,165,233,28); }
-            QTreeWidget::item:selected:active,
-            QTreeWidget::item:selected:focus          { background: rgba(16,185,129,185); color:white; }
-            QTreeWidget::item:selected:!active        { background: rgba(16,185,129,70);  color:rgba(6,60,45,255); }
-            QTreeWidget::item:focus                   { outline: none; }
-        """,
-    "separator": "color: rgba(17,32,51,55);",
-    "sidebar_caption": "color: rgba(200,220,255,200);",
-    "nb_check_all": """
-            QPushButton {
-                background: #E0F2FE; color: #075985;
-                border: 1px solid #7DD3FC; border-radius: 6px;
-                font-size: 12px; padding: 0 10px;
-            }
-            QPushButton:hover   { background: #BAE6FD; color: #0C4A6E; }
-            QPushButton:pressed { background: #7DD3FC; }
-            QPushButton:disabled { background: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }
-        """,
-    "nb_label":       "#1D4ED8",
-    "nb_label_muted": "#64748B",
-    "tab_ink": ("#5A6A82", "#0C4A6E"),
-}
-
-
-
-# -- The content page -------------------------------------------------------
-# A theme's frame and its content page are coloured independently: Metal Blue
-# and Arctic both draw a dark-ish gradient around a white QTextEdit and a white
-# tree. The chat transcript writes its colours straight into HTML, so they have
-# to follow the page the text lands on rather than the frame around it --
-# measured per theme from the QLineEdit/QTextEdit rule in "qss".
-
-_PAGE_DARK = {
-    "nb_list": """
-            QTreeWidget { font-size: 15px; }
-            QTreeWidget::item { padding: 4px 2px; }
-            QTreeWidget::item:selected { background: #313244; }
-        """,
-    "nb_blue":  "#89b4fa",
-    "nb_green": "#a6e3a1",
-    "nb_red":   "#f38ba8",
-    "nb_muted": "#a6adc8",
-}
-
-_PAGE_LIGHT = {
-    "nb_list": """
-            QTreeWidget { font-size: 15px; }
-            QTreeWidget::item { padding: 4px 2px; }
-            QTreeWidget::item:selected { background: rgba(16,185,129,185); color: white; }
-        """,
-    #: Role inks for the chat transcript, picked for a white page: every one
-    #: clears 4.5:1 on #FFFFFF, where the dark set above sits near 2:1.
-    "nb_blue":  "#1D4ED8",
-    "nb_green": "#047857",
-    "nb_red":   "#BE123C",
-    "nb_muted": "#64748B",
-}
-
-
-# -- The tab bar ------------------------------------------------------------
-# A third surface, and not answered by either of the other two: Arctic frames a
-# white page in a near-white window while claiming to be a dark theme, so the
-# strip its tab labels are read against is light even though is_light() says
-# the frame is not. The inks below are measured from that window, rgb(228,238,
-# 252): the idle one reads at 9.8:1 on it, where the dark chrome's pale blue
-# reads at 1.05.
-
-_BAR_LIGHT = {
-    #: The deep navy keeps the tabs inside Arctic's own blue family rather than
-    #: dropping a neutral slate into it. Selected gains a solid white face, so
-    #: its ink is measured against white, not against the window. The base rule
-    #: carries a transparent border so that gaining one on hover or on select
-    #: does not change the tab's height and nudge the bar.
-    "tabs": """
-            QTabWidget::pane { border: none; }
-            QTabBar::tab {
-                background: rgba(255,255,255,0);
-                color: rgba(30,58,95,255);
-                padding: 6px 18px;
-                border-radius: 4px;
-                border-bottom: 2px solid transparent;
-                margin-right: 2px;
-                font-size: 12px;
-            }
-            QTabBar::tab:hover {
-                background: rgba(14,165,233,70);
-                border-bottom: 2px solid rgba(14,165,233,120);
-            }
-            QTabBar::tab:selected {
-                background: rgba(255,255,255,255);
-                color: rgba(12,74,110,255);
-                border-bottom: 2px solid rgba(14,165,233,230);
-            }
-        """,
-    "tab_ink": ("#1E3A5F", "#0C4A6E"),
-}
-
-
-def is_light(index: int = None) -> bool:
-    """True when the theme paints on a light window rather than a dark one."""
-    i = _current_index if index is None else index % len(THEMES)
-    return bool(THEMES[i].get("light"))
-
-
-def light_page(index: int = None) -> bool:
-    """True when text views and trees sit on a light surface in this theme.
-
-    Not the same question as is_light(): Metal Blue and Arctic frame a white
-    page in a dark gradient, so they answer True here and False there.
-    """
-    i = _current_index if index is None else index % len(THEMES)
-    return bool(THEMES[i].get("light_page"))
-
-
-def light_bar(index: int = None) -> bool:
-    """True when the window behind the tab bar is a light surface.
-
-    A third question again, and not answered by either of the others: Arctic
-    paints a near-white window without claiming to be a light theme. Themes
-    that are light all the way through need no flag -- is_light() already sends
-    them to the light chrome.
-    """
-    i = _current_index if index is None else index % len(THEMES)
-    return bool(THEMES[i].get("light_bar"))
-
-
-def chrome(index: int = None) -> dict:
-    """Stylesheets for the widgets that carry their own, outside the theme QSS.
-
-    Three surfaces, three questions: frame-bound keys follow is_light(),
-    page-bound ones light_page(), and the tab bar light_bar(). A theme's own
-    "chrome" dict, if it has one, wins over all three.
-    """
-    i = _current_index if index is None else index % len(THEMES)
-    frame = _CHROME_LIGHT if is_light(i) else _CHROME_DARK
-    page = _PAGE_LIGHT if light_page(i) else _PAGE_DARK
-    out = {**frame, **page}
-    if light_bar(i):
-        out = {**out, **_BAR_LIGHT}
-    #: A theme may override any chrome key for itself, and does so last.
-    return {**out, **THEMES[i].get("chrome", {})}
+def use(app) -> None:
+    """Dress the whole application in the palette in use."""
+    c = _now
+    app.setStyle("Fusion")                  # the same boxes and lists on every Windows
+    p = QPalette()
+    for role, colour in ((QPalette.Window, c.page), (QPalette.WindowText, c.ink), (QPalette.Base, c.field),
+                         (QPalette.AlternateBase, c.line2), (QPalette.Text, c.ink), (QPalette.Button, c.card),
+                         (QPalette.ButtonText, c.ink), (QPalette.Highlight, c.accent),
+                         (QPalette.HighlightedText, c.on_accent), (QPalette.Link, c.accent),
+                         (QPalette.PlaceholderText, c.ink3), (QPalette.ToolTipBase, c.card),
+                         (QPalette.ToolTipText, c.ink)):
+        p.setColor(role, QColor(colour))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        p.setColor(QPalette.Disabled, role, QColor(c.ink3))
+    app.setPalette(p)
+    app.setStyleSheet(qss())
+    font = QFont()
+    font.setFamilies(FONT)
+    font.setPixelSize(13)
+    app.setFont(font)                       # after the stylesheet, which gives lists and menus Windows' own font again

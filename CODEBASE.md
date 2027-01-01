@@ -35,7 +35,7 @@ nlm_source_map.json      # NotebookLM source mapping
 | File | Vai trò |
 |------|---------|
 | `search_engine.py` | Tìm file theo tên (`search_files_by_name`), tìm folder (`search_folders_by_name`), fuzzy search, tìm file trùng lặp (`find_duplicate_files`), hash file |
-| `workers.py` | QThread workers chạy nền — hiện có `DuplicateSearchWorker` (dùng `find_duplicate_files`) |
+| `workers.py` | `Job` — một việc chạy nền, xong thì báo kết quả cho UI |
 | `container_manager.py` | Load/save container data từ JSON; `get_file_containers(path)` tra cứu container của 1 file |
 | `synonym_manager.py` | Load/save `synonyms.json`; mở rộng keyword tìm kiếm bằng từ đồng nghĩa |
 | `excel_bridge.py` | Tích hợp Excel qua `win32com` — mở file, điều hướng, copy path |
@@ -54,13 +54,13 @@ nlm_source_map.json      # NotebookLM source mapping
 **`main_window.py`** — `FileSearchApp(QMainWindow)` — trung tâm toàn app.
 
 Import từ: `paths`, `themes`, `search_engine`, `container_manager`, `file_stats`,
-`synonym_manager`, `excel_bridge`, `workers`, `hud_widgets`, `tree_sorter`,
-`help_dialog`, `index_search_window`, `notebooklm_window`, `list_files_window`,
+`synonym_manager`, `excel_bridge`, `workers`, `kit`, `rows`, `side_bar`,
+`help_dialog`, `index_search_window`, `notebooklm_tab`, `list_files_window`,
 `sync_folder_window`, `pdf_preview`, `container_tree`.
 
 Các method quan trọng:
 - `search_files()` — tìm file theo keyword, gọi `search_engine`
-- `search_duplicates()` — khởi động `DuplicateSearchWorker`
+- `search_duplicates()` — chạy `find_duplicate_files` trong một `Job`
 - `_add_to_search_folders(paths)` — thêm folder vào danh sách search
 - `list_files_in_folder()` → `show_list_files_window(self)`
 - `sync_folders()` → `show_sync_folder_window(self)`
@@ -76,7 +76,7 @@ Các method quan trọng:
 | `notes_window.py` | `RichTextEdit` | Ô ghi chú (rich text + ảnh) trong khung preview |
 | `pdf_preview.py` | `PdfPreviewWidget` | Preview PDF inline trong app |
 | `index_search_window.py` | `IndexSearchWidget` | Tìm kiếm nội dung trong SQLite index databases |
-| `notebooklm_window.py` | `NotebookLMWidget` | Tích hợp NotebookLM (async subprocess) |
+| `notebooklm_tab.py` | `NotebookLMWidget` | Tab NotebookLM; các việc hỏi Google nằm trong `notebooklm_window.py` |
 | `help_dialog.py` | `HelpDialog` | Cửa sổ trợ giúp |
 | `stats_dialog.py` | — | Thống kê mở file (dùng `file_stats.py`) |
 
@@ -84,10 +84,9 @@ Các method quan trọng:
 
 | File | Vai trò |
 |------|---------|
-| `themes.py` | 6 bộ màu; `get_current()` → `{"name", "qss"}`; `qss` apply cho toàn app qua `setStyleSheet` |
+| `themes.py` | 6 bộ màu (`PALETTES`); một stylesheet cho toàn app; `now()` là bộ màu đang dùng |
 | `container_tree.py` | `ContainerOrgChartWidget` — hiển thị container 3 chế độ: LIST (mặc định), TB (top-bottom), LR (left-right) |
-| `tree_sorter.py` | `TreeSortHelper` — sort QTreeWidget theo cột, hỗ trợ natural sort (1, 2, 10 thay vì 1, 10, 2) |
-| `hud_widgets.py` | `qss_hud_metal_header_feel`, `qss_white_results` |
+| `kit.py`, `rows.py` | Các mảnh ghép của mọi cửa sổ (nút, thẻ, chip, nút sắp xếp…) và cách vẽ một dòng trong danh sách; xem `ui/CLAUDE.md` |
 
 ---
 
@@ -105,7 +104,7 @@ Finding8.py
        ├─ container_tree.py     ← widget container (nhúng vào main)
        ├─ pdf_preview.py        ← widget PDF (nhúng vào main)
        ├─ index_search_window.py ← dialog SQLite search
-       ├─ notebooklm_window.py  ← widget NotebookLM (nhúng vào main)
+       ├─ notebooklm_tab.py     ← tab NotebookLM (nhúng vào main)
        ├─ list_files_window.py  ← dialog độc lập
        └─ sync_folder_window.py ← dialog độc lập
 ```
@@ -117,7 +116,7 @@ Finding8.py
 - **PySide6 CheckState**: dùng `item.checkState(0) == Qt.Checked` (không dùng `int()`)
 - **Checkbox propagation**: dùng `self._blocking` flag để tránh signal loop khi set check state
 - **QPushButton.clicked** truyền `bool checked` — dùng `lambda:` khi connect tới method có param
-- **Theme**: tất cả dialog mở bằng `self.setStyleSheet(themes.get_current()["qss"])`
+- **Theme**: `themes.use()` đặt stylesheet cho cả `QApplication`; dialog kế thừa `kit.Window`, không tự đặt màu
 - **Đường dẫn**: import `paths.py` thay vì hardcode, đặc biệt khi build pyinstaller
 - **Container data**: `containers_data.json` + `container_parents.json` — 2 file riêng, load/save qua `container_manager.py`
 - **Branch hiện tại**: `new-layout` (feature branch, chưa merge vào `main`)

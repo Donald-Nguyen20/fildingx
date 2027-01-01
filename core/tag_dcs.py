@@ -3,7 +3,7 @@ core/tag_dcs.py — a tag in the DCS: its name, controller and logic sheet from
 the IO and OPC lists, and, in the logic itself, what stops, inhibits or starts
 a motor, opens or closes a valve, or what a measurement's alarms are set at.
 
-DB Search shows this in the Properties panel. Qt-free; the library's database,
+DB Search shows this (ui/equipment_panel.py). Qt-free; the library's database,
 its PDFs and the DCS databases are only read.
 
 - The lists: the Unit DCS IO list gives each signal of a tag its controller,

@@ -112,6 +112,10 @@ DATABRAIN_HISTORY = os.path.join(DATA_DIR, "databrain_history.db")
 # (ui/claude_assistant/agent.py).
 DATABRAIN_SCRATCH = os.path.join(tempfile.gettempdir(), "fildingx_databrain")
 
+# Read-only copies of documents whose path is too long for other programs to open
+# (core/long_paths.py).
+OPEN_COPIES = os.path.join(tempfile.gettempdir(), "fildingx_open")
+
 # The one folder a script the agent writes can write to (work_script.py), and
 # where it writes the script itself.
 DATABRAIN_WORK = os.path.join(DATABRAIN_SCRATCH, "work")

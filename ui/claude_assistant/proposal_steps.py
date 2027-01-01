@@ -11,13 +11,12 @@ from __future__ import annotations
 import threading
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
-                               QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QLineEdit, QListWidget, QListWidgetItem, QSpinBox, QWidget
 
-from core import feed_pumps
+from core import doc_category, feed_pumps
 from core.proposal_case import BY_KEY, LONGEST, NAMES, RANGE, Pick, system
+from ui import kit, rows
 from ui.claude_assistant import trend_chart
 
 _STEP = {"MPag": 0.01, "mm": 50.0, "°C": 5.0}
@@ -43,38 +42,42 @@ class _FindJob(QThread):
             self.done.emit(seq, [], str(exc) or type(exc).__name__)
 
 
-class SignalPicker(QDialog):
+class _Found(QListWidgetItem):
+    """A signal, as a row of the list."""
+
+    def __init__(self, hit: dict):
+        super().__init__(hit["name"])
+        kind = doc_category.BY_KEY["dcs"]
+        self.row = rows.Row(hit["name"], f"{hit['cpu']} {hit['sheet']}", kind.picture, kind.tint)
+        self.value = hit["ref"], hit["name"]
+
+
+class SignalPicker(kit.Window):
     """Finds a DCS signal by its name."""
 
     def __init__(self, parent, folder: str):
-        super().__init__(parent)
-        self.setWindowTitle("Choose a DCS signal")
+        super().__init__("Choose a DCS signal", parent)
         self._folder, self._seq = folder, 0
-        lay = QVBoxLayout(self)
-        self.inp = QLineEdit()
-        self.inp.setPlaceholderText("Part of its name, e.g. BFPT A TRIP")
+        self.inp = QLineEdit(placeholderText="Part of its name, e.g. BFPT A TRIP")
         self.lst = QListWidget()
-        self.lst.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.lbl = QLabel("Names are those of the DCS drawings.")
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
-                                        | QDialogButtonBox.StandardButton.Cancel)
-        for w in (self.inp, self.lst, self.lbl, self.buttons):
-            lay.addWidget(w)
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
+        rows.dress(self.lst, one_line=True)
+        self.lbl = kit.label("Names are those of the DCS drawings.", "3")
+        self.btn_ok = kit.button("Choose", slot=self.accept, kind="primary")
+        self.btn_ok.setDefault(True)
+        sheet = kit.Card(margins=(0, 6, 0, 6))
+        sheet.col.addWidget(self.lst)
+        self.col.addWidget(self.inp)
+        self.col.addWidget(sheet, 1)
+        self.col.addLayout(kit.line((self.lbl, 1), kit.button("Cancel", slot=self.reject), self.btn_ok))
         self.lst.itemDoubleClicked.connect(lambda _item: self.accept())
         self.lst.currentItemChanged.connect(lambda *_: self._sync())
-        self._rest = QTimer(self)           # looked up once typing rests
-        self._rest.setSingleShot(True)
-        self._rest.setInterval(300)
-        self._rest.timeout.connect(self._find)
+        self._rest = QTimer(self, singleShot=True, interval=300, timeout=self._find)     # once typing rests
         self.inp.textChanged.connect(lambda _text: self._rest.start())
         self._sync()
-        self.resize(560, 380)
+        self.resize(620, 460)
 
     def _sync(self) -> None:
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(
-            self.lst.currentItem() is not None)
+        self.btn_ok.setEnabled(self.lst.currentItem() is not None)
 
     def _find(self) -> None:
         text = self.inp.text().strip()
@@ -92,16 +95,14 @@ class SignalPicker(QDialog):
             return                          # the text has changed since
         self.lst.clear()
         for hit in matches:
-            item = QListWidgetItem(f"{hit['name']}    {hit['cpu']} {hit['sheet']}")
-            item.setData(Qt.ItemDataRole.UserRole, (hit["ref"], hit["name"]))
-            self.lst.addItem(item)
+            self.lst.addItem(_Found(hit))
         self.lbl.setText(error or (f"{len(matches)} found" if matches else "No signal has this in its name"))
         self._sync()
 
     def value(self) -> tuple:
         """(ref, name) of the signal chosen."""
         item = self.lst.currentItem()
-        return item.data(Qt.ItemDataRole.UserRole) if item else ("", "")
+        return item.value if item else ("", "")
 
 
 class StepRow(QWidget):
@@ -121,36 +122,23 @@ class StepRow(QWidget):
         self.cmb_group.setMinimumWidth(90)
         self.cmb_action.setMinimumWidth(290)
         self.spin_value = QDoubleSpinBox()
-        self.lbl_for = QLabel("for")
+        self.lbl_for = kit.label("for", "2")
         self.spin_lasts = QSpinBox()
         self.spin_lasts.setRange(0, LONGEST)
         self.spin_lasts.setSuffix(" s")
         self.spin_lasts.setSpecialValueText("the rest")
         self.spin_lasts.setToolTip("How long it lasts before it is put back.\n0: for the rest of the check")
-        self.btn_signal = QPushButton("Choose signal…")
-        self.btn_signal.setAutoDefault(False)
-        self.btn_signal.clicked.connect(lambda: self._choose())
+        self.btn_signal = kit.button("Choose signal…", "search", self._choose)
         self._place()
         self.cmb_group.currentIndexChanged.connect(lambda _i: self._fill())
         self.cmb_action.currentIndexChanged.connect(lambda _i: self._sync())
         self._choose_action(key)
 
     def _place(self) -> None:
-        btn_remove = QPushButton("✕")
-        btn_remove.setObjectName("removeStep")
-        btn_remove.setToolTip("Remove this step")
-        btn_remove.setAutoDefault(False)
-        btn_remove.setFixedWidth(28)
-        btn_remove.clicked.connect(lambda: self.removed.emit(self))
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
-        lay.addWidget(QLabel("At"))
-        for w in (self.spin_at, self.cmb_group, self.cmb_action, self.spin_value, self.btn_signal,
-                  self.lbl_for, self.spin_lasts):
-            lay.addWidget(w)
-        lay.addStretch(1)
-        lay.addWidget(btn_remove)
+        self.setLayout(kit.line(
+            kit.label("At", "2"), self.spin_at, self.cmb_group, self.cmb_action, self.spin_value, self.btn_signal,
+            self.lbl_for, self.spin_lasts, None,
+            kit.button("", "x", lambda: self.removed.emit(self), "Remove this step", "quiet"), gap=6))
 
     # ── the choice ───────────────────────────────────────────────────────────
 
@@ -227,7 +215,7 @@ class StepRow(QWidget):
 
     def _choose(self) -> None:
         dlg = SignalPicker(self, self._folder)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if dlg.exec():
             self.set_signal(*dlg.value())
         dlg.deleteLater()
 
