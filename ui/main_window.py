@@ -35,7 +35,8 @@ import core.excel_bridge      as excel_bridge
 from core.workers import Job
 
 from ui.help_dialog import HelpDialog
-from ui.index_search_window import IndexSearchWidget
+from ui.history_window import HistoryWindow
+from ui.index_search_window import IndexSearchWidget, dcs_folder
 from ui.notebooklm_tab import NotebookLMWidget
 from ui.list_files_window import show_list_files_window
 from ui.side_bar import SideBar
@@ -130,6 +131,7 @@ class FileSearchApp(QMainWindow):
         self.container_parents:  dict = {}
         self.exe_addons:         list = []
         self._files_shown = False       # the list holds the files of a search (not folders or duplicates)
+        self._history = None            # the window of Load Data, once it was opened
 
         self._setup_body()
         self._bind_help_f1()
@@ -338,6 +340,7 @@ class FileSearchApp(QMainWindow):
             (self._tool_button("sheet",      "Google Sheet"),    self.check_google_sheet),
             (self._tool_button("database",   "Create DB"),       self.open_create_db),
             (self._loto_button,                                  self.mark_loto_drawings),
+            (self._tool_button("trending-up", "Load Data"),      self.open_history),
         ]
         grid = QGridLayout()
         grid.setSpacing(8)
@@ -625,10 +628,20 @@ class FileSearchApp(QMainWindow):
         self._fill(items or [self._make_heading("No duplicates found")])
         self._count_rows()
 
+    def _database(self) -> str:
+        """The database picked in DB Search, or the first of its list that is there."""
+        search = self.db_search_widget
+        return next((p for p in (search.db_selector.currentData(), *search.db_paths) if p and os.path.isfile(p)), "")
+
+    def open_history(self):
+        """What the plant recorded: DSH files loaded, and their signals drawn (ui/history_window.py)."""
+        if self._history is None:
+            self._history = HistoryWindow(self)
+        self._history.open(self._database(), dcs_folder())
+
     def mark_loto_drawings(self):
         """An isolation list picked; the drawings with its steps marked on them opened (core/loto.py)."""
-        search = self.db_search_widget
-        db = next((p for p in (search.db_selector.currentData(), *search.db_paths) if p and os.path.isfile(p)), "")
+        db = self._database()
         if not db:
             QMessageBox.information(self, "LOTO Drawings", "Add a database in DB Search first: the drawings are found in it.")
             return

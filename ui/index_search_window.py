@@ -192,7 +192,7 @@ def _connect_ro(db_path: str) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 
 
-def _dcs_folder() -> str:
+def dcs_folder() -> str:
     """The folder of DCS logic databases Data Brain was given (claude_db.json),
     or "" when none is set or it is gone."""
     try:
@@ -660,7 +660,7 @@ class IndexSearchWidget(QWidget):
         self.lbl_note.setVisible(bool(notes))
         self._report_outdated(outdated)
         self._report_no_embeddings(no_embed)
-        folder = _dcs_folder()
+        folder = dcs_folder()
         if folder:
             Job.begin(self._search_no, lambda: _dcs_signals(folder, keyword), self._on_signals)
         self.panel.search("" if semantic_mode else keyword,
@@ -780,7 +780,7 @@ class IndexSearchWidget(QWidget):
         if item is None:
             return
         if item.signal:
-            self.panel.show_signal(_dcs_folder(), item.signal["ref"])
+            self.panel.show_signal(dcs_folder(), item.signal["ref"])
         if not QApplication.mouseButtons():
             self._show_item(item, opening=False)
 
@@ -887,7 +887,7 @@ class IndexSearchWidget(QWidget):
     def _draw_logic(self, sig: dict, opening: bool = True):
         """Show the sheet that makes a DCS signal, the signal marked on it; without opening,
         only in a window that is open."""
-        folder, window = _dcs_folder(), self._sheet_window
+        folder, window = dcs_folder(), self._sheet_window
         if not folder or not sig.get("ref") or not opening and not (window is not None and window.isVisible()):
             return
         if window is None:
@@ -897,7 +897,7 @@ class IndexSearchWidget(QWidget):
                 QMessageBox.warning(self, "DCS logic", f"The logic sheet window could not be loaded: {e}")
                 return
             window = self._sheet_window = LogicSheetWindow(self.window())
-            window.card.connect(lambda ref: self.panel.show_signal(_dcs_folder(), ref))
+            window.card.connect(lambda ref: self.panel.show_signal(dcs_folder(), ref))
             window.settled.connect(self.unsetCursor)
             self._stand(window)
         if opening and not window.isVisible():
