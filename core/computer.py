@@ -1,7 +1,7 @@
 """core/computer.py -- what the computer has to spare.
 
-Asked before the app starts a program it could do without: several proposal cases worked
-out side by side (proposal_check.py), a Claude started before there is a question
+Asked before the app starts a program it could do without: several supposed cases worked
+out side by side (logic_run.py), a Claude started before there is a question
 (ui/claude_assistant/standby.py). Qt-free.
 """
 from __future__ import annotations

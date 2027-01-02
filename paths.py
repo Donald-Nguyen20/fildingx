@@ -104,6 +104,8 @@ UI_STATE_FILE  = os.path.join(DATA_DIR, "ui_state.json")
 SYNC_CONFIG_FILE      = os.path.join(DATA_DIR, "sync_config.json")
 GSHEET_CONFIG_FILE    = os.path.join(DATA_DIR, "gsheet_config.json")
 DB_LIST_FILE   = os.path.join(DATA_DIR, "db_list.json")
+# What the plant recorded, taken from its history files (core/plant_history.py).
+PLANT_HISTORY  = os.path.join(DATA_DIR, "plant_history.db")
 # Every Data Brain question and its answer (ui/claude_assistant/history.py).
 DATABRAIN_HISTORY = os.path.join(DATA_DIR, "databrain_history.db")
 # Data Brain's throwaway files: attachments turned into text the agent can
@@ -116,6 +118,9 @@ DATABRAIN_SCRATCH = os.path.join(tempfile.gettempdir(), "fildingx_databrain")
 # Read-only copies of documents whose path is too long for other programs to open
 # (core/long_paths.py).
 OPEN_COPIES = os.path.join(tempfile.gettempdir(), "fildingx_open")
+
+# The cases logic_run.py ran, with the curves the chat draws from them.
+DATABRAIN_RUNS = os.path.join(DATABRAIN_SCRATCH, "runs")
 
 # The one folder a script the agent writes can write to (work_script.py), and
 # where it writes the script itself.
@@ -183,6 +188,11 @@ def dcs_words(which):
     return _shipped("dcs_words", DCS_WORDS[which])
 
 
+def block_names():
+    """Path of the names of the DCS blocks' settings and pins (core/block_info.py), or None."""
+    return _shipped("dcs_words", "block_names.txt")
+
+
 def dcs_symbols():
     """Path of the drawings of the DCS logic symbols, T_Designer_Lite's
     core/symbol_shapes.json, or None when it is not there: the logic sheet window
@@ -202,7 +212,7 @@ def dcs_symbols():
 HELPERS = {"--db-query": "db_query.py", "--logic-query": "logic_query.py",
            "--page-image": "page_image.py", "--tag-card": "tag_card.py",
            "--work-script": "work_script.py", "--file-pages": "file_pages.py",
-           "--logic-image": "logic_image.py", "--proposal-check": "proposal_check.py"}
+           "--logic-image": "logic_image.py", "--logic-run": "logic_run.py"}
 
 
 def program_exe() -> str:
@@ -278,9 +288,9 @@ def logic_image_cmd() -> str:
     return f'"{sys.executable}" logic_image.py'
 
 
-def proposal_check_cmd() -> str:
-    """Command prefix that tries an operating proposal on the DCS logic
-    (proposal_check.py)."""
+def logic_run_cmd() -> str:
+    """Command prefix that runs a supposed case on the whole DCS logic in time
+    (logic_run.py)."""
     if is_frozen():
-        return f'"{program_exe()}" --proposal-check'
-    return f'"{sys.executable}" proposal_check.py'
+        return f'"{program_exe()}" --logic-run'
+    return f'"{sys.executable}" logic_run.py'

@@ -1,0 +1,450 @@
+# What the settings and the pins of a DCS block are called, for the card of a block (core/block_info.py).
+# <code> set | <parameter number> <name> | ...      <code> pin | <pin number> <mark> <name> | ...
+# From the "Parameter detail" and "Input / Output" tables of the macro manuals VP1-C-L2-I-CB-00019
+# (6F6S0280) and VP1-C-L2-I-CB-00018 (6F6S0281). The blocks below are in neither: their settings are
+# read off the instruction bodies.
+0045 set | 1 Gain
+0046 set | 1 Gain
+0053 pin | 1 X Input value | 2 T Tracking value | 3 SW 1 integrates, 0 tracks T | 4 Y Output value
+0053 set | 1 High limit | 2 Low limit | 3 Integral time, s
+20FD pin | 1 X Input value | 2 SW 1 limits the rate, 0 passes X on | 3 Y Output value
+20FD set | 1 Increase rate, per s | 2 Decrease rate, per s
+20FE pin | 1 X Input value | 2 T Tracking value | 3 SW 1 integrates, 0 tracks T | 4 Y Output value
+20FE set | 1 High limit | 2 Low limit | 3 Integral time, s
+2103 set | 1 High limit
+2104 set | 1 Low limit
+2107 pin | 1 X Input value | 2 SW 1 filters, 0 passes X on | 3 Y Output value
+2107 set | 1 High limit | 2 Low limit | 3 Lead time, s | 4 Lag time, s
+
+# --- From the manuals ---
+4000 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4001 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+4002 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 Y Output value
+4003 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 Y Output value
+4004 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 Y Output value
+4005 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 X7 Input value 7 | 8 Y Output value
+4007 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4008 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+400A pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 Y Output value
+400C pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 X7 Input value 7 | 8 Y Output value
+400E pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+400F pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4010 pin | 1 X Input value | 2 Y Output value
+4011 pin | 1 S Input value 1 | 2 R Input value 2 | 3 Y Output value
+4012 pin | 1 S Input value 1 | 2 R Input value 2 | 3 Y Output value
+4013 pin | 1 X Input value | 2 Y Output value
+4013 set | 1 ID Number | 2 Delay time (T1), s
+4014 pin | 1 X Input value | 2 Y Output value
+4014 set | 1 ID Number | 2 Delay time (T1), min
+4015 pin | 1 X Input value | 2 Y Output value
+4015 set | 1 ID Number | 2 Delay time (T1), s
+4016 pin | 1 X Input value | 2 Y Output value
+4016 set | 1 ID Number | 2 Delay time (T1), s
+4017 pin | 1 X Input value | 2 Y Output value
+4017 set | 1 ID Number | 2 Delay time (T1), s
+4018 set | 1 ID Number | 2 Specified value (S1)
+4019 pin | 1 X Input value | 2 Y Output value
+4019 set | 1 ID Number | 2 On Time (T1), s | 3 Off Time (T2), s
+401A pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+401B pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+401D pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+401E pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+401F pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4020 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+4021 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4022 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4023 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4024 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4025 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4026 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4027 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4028 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4029 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+402A pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+402B pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+402C pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+402D pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+402E pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+402F pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4030 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4030 set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2)
+4031 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4031 set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2)
+4032 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4032 set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2)
+4033 pin | 1 X Input value 1 | 2 Y Output value
+4034 pin | 1 X Input value | 2 Y Output value
+4034 set | 1 ID Number | 2 Exponent(n) (n1)
+4035 pin | 1 X Input value | 2 Y Output value
+4035 set | 1 ID Number | 2 Number of break points (P1), points | 3 Unit - X | 4 Unit - Y | 5 Title
+4036 pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 Y Output value
+4036 set | 1 ID Number | 2 Lag time constant (T1), s
+4037 pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 Y Output value
+4037 set | 1 ID Number | 2 Lag time constant (T1), s
+4038 pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 T Time | 4 Y Output value
+4038 set | 1 ID Number
+4039 pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 T Time | 4 Y Output value
+4039 set | 1 ID Number
+403A pin | 1 X Input value | 2 Y Output value
+403A set | 1 ID Number | 2 Lag time constant (T1), s
+403B pin | 1 X Input value | 2 T Time | 3 Y Output value
+403B set | 1 ID Number
+403C pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 Y Output value
+403C set | 1 ID Number | 2 High Limit Value (HL1) | 3 Low Limit Value (LL1) | 4 Unit | 5 Lead time (Tle), s | 6 Lag time (Tla), s
+403D pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 Y Output value
+403D set | 1 ID Number | 2 High Limit Value (HL1) | 3 Low Limit Value (LL1) | 4 Unit | 5 Lead time (Tle), s | 6 Lag time (Tla), s
+403E pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 Le Lead Time | 4 La Lag Time | 5 Y Output value
+403E set | 1 ID Number | 2 High Limit Value (HL1) | 3 Low Limit Value (LL1) | 4 Unit
+403F pin | 1 SW 1 filters, 0 passes X on | 2 X Input value | 3 Le Lead Time | 4 La Lag Time | 5 Y Output value
+403F set | 1 ID Number | 2 High Limit Value (HL1) | 3 Low Limit Value (LL1) | 4 Unit
+4040 pin | 1 X Input value | 2 Y Output value
+4040 set | 1 ID Number | 2 High Limit Value (HL1) | 3 Low Limit Value (LL1) | 4 Unit | 5 Lead time (Tle), s | 6 Lag time (Tla), s
+4041 pin | 1 X Input value | 2 Le Lead Time | 3 La Lag Time | 4 Y Output value
+4041 set | 1 ID Number | 2 High Limit Value (HL1) | 3 Low Limit Value (LL1) | 4 Unit
+4042 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4043 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4044 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4045 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4046 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4048 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+4048 set | 1 ID Number
+4049 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+4049 set | 1 ID Number
+404A pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+404A set | 1 ID Number
+404B pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+404B set | 1 ID Number
+404C pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+404C set | 1 ID Number
+404D pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+404D set | 1 ID Number
+404E pin | 1 X Input Value | 2 Y Output Value
+404E set | 1 ID Number | 2 Set value (S1) | 3 Reset value (R1) | 4 Unit
+404F pin | 1 X Input Value | 2 S Set Value | 3 R Reset Value | 4 Y Output Value
+404F set | 1 ID Number
+4050 pin | 1 X Input Value | 2 Y Output Value
+4050 set | 1 ID Number | 2 Set value (S1) | 3 Reset value (R1) | 4 Unit
+4051 pin | 1 X Input Value | 2 S Set Value | 3 R Reset Value | 4 Y Output Value
+4051 set | 1 ID Number
+4052 set | 1 ID Number | 2 Set value (A1) | 3 Unit
+4053 pin | 1 X Input value 1 | 2 Y Output value
+4053 set | 1 ID Number | 2 High Limit Value (HL1) | 3 Unit
+4054 pin | 1 X Input value 1 | 2 HL Input value 2 | 3 Y Output value
+4054 set | 1 ID Number
+4055 pin | 1 X Input value 1 | 2 Y Output value
+4055 set | 1 ID Number | 2 High Limit Value (LL1) | 3 Unit
+4056 pin | 1 X Input value 1 | 2 LL Input value 2 | 3 Y Output value
+4056 set | 1 ID Number
+4057 pin | 1 SW 1 limits the rate, 0 passes X on | 2 X Input value | 3 Y Output value
+4057 set | 1 ID Number | 2 Increase rate (IR1), per s | 3 Decrease rate (DR1), per s | 4 Unit
+4058 pin | 1 SW 1 limits the rate, 0 passes X on | 2 X Input value | 3 Y Output value
+4058 set | 1 ID Number | 2 Increase rate (IR1), per s | 3 Decrease rate (DR1), per s | 4 Unit
+4059 pin | 1 X Input value | 2 Y Output value
+4059 set | 1 ID Number | 2 Increase rate (IR1), per s | 3 Decrease rate (DR1), per s | 4 Unit
+405A pin | 1 SW 1 limits the rate, 0 passes X on | 2 X Input value | 3 I Increase rate | 4 D Decrease rate | 5 Y Output value
+405A set | 1 ID Number
+405B pin | 1 SW 1 limits the rate, 0 passes X on | 2 X Input value | 3 I Increase rate | 4 D Decrease rate | 5 Y Output value
+405B set | 1 ID Number
+405C pin | 1 X Input value | 2 I Increase rate | 3 D Decrease rate | 4 Y Output value
+405C set | 1 ID Number
+405D pin | 1 X Input value | 2 Y Output value
+405E pin | 1 X Input value | 2 Y Output value
+405E set | 1 ID Number | 2 Number of CPU cycle (T1), Cycle | 3 Number of samples (M1), Times
+405F pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+405F set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2) | 4 Gain 3 (G3) | 5 Gain 4 (G4) | 6 Gain 5 (G5) | 7 Gain 6 (G6)
+4060 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+4060 set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2) | 4 Gain 3 (G3) | 5 Gain 4 (G4) | 6 Gain 5 (G5) | 7 Gain 6 (G6)
+4061 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 Y Output value
+4061 set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2) | 4 Gain 3 (G3) | 5 Gain 4 (G4) | 6 Gain 5 (G5) | 7 Gain 6 (G6)
+4062 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 Y Output value
+4062 set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2) | 4 Gain 3 (G3) | 5 Gain 4 (G4) | 6 Gain 5 (G5) | 7 Gain 6 (G6)
+4063 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 Y Output value
+4063 set | 1 ID Number | 2 Gain 1 (G1) | 3 Gain 2 (G2) | 4 Gain 3 (G3) | 5 Gain 4 (G4) | 6 Gain 5 (G5) | 7 Gain 6 (G6)
+4064 pin | 1 X Input value | 2 Y Output value
+4065 pin | 1 X Input value | 2 Y Output value
+4065 set | 1 ID Number | 2 Dead band width (DB1) | 3 Unit
+4066 pin | 1 X Input value | 2 Y Output value
+4066 set | 1 ID Number | 2 Dead band width (DB1) | 3 Unit
+4067 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+4068 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+4069 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+406A pin | 1 X Input value 1 | 2 Y Output value
+406A set | 1 ID Number | 2 Gain (P1)
+406B pin | 1 X Input value 1 | 2 P Gain | 3 Y Output value
+406B set | 1 ID Number
+406C pin | 1 SW 0 integrates, 1 tracks T | 2 X Input value | 3 T Tracking Value | 4 Y Output value
+406C set | 1 ID Number | 2 Integral time (TI1), s | 3 High Limit Value (HL1) | 4 Low Limit Value (LL1) | 5 Unit
+406D pin | 1 SW 0 integrates, 1 tracks T | 2 X Input value | 3 T Tracking Value | 4 Y Output value
+406D set | 1 ID Number | 2 Integral time (TI1), s | 3 High Limit Value (HL1) | 4 Low Limit Value (LL1) | 5 Unit
+406E pin | 1 SW 0 integrates, 1 tracks T | 2 X Input value | 3 T Tracking Value | 4 HL High Limit | 5 LL Low Limit | 6 Y Output value
+406E set | 1 ID Number | 2 Integral time (TI1), s
+406F pin | 1 SW 0 integrates, 1 tracks T | 2 X Input value | 3 T Tracking Value | 4 HL High Limit | 5 LL Low Limit | 6 Y Output value
+406F set | 1 ID Number | 2 Integral time (TI1), s
+4070 pin | 1 SW 1 works, 0 gives 0 | 2 X Input value | 3 Y Output value
+4070 set | 1 ID Number | 2 Gain (G1) | 3 Differential time (TD1), s | 4 High Limit Value (HL1) | 5 Low Limit Value (LL1) | 6 Unit
+4071 pin | 1 SW 1 works, 0 gives 0 | 2 X Input value | 3 Y Output value
+4071 set | 1 ID Number | 2 Gain (G1) | 3 Differential time (TD1), s | 4 High Limit Value (HL1) | 5 Low Limit Value (LL1) | 6 Unit
+4072 pin | 1 X Input value | 2 Y Output value
+4072 set | 1 ID Number | 2 Gain (G1) | 3 Differential time (TD1), s | 4 High Limit Value (HL1) | 5 Low Limit Value (LL1) | 6 Unit
+4073 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Convergence target 1 | 3 X2 Convergence target 2 | 4 Y Output value
+4073 set | 1 ID Number | 2 Rate of change 1 -> 2 (R12) | 3 Rate of change 2 -> 1 (R21) | 4 Unit
+4074 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Convergence target 1 | 3 X2 Convergence target 2 | 4 Y Output value
+4074 set | 1 ID Number | 2 Rate of change 1 -> 2 (R12) | 3 Rate of change 2 -> 1 (R21) | 4 Unit
+4075 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Convergence target 1 | 3 X2 Convergence target 2 | 4 Y Output value
+4075 set | 1 ID Number | 2 Rate of change 1 -> 2 (R12) | 3 Rate of change 2 -> 1 (R21) | 4 Unit
+4076 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Convergence target 1 | 3 X2 Convergence target 2 | 4 Y Output value
+4076 set | 1 ID Number | 2 Rate of change 1 -> 2 (R12) | 3 Rate of change 2 -> 1 (R21) | 4 Unit
+4077 pin | 1 X Input value 1 | 2 Y Input value 2 | 3 Z Output value 1 | 4 S Output value 2
+4077 set | 1 ID Number | 2 Unit-X | 3 Unit-Y | 4 Unit-Z | 5 X-coordinate 1 (X1) | 6 X-coordinate 2 (X2) | 7 X-coordinate 3 (X3) | 8 X-coordinate 4 (X4) | 9 X-coordinate 5 (X5) | 10 Y-coordinate 1 (Y1) | 11 Y-coordinate 2 (Y2) | 12 Y-coordinate 3 (Y3) | 13 Y-coordinate 4 (Y4) | 14 Y-coordinate 5 (Y5) | 15 Z-coordinate 11 (Z11) | 16 Z-coordinate 12 (Z12) | 17 Z-coordinate 13 (Z13) | 18 Z-coordinate 14 (Z14) | 19 Z-coordinate 15 (Z15) | 20 Z-coordinate 21 (Z21) | 21 Z-coordinate 22 (Z22) | 22 Z-coordinate 23 (Z23) | 23 Z-coordinate 24 (Z24) | 24 Z-coordinate 25 (Z25) | 25 Z-coordinate 31 (Z31) | 26 Z-coordinate 32 (Z32) | 27 Z-coordinate 33 (Z33) | 28 Z-coordinate 34 (Z34) | 29 Z-coordinate 35 (Z35) | 30 Z-coordinate 41 (Z41) | 31 Z-coordinate 42 (Z42) | 32 Z-coordinate 43 (Z43) | 33 Z-coordinate 44 (Z44) | 34 Z-coordinate 45 (Z45) | 35 Z-coordinate 51 (Z51) | 36 Z-coordinate 52 (Z52) | 37 Z-coordinate 53 (Z53) | 38 Z-coordinate 54 (Z54) | 39 Z-coordinate 55 (Z55)
+4079 pin | 1 X Input value | 2 Y Output value
+407A pin | 1 X Input value | 2 Y Output value
+407A set | 1 ID Number | 2 Sampling time before (n1)
+407B pin | 1 S Input value 1 | 2 R Input value 2 | 3 Y Output value
+407C pin | 1 X Input value | 2 T Delay time | 3 Y Output value
+407C set | 1 ID Number
+407D pin | 1 X Input value | 2 Y Output value | 3 C Remaining time
+407D set | 1 ID Number | 2 Delay time (T1), s
+407E pin | 1 X Input value | 2 T Delay time | 3 Y Output value | 4 C Remaining time
+407E set | 1 ID Number
+407F pin | 1 X Input value | 2 T Delay time | 3 Y Output value
+407F set | 1 ID Number
+4080 pin | 1 X Input value | 2 Y Output value | 3 C Counter
+4080 set | 1 ID Number | 2 Delay time (T1), min
+4081 pin | 1 X Input value | 2 T Delay time | 3 Y Output value | 4 C Counter
+4081 set | 1 ID Number
+4082 pin | 1 X Input value | 2 T Delay time | 3 Y Output value
+4082 set | 1 ID Number
+4083 pin | 1 X Input value | 2 Y Output value | 3 C Remaining time
+4083 set | 1 ID Number | 2 Delay time (T1), s
+4084 pin | 1 X Input value | 2 T Delay time | 3 Y Output value | 4 C Remaining time
+4084 set | 1 ID Number
+4085 pin | 1 X Input value | 2 T Delay time | 3 Y Output value
+4085 set | 1 ID Number
+4086 pin | 1 X Input value | 2 Y Output value | 3 C Remaining time
+4086 set | 1 ID Number | 2 Delay time (T1), s
+4087 pin | 1 X Input value | 2 T Delay time | 3 Y Output value | 4 C Remaining time
+4087 set | 1 ID Number
+4088 pin | 1 X Input value | 2 T Delay time | 3 Y Output value
+4088 set | 1 ID Number
+4089 pin | 1 X Input value | 2 Y Output value | 3 C Remaining time
+4089 set | 1 ID Number | 2 Delay time (T1), s
+408A pin | 1 X Input value | 2 T Delay time | 3 Y Output value | 4 C Remaining time
+408A set | 1 ID Number
+408B pin | 1 SW 1 delays, 0 passes X on | 2 X Input value | 3 Y Output value
+408B set | 1 ID Number | 2 Number of CPU cycle (T1), Cycle | 3 Number of samples (M1), Times
+408C pin | 1 SW 1 delays, 0 passes X on | 2 X Input value | 3 Y Output value
+408C set | 1 ID Number | 2 Number of CPU cycle (T1), Cycle | 3 Number of samples (M1), Times
+408D pin | 1 SW 1 works, 0 gives 0 | 2 X Input value | 3 HL High Limit | 4 LL Low Limit | 5 Y Output value
+408D set | 1 ID Number | 2 Gain (G1) | 3 Differential time (TD1), s
+408E pin | 1 SW 1 works, 0 gives 0 | 2 X Input value | 3 HL High Limit | 4 LL Low Limit | 5 Y Output value
+408E set | 1 ID Number | 2 Gain (G1) | 3 Differential time (TD1), s
+408F pin | 1 X Input value | 2 HL High Limit | 3 LL Low Limit | 4 Y Output value
+408F set | 1 ID Number | 2 Gain (G1) | 3 Differential time (TD1), s
+4090 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Convergence target 1 | 3 X2 Convergence target 2 | 4 Y Output value
+4090 set | 1 ID Number | 2 Rate of change 1 -> 2 (R12) | 3 Rate of change 2 -> 1 (R21) | 4 Unit
+4091 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Convergence target 1 | 3 X2 Convergence target 2 | 4 Y Output value
+4091 set | 1 ID Number | 2 Rate of change 1 -> 2 (R12) | 3 Rate of change 2 -> 1 (R21) | 4 Unit
+4093 pin | 1 SV Setting Value | 2 PV Process Value | 3 MV Manipulated Value | 4 E% Deviation through the curve H, V | 5 ER Deviation PV - SV
+4093 set | 1 ID Number | 2 SV Gain (Gs) | 3 Dead Band (Db) | 4 Integral time (Ti), s | 5 Differential time (Td), s | 6 Differential Gain (Gd1) | 7 Proportional Gain (Gp) | 8 High Limit Set (HS1) | 9 High Limit Reset (HS2) | 10 Low Limit Set (LS1) | 11 Low Limit Reset (LS2) | 12 Output Range (OR) | 13 Input Range (IR) | 14 H1 | 15 V1 | 16 H2 | 17 V2 | 18 H3 | 19 V3 | 20 H4 | 21 V4 | 22 H5 | 23 V5 | 24 H6 | 25 V6 | 26 Deviation High Limit (DH) | 27 Deviation Low Limit (DL)
+4094 pin | 1 SV Setting Value | 2 PV Process Value | 3 MV Manipulated Value | 4 E% Deviation through the curve H, V | 5 ER Deviation PV - SV
+4094 set | 1 ID Number | 2 SV Gain (Gs) | 3 Dead Band (Db) | 4 Integral time (Ti), s | 5 Differential time (Td), s | 6 Differential Gain (Gd1) | 7 Proportional Gain (Gp) | 8 High Limit Set (HS1) | 9 High Limit Reset (HS2) | 10 Low Limit Set (LS1) | 11 Low Limit Reset (LS2) | 12 Output Range (OR) | 13 Input Range (IR) | 14 H1 | 15 V1 | 16 H2 | 17 V2 | 18 H3 | 19 V3 | 20 H4 | 21 V4 | 22 H5 | 23 V5 | 24 H6 | 25 V6 | 26 Deviation High Limit (DH) | 27 Deviation Low Limit (DL)
+4095 pin | 1 SV Setting Value | 2 PV Process Value | 3 Gs SV Gain | 4 Ti Integral Time | 5 Gd Differential Gain | 6 Gp Proportional Gain | 7 MV Change of the manipulated value, per scan | 8 E% Deviation through the curve H, V | 9 ER Deviation PV - SV
+4095 set | 1 ID Number | 2 Dead Band (Db) | 3 Differential time (Td), s | 4 High Limit Set (HS1) | 5 High Limit Reset (HS2) | 6 Low Limit Set (LS1) | 7 Low Limit Reset (LS2) | 8 Output Range (OR) | 9 Input Range (IR) | 10 H1 | 11 V1 | 12 H2 | 13 V2 | 14 H3 | 15 V3 | 16 H4 | 17 V4 | 18 H5 | 19 V5 | 20 H6 | 21 V6 | 22 Deviation High Limit (DH) | 23 Deviation Low Limit (DL)
+4096 pin | 1 SV Setting Value | 2 PV Process Value | 3 Gs SV Gain | 4 Ti Integral Time | 5 Gd Differential Gain | 6 Gp Proportional Gain | 7 MV Change of the manipulated value, per scan | 8 E% Deviation through the curve H, V | 9 ER Deviation PV - SV
+4096 set | 1 ID Number | 2 Dead Band (Db) | 3 Differential time (Td), s | 4 High Limit Set (HS1) | 5 High Limit Reset (HS2) | 6 Low Limit Set (LS1) | 7 Low Limit Reset (LS2) | 8 Output Range (OR) | 9 Input Range (IR) | 10 H1 | 11 V1 | 12 H2 | 13 V2 | 14 H3 | 15 V3 | 16 H4 | 17 V4 | 18 H5 | 19 V5 | 20 H6 | 21 V6 | 22 Deviation High Limit (DH) | 23 Deviation Low Limit (DL)
+4097 pin | 1 SV Setting Value | 2 PV Process Value | 3 Gs SV Gain | 4 MV Manipulated Value | 5 E% Deviation through the curve H, V | 6 ER Deviation PV - SV
+4097 set | 1 ID Number | 2 Dead Band (Db) | 3 Integral time (Ti), s | 4 Differential time (Td), s | 5 Differential Gain (Gd1) | 6 Proportional Gain (Gp) | 7 High Limit Set (HS1) | 8 High Limit Reset (HS2) | 9 Low Limit Set (LS1) | 10 Low Limit Reset (LS2) | 11 Output Range (OR) | 12 Input Range (IR) | 13 H1 | 14 V1 | 15 H2 | 16 V2 | 17 H3 | 18 V3 | 19 H4 | 20 V4 | 21 H5 | 22 V5 | 23 H6 | 24 V6 | 25 Deviation High Limit (DH) | 26 Deviation Low Limit (DL)
+4098 pin | 1 SV Setting Value | 2 PV Process Value | 3 Gs SV Gain | 4 MV Manipulated Value | 5 E% Deviation through the curve H, V | 6 ER Deviation PV - SV
+4098 set | 1 ID Number | 2 Dead Band (Db) | 3 Integral time (Ti), s | 4 Differential time (Td), s | 5 Differential Gain (Gd1) | 6 Proportional Gain (Gp) | 7 High Limit Set (HS1) | 8 High Limit Reset (HS2) | 9 Low Limit Set (LS1) | 10 Low Limit Reset (LS2) | 11 Output Range (OR) | 12 Input Range (IR) | 13 H1 | 14 V1 | 15 H2 | 16 V2 | 17 H3 | 18 V3 | 19 H4 | 20 V4 | 21 H5 | 22 V5 | 23 H6 | 24 V6 | 25 Deviation High Limit (DH) | 26 Deviation Low Limit (DL)
+4099 pin | 1 SV Setting Value | 2 PV Process Value | 3 Ti Integral Time | 4 MV Manipulated Value | 5 E% Deviation through the curve H, V | 6 ER Deviation PV - SV
+4099 set | 1 ID Number | 2 SV Gain (Gs) | 3 Dead Band (Db) | 4 Differential time (Td), s | 5 Differential Gain (Gd1) | 6 Proportional Gain (Gp) | 7 High Limit Set (HS1) | 8 High Limit Reset (HS2) | 9 Low Limit Set (LS1) | 10 Low Limit Reset (LS2) | 11 Output Range (OR) | 12 Input Range (IR) | 13 H1 | 14 V1 | 15 H2 | 16 V2 | 17 H3 | 18 V3 | 19 H4 | 20 V4 | 21 H5 | 22 V5 | 23 H6 | 24 V6 | 25 Deviation High Limit (DH) | 26 Deviation Low Limit (DL)
+409A pin | 1 SV Setting Value | 2 PV Process Value | 3 Ti Integral Time | 4 MV Manipulated Value | 5 E% Deviation through the curve H, V | 6 ER Deviation PV - SV
+409A set | 1 ID Number | 2 SV Gain (Gs) | 3 Dead Band (Db) | 4 Differential time (Td), s | 5 Differential Gain (Gd1) | 6 Proportional Gain (Gp) | 7 High Limit Set (HS1) | 8 High Limit Reset (HS2) | 9 Low Limit Set (LS1) | 10 Low Limit Reset (LS2) | 11 Output Range (OR) | 12 Input Range (IR) | 13 H1 | 14 V1 | 15 H2 | 16 V2 | 17 H3 | 18 V3 | 19 H4 | 20 V4 | 21 H5 | 22 V5 | 23 H6 | 24 V6 | 25 Deviation High Limit (DH) | 26 Deviation Low Limit (DL)
+409B pin | 1 SV Setting Value | 2 PV Process Value | 3 Gp Proportional Gain | 4 MV Manipulated Value | 5 E% Deviation through the curve H, V | 6 ER Deviation PV - SV
+409B set | 1 ID Number | 2 SV Gain (Gs) | 3 Dead Band (Db) | 4 Integral time (Ti), s | 5 Differential time (Td), s | 6 Differential Gain (Gd1) | 7 High Limit Set (HS1) | 8 High Limit Reset (HS2) | 9 Low Limit Set (LS1) | 10 Low Limit Reset (LS2) | 11 Output Range (OR) | 12 Input Range (IR) | 13 H1 | 14 V1 | 15 H2 | 16 V2 | 17 H3 | 18 V3 | 19 H4 | 20 V4 | 21 H5 | 22 V5 | 23 H6 | 24 V6 | 25 Deviation High Limit (DH) | 26 Deviation Low Limit (DL)
+409C pin | 1 SV Setting Value | 2 PV Process Value | 3 Gp Proportional Gain | 4 MV Manipulated Value | 5 E% Deviation through the curve H, V | 6 ER Deviation PV - SV
+409C set | 1 ID Number | 2 SV Gain (Gs) | 3 Dead Band (Db) | 4 Integral Time (Ti), s | 5 Differential time (Td), s | 6 Differential Gain (Gd1) | 7 High Limit Set (HS1) | 8 High Limit Reset (HS2) | 9 Low Limit Set (LS1) | 10 Low Limit Reset (LS2) | 11 Output Range (OR) | 12 Input Range (IR) | 13 H1 | 14 V1 | 15 H2 | 16 V2 | 17 H3 | 18 V3 | 19 H4 | 20 V4 | 21 H5 | 22 V5 | 23 H6 | 24 V6 | 25 Deviation High Limit (DH) | 26 Deviation Low Limit (DL)
+409D pin | 1 X Input value | 2 Y Output value
+409E pin | 1 X Input value | 2 Y Output value
+409F pin | 1 1 Delta MV | 2 2 Balance Condition 1 | 3 3 Balance Condition 2 | 4 4 Value 1 | 5 5 Value 2 | 6 1 Delta MV1 | 7 2 Delta MV2
+409F set | 1 ID Number | 2 Deviation High Limit (DHL), % | 3 Compensation Function (X1) | 4 Compensation Function (Y1) | 5 Compensation Function (X2) | 6 Compensation Function (Y2) | 7 Compensation Function (X3) | 8 Compensation Function (Y3) | 9 Compensation Function (X4) | 10 Compensation Function (Y4) | 11 Compensation Function (X5) | 12 Compensation Function (Y5) | 13 Compensation Function (X6) | 14 Compensation Function (Y6) | 15 Proportional gain (K) | 16 Balance Gain1 (G1) | 17 Balance Gain2 (G2)
+40A0 pin | 1 1 Delta MV | 2 2 Balance Condition 1 | 3 3 Balance Condition 2 | 4 4 Balance Condition 3 | 5 5 Value 1 | 6 6 Value 2 | 7 7 Value 3 | 8 1 Delta MV1 | 9 2 Delta MV2 | 10 3 Delta MV3
+40A0 set | 1 ID Number | 2 Deviation High Limit (DHL), % | 3 Compensation Function (X1) | 4 Compensation Function (Y1) | 5 Compensation Function (X2) | 6 Compensation Function (Y2) | 7 Compensation Function (X3) | 8 Compensation Function (Y3) | 9 Compensation Function (X4) | 10 Compensation Function (Y4) | 11 Compensation Function (X5) | 12 Compensation Function (Y5) | 13 Compensation Function (X6) | 14 Compensation Function (Y6) | 15 Proportional gain (K) | 16 Balance Gain1 (G1) | 17 Balance Gain2 (G2) | 18 Balance Gain3 (G3)
+40A8 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+40A8 set | 1 ID Number | 2 Set value (S1) | 3 Reset value (R1) | 4 Unit
+40A9 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+40A9 set | 1 ID Number | 2 Set value (S1) | 3 Reset value (R1) | 4 Unit
+40AA pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+40AA set | 1 ID Number | 2 Set value (S1) | 3 Reset value (R1) | 4 Unit
+40AB pin | 1 X Input value | 2 Y Output value
+40AB set | 1 ID Number | 2 Set value (S1) | 3 Reset value (R1) | 4 Unit
+40AC pin | 1 X Input value | 2 S Set Value | 3 R Reset Value | 4 Y Output value
+40AC set | 1 ID Number
+40AD set | 1 ID Number | 2 Gain (K1)
+40AE pin | 1 SW Selector switch | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+40AE set | 1 ID Number | 2 1 -> 2 Time Constant (T12), s | 3 2 -> 1 Time Constant (T21), s | 4 1 -> 2 Dead band (V12), Unit | 5 2 -> 1 Dead band (V21), Unit | 6 Unit
+40AF pin | 1 SW Selector switch | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+40AF set | 1 ID Number | 2 1 -> 2 Time Constant (T12), s | 3 2 -> 1 Time Constant (T21), s | 4 1 -> 2 Dead band (V12), Unit | 5 2 -> 1 Dead band (V21), Unit | 6 Unit
+40B0 pin | 1 SW Selector switch | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+40B0 set | 1 ID Number | 2 1 -> 2 Time Constant (T12), s | 3 2 -> 1 Time Constant (T21), s | 4 1 -> 2 Dead band (V12), Unit | 5 2 -> 1 Dead band (V21), Unit | 6 Unit
+40B1 pin | 1 SW Selector switch | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+40B1 set | 1 ID Number | 2 1 -> 2 Time Constant (T12), s | 3 2 -> 1 Time Constant (T21), s | 4 1 -> 2 Dead band (V12), Unit | 5 2 -> 1 Dead band (V21), Unit | 6 Unit
+40B2 pin | 1 SW Selector switch | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+40B2 set | 1 ID Number | 2 1 -> 2 Time Constant (T12), s | 3 2 -> 1 Time Constant (T21), s | 4 1 -> 2 Dead band (V12), Unit | 5 2 -> 1 Dead band (V21), Unit | 6 Unit
+40B3 pin | 1 SW Selector switch | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+40B3 set | 1 ID Number | 2 1 -> 2 Time Constant (T12), s | 3 2 -> 1 Time Constant (T21), s | 4 1 -> 2 Dead band (V12), Unit | 5 2 -> 1 Dead band (V21), Unit | 6 Unit
+40B4 pin | 1 X Input Value | 2 Y Output Value
+40B5 pin | 1 X Input Value | 2 Y Output Value
+40B6 pin | 1 X Input Value | 2 00 Output Value | 3 01 Output Value | 4 02 Output Value | 5 03 Output Value | 6 04 Output Value | 7 05 Output Value | 8 06 Output Value | 9 07 Output Value | 10 08 Output Value | 11 09 Output Value | 12 10 Output Value | 13 11 Output Value | 14 12 Output Value | 15 13 Output Value | 16 14 Output Value | 17 15 Output Value
+40B7 pin | 1 00 Input Value 0 | 2 01 Input Value 1 | 3 02 Input Value 2 | 4 03 Input Value 3 | 5 04 Input Value 4 | 6 05 Input Value 5 | 7 06 Input Value 6 | 8 07 Input Value 7 | 9 08 Input Value 8 | 10 09 Input Value 9 | 11 10 Input Value 10 | 12 11 Input Value 11 | 13 12 Input Value 12 | 14 13 Input Value 13 | 15 14 Input Value 14 | 16 15 Input Value 15 | 17 Y Output Value
+40B8 pin | 1 X1 Override Signal | 2 PM Permit Signal | 3 E1 Error Information 1 | 4 E2 Error Information 2
+40B9 pin | 1 X1 Override Signal | 2 PM Permit Signal | 3 E1 Error Information 1 | 4 E2 Error Information 2
+40BA pin | 1 X1 Override Signal | 2 PM Permit Signal | 3 E1 Error Information 1 | 4 E2 Error Information 2
+40BB pin | 1 S Input value 1 | 2 R Input value 2 | 3 Y Output value
+40BC pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+40BD pin | 1 X1 Input value 1 | 2 Y Output value
+40BD set | 1 Set Value (SI)
+40BE pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+40BF pin | 1 X1 Input value 1 | 2 Y Output value
+40BF set | 1 Set Value (SI)
+40C0 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+40C1 pin | 1 X1 Input value 1 | 2 Y Output value
+40C1 set | 1 Set Value (SI)
+40C2 pin | 1 X1 Input value 1 | 2 Y Output value
+40C3 pin | 1 X1 Input value 1 | 2 Y Output value
+40C3 set | 1 Set Value (SI)
+40C4 pin | 1 X1 Input value 1 | 2 Y Output value
+40C4 set | 1 Set Value (SI)
+40C7 pin | 1 SW Switch | 2 X Input value | 3 Y Output value
+40C7 set | 1 ID Number | 2 Step value (D1) | 3 unit
+40C8 pin | 1 SW Switch | 2 X Input value | 3 Y Output value
+40C8 set | 1 ID Number | 2 Specified value (S1)
+40CA pin | 1 SW 1 passes X on, 0 holds | 2 X Input value | 3 Y Output value
+40CF set | 1 Sheet number (SH1)
+40D1 pin | 1 X Floating value | 2 Y 16 bit signed integer value
+40D2 pin | 1 X 16 bit signed integer value | 2 Y Floating value
+40D3 pin | 1 X 16 bit signed integer value | 2 Y BCD number
+40D4 pin | 1 X BCD number | 2 Y 16 bit signed integer value
+40D5 pin | 1 SW 1 takes X1, 0 takes X2 | 2 X1 Input value 1 | 3 X2 Input value 2 | 4 Y Output value
+40D5 set | 1 ID Number
+40D6 pin | 1 X1 Data to be rotated | 2 X2 Number of bits to rotate | 3 Y Rotated data
+40D8 pin | 1 SW Selector switch | 2 X Input value (Start of line arrays) | 3 Y Output value (Start of line arrays)
+40D8 set | 1 Number of Register (RN)
+40E8 set | 1 ID Number | 2 CNT Line (CNTLINE1) | 3 AI Board Status Line (F-CARD) | 4 EU Line (EULINE1) | 5 Quality Alarm Line (QTY1) | 6 Selector for bit shift type (BITSHIFT) | 7 Lower Count Range1 (CNT-L1), CNT | 8 Upper Count Range1 (CNT-U1), CNT | 9 Lower EU Range1 (EU-L1), ANY | 10 Upper EU Range1 (EU-U1), ANY | 11 Lower Reasonable Limit1 (RL-L1), CNT | 12 Upper Reasonable Limit1 (RL-U1), CNT | 13 Lower Count Range2 (CNT-L2), CNT | 14 Upper Count Range2 (CNT-U2), CNT | 15 Lower EU Range2 (EU-L2), ANY | 16 Upper EU Range2 (EU-U2), ANY | 17 Lower Reasonable Limit2 (RL-L2), CNT | 18 Upper Reasonable Limit2 (RL-U2), CNT | 19 Lower Count Range3 (CNT-L3), CNT | 20 Upper Count Range3 (CNT-U3), CNT | 21 Lower EU Range3 (EU-L3), ANY | 22 Upper EU Range3 (EU-U3), ANY | 23 Lower Reasonable Limit3 (RL-L3), CNT | 24 Upper Reasonable Limit3 (RL-U3), CNT | 25 Lower Count Range4 (CNT-L4), CNT | 26 Upper Count Range4 (CNT-U4), CNT | 27 Lower EU Range4 (EU-L4), ANY | 28 Upper EU Range4 (EU-U4), ANY | 29 Lower Reasonable Limit4 (RL-L4), CNT | 30 Upper Reasonable Limit4 (RL-U4), CNT | 31 Lower Count Range5 (CNT-L5), CNT | 32 Upper Count Range5 (CNT-U5), CNT | 33 Lower EU Range5 (EU-L5), ANY | 34 Upper EU Range5 (EU-U5), ANY | 35 Lower Reasonable Limit5 (RL-L5), CNT | 36 Upper Reasonable Limit5 (RL-U5), CNT | 37 Lower Count Range6 (CNT-L6), CNT | 38 Upper Count Range6 (CNT-U6), CNT | 39 Lower EU Range6 (EU-L6), ANY | 40 Upper EU Range6 (EU-U6), ANY | 41 Lower Reasonable Limit6 (RL-L6), CNT | 42 Upper Reasonable Limit6 (RL-U6), CNT | 43 Lower Count Range7 (CNT-L7), CNT | 44 Upper Count Range7 (CNT-U7), CNT | 45 Lower EU Range7 (EU-L7), ANY | 46 Upper EU Range7 (EU-U7), ANY | 47 Lower Reasonable Limit7 (RL-L7), CNT | 48 Upper Reasonable Limit7 (RL-U7), CNT | 49 Lower Count Range8 (CNT-L8), CNT | 50 Upper Count Range8 (CNT-U8), CNT | 51 Lower EU Range8 (EU-L8), ANY | 52 Upper EU Range8 (EU-U8), ANY | 53 Lower Reasonable Limit8 (RL-L8), CNT | 54 Upper Reasonable Limit8 (RL-U8), CNT
+40E9 set | 1 ID Number | 2 CNT Line (CNTLINE1) | 3 EU Line (EULINE1) | 4 Quality Alarm Line (QTY1) | 5 Selector for bit shift type (BITSHIFT) | 6 Lower Count Range1 (CNT-L1), CNT | 7 Upper Count Range1 (CNT-U1), CNT | 8 Lower EU Range1 (EU-L1), ANY | 9 Upper EU Range1 (EU-U1), ANY | 10 Lower Reasonable Limit1 (RL-L1), CNT | 11 Upper Reasonable Limit1 (RL-U1), CNT | 12 Lower Count Range2 (CNT-L2), CNT | 13 Upper Count Range2 (CNT-U2), CNT | 14 Lower EU Range2 (EU-L2), ANY | 15 Upper EU Range2 (EU-U2), ANY | 16 Lower Reasonable Limit2 (RL-L2), CNT | 17 Upper Reasonable Limit2 (RL-U2), CNT | 18 Lower Count Range3 (CNT-L3), CNT | 19 Upper Count Range3 (CNT-U3), CNT | 20 Lower EU Range3 (EU-L3), ANY | 21 Upper EU Range3 (EU-U3), ANY | 22 Lower Reasonable Limit3 (RL-L3), CNT | 23 Upper Reasonable Limit3 (RL-U3), CNT | 24 Lower Count Range4 (CNT-L4), CNT | 25 Upper Count Range4 (CNT-U4), CNT | 26 Lower EU Range4 (EU-L4), ANY | 27 Upper EU Range4 (EU-U4), ANY | 28 Lower Reasonable Limit4 (RL-L4), CNT | 29 Upper Reasonable Limit4 (RL-U4), CNT | 30 Lower Count Range5 (CNT-L5), CNT | 31 Upper Count Range5 (CNT-U5), CNT | 32 Lower EU Range5 (EU-L5), ANY | 33 Upper EU Range5 (EU-U5), ANY | 34 Lower Reasonable Limit5 (RL-L5), CNT | 35 Upper Reasonable Limit5 (RL-U5), CNT | 36 Lower Count Range6 (CNT-L6), CNT | 37 Upper Count Range6 (CNT-U6), CNT | 38 Lower EU Range6 (EU-L6), ANY | 39 Upper EU Range6 (EU-U6), ANY | 40 Lower Reasonable Limit6 (RL-L6), CNT | 41 Upper Reasonable Limit6 (RL-U6), CNT | 42 Lower Count Range7 (CNT-L7), CNT | 43 Upper Count Range7 (CNT-U7), CNT | 44 Lower EU Range7 (EU-L7), ANY | 45 Upper EU Range7 (EU-U7), ANY | 46 Lower Reasonable Limit7 (RL-L7), CNT | 47 Upper Reasonable Limit7 (RL-U7), CNT | 48 Lower Count Range8 (CNT-L8), CNT | 49 Upper Count Range8 (CNT-U8), CNT | 50 Lower EU Range8 (EU-L8), ANY | 51 Upper EU Range8 (EU-U8), ANY | 52 Lower Reasonable Limit8 (RL-L8), CNT | 53 Upper Reasonable Limit8 (RL-U8), CNT
+40F7 pin | 1 SW Selector switch | 2 X Input value | 3 Y Output value
+4123 pin | 1 X Head internal line for sorting | 2 Y1 Output result of head internal line sorting (Internal Line Number) | 3 Y2 Output information of head internal line sorting (Internal Line Number)
+4123 set | 1 ID Number | 2 Sorting direction and size (RN)
+4124 pin | 1 SW Selector switch | 2 X Head internal line for sorting | 3 Y1 Output result of head internal line sorting (Internal Line Number) | 4 Y2 Output information of head internal line sorting (Internal Line Number)
+4124 set | 1 ID Number | 2 Sorting direction and size (RN)
+4130 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4131 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+4132 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 Y Output value
+4133 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 Y Output value
+4134 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 Y Output value
+4135 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 X7 Input value 7 | 8 Y Output value
+4136 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 X7 Input value 7 | 8 X8 Input value 8 | 9 Y Output value
+4137 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 Y Output value
+4138 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 Y Output value
+4139 pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 Y Output value
+413A pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 Y Output value
+413B pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 Y Output value
+413C pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 X7 Input value 7 | 8 Y Output value
+413D pin | 1 X1 Input value 1 | 2 X2 Input value 2 | 3 X3 Input value 3 | 4 X4 Input value 4 | 5 X5 Input value 5 | 6 X6 Input value 6 | 7 X7 Input value 7 | 8 X8 Input value 8 | 9 Y Output value
+4141 pin | 1 S Input value 1 | 2 R Input value 2 | 3 Y Output value
+4142 pin | 1 S Input value 1 | 2 R Input value 2 | 3 Y Output value
+4143 pin | 1 X Input value | 2 Y Output value
+4143 set | 1 ID Number | 2 Delay time (T1), s
+4144 pin | 1 X Input value | 2 Y Output value
+4144 set | 1 ID Number | 2 Delay time (T1), min
+4145 pin | 1 X Input value | 2 Y Output value
+4145 set | 1 ID Number | 2 Delay time (T1), s
+4146 pin | 1 X Input value | 2 Y Output value
+4146 set | 1 ID Number | 2 Delay time (T1), s
+4147 pin | 1 X Input value | 2 Y Output value
+4147 set | 1 ID Number | 2 Delay time (T1), s
+414A set | 1 Cyclic Period (T1), sec
+414B set | 1 Cyclic Period (T1), sec
+414C pin | 1 X Input value | 2 Y Output value
+414D pin | 1 X Input value | 2 Y Output value
+4150 pin | 1 X Input value | 2 Y Output value
+4151 pin | 1 X Input value | 2 Y Output value
+4153 pin | 1 U 16 bit register | 2 L 16 bit register | 3 Y 32bit register
+8200 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Stop | 6 Start | 7 Lock | 8 Unlock | 9 Time to Run Time Error - Start (T-ST), s | 10 Time to Run Time Error - Stop (T-SP), s | 11 Category
+8201 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Stop | 6 Start | 7 Lock | 8 Unlock | 9 Reset Time of Link Output Start (RT-LST), s | 10 Reset Time of Link Output Stop (RT-LSP), s | 11 Time to Run Time Error - Start (T-ST), s | 12 Time to Run Time Error - Stop (T-SP), s | 13 Category
+8202 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Category
+8203 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Stop | 8 Time to Run Time Error - Open (T-OP), s | 9 Time to Run Time Error - Close (T-CL), s | 10 Category
+8204 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Pos/Trq Seating Select Switch (SW) | 8 Category
+8205 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Stop | 8 Pos/Trq Seating Select Switch (SW) | 9 Time to Run Time Error - Open (T-OP), s | 10 Time to Run Time Error - Close (T-CL), s | 11 Category
+8206 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Time to Run Time Error - Open (T-OP), s | 8 Time to Run Time Error - Close (T-CL), s | 9 Category
+8207 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Time to Run Time Error - Open (T-OP), s | 8 Time to Run Time Error - Close (T-CL), s | 9 Category
+8208 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Time to Run Time Error - Open (T-OP), s | 8 Time to Run Time Error - Close (T-CL), s | 9 Category
+8209 set | 1 TAG Number | 2 Tag Description | 3 Open | 4 Close | 5 Time to Run Time Error - Open (T-OP), s | 6 Time to Run Time Error - Close (T-CL), s | 7 Category
+820A set | 1 TAG Number | 2 Tag Description | 3 Cascade (button label) | 4 Auto (button label) | 5 SV Increase (button label) | 6 MV Increase (button label) | 7 Manual (button label) | 8 SV Decrease (button label) | 9 MV Decrease (button label) | 10 Initial SV (ISV) | 11 Unit of Initial SV | 12 Rate Limiter of SV (RLSV), per s | 13 SV Slow Rate (SSR) | 14 SV Fast Rate (SFR) | 15 MV Slow Rate (MSR), % | 16 MV Fast Rate (MFR), % | 17 Time to Rating Change (TRC), s | 18 Sampling Delay of MV (Z) | 19 Rate Limiter of MV (RLMV), %/s | 20 Deviation High Limit of MV (DHL), % | 21 Time to Deviation High of MV (TDH), s | 22 Internal/External MV Select (SW) | 23 Category
+820B set | 1 TAG Number | 2 Tag Description | 3 Cascade (button label) | 4 Auto (button label) | 5 SV Increase (button label) | 6 MV Increase (button label) | 7 Manual (button label) | 8 SV Decrease (button label) | 9 MV Decrease (button label) | 10 Initial SV (ISV) | 11 Unit of Initial SV | 12 Rate Limiter of SV (RLSV), per s | 13 SV Slow Rate (SSR) | 14 SV Fast Rate (SFR) | 15 MV Slow Rate (MSR), % | 16 MV Fast Rate (MFR), % | 17 Time to Rating Change (TRC), s | 18 Internal/External MV Select (SW) | 19 Category
+820C set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 Increase (button label) | 5 Manual (button label) | 6 Decrease (button label) | 7 Initial SV (ISV) | 8 Unit of Initial SV | 9 Rate Limiter of SV (RLSV), per s | 10 SV Slow Rate (SSR) | 11 SV Fast Rate (SFR) | 12 Time to Rating Change (TRC), s | 13 Category
+820D set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 Increment (button label) | 5 Manual (button label) | 6 Decrement (button label) | 7 MV Slow Rate (MSR), % | 8 MV Fast Rate (MFR), % | 9 Time to Rating Change (TRC), s | 10 Upper Limit of Delta MV (ULD), % | 11 Lower Limit of Delta MV (LLD), % | 12 Sampling Delay of MV (Z) | 13 Rate Limiter of MV (RLMV), %/s | 14 Deviation High Limit of MV (DHL), % | 15 Time to Deviation High of MV (TDH), s | 16 Internal/External MV Select (SW) | 17 Category
+820E set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 Increment (button label) | 5 Manual (button label) | 6 Decrement (button label) | 7 MV Slow Rate (MSR) | 8 MV Fast Rate (MFR) | 9 Time to Rating Change (TRC), s | 10 Upper Limit of Delta MV (ULD) | 11 Lower Limit of Delta MV (LLD) | 12 Internal/External MV Select (SW) | 13 Category
+820F set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 Increment (button label) | 5 Manual (button label) | 6 Decrement (button label) | 7 MV Slow Rate (MSR), % | 8 MV Fast Rate (MFR), % | 9 Time to Rating Change (TRC), s | 10 Upper Limit of Delta MV (ULD), % | 11 Lower Limit of Delta MV (LLD), % | 12 Sampling Delay of MV (Z) | 13 Rate Limiting of MV (RLMV), %/s | 14 Deviation High Limit of MV (DHL), % | 15 Time to Deviation High of MV (TDH), s | 16 Internal/External MV Select (SW) | 17 Category
+8210 set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 Increment (button label) | 5 Manual (button label) | 6 Decrement (button label) | 7 MV Slow Rate (MSR) | 8 MV Fast Rate (MFR) | 9 Time to Rating Change (TRC), s | 10 Upper Limit of Delta MV (ULD), % | 11 Lower Limit of Delta MV (LLD), % | 12 Internal/External MV Select (SW) | 13 Category
+8211 set | 1 TAG Number | 2 Tag Description | 3 Increase (button label) | 4 Decrease (button label) | 5 Rate Limiter of SV (RLSV), per s | 6 SV Bias Slow Rate (BSR) | 7 SV Bias Fast Rate (BFR) | 8 Time to Rating Change (TRC), s | 9 Category
+8214 set | 1 TAG Number | 2 Tag Description | 3 Median Selection (button label) | 4 Average Selection (button label) | 5 Sensor A (button label) | 6 Sensor B (button label) | 7 Default Mode (Default) | 8 Sensor A/B Deviation High Limit (DHL) | 9 Time to Sensor Deviation (TDV), s | 10 Pre-Sensor A/B Dev High Limit (PDHL) | 11 Time to Pre-Sensor Deviation (PTDV), s | 12 Category
+8215 set | 1 TAG Number | 2 Tag Description | 3 Median Selection (button label) | 4 Average Selection (button label) | 5 Sensor A (button label) | 6 Sensor B (button label) | 7 Sensor C (button label) | 8 Sensor A/B/C Deviation High Limit (DHL) | 9 Time to Sensor Deviation (TDV), s | 10 Pre-Sensor A/B/C Dev High Limit (PDHL) | 11 Time to Pre-Sensor Deviation (PTDV), s | 12 Category | 13 Default Mode (Default)
+821C set | 1 TAG Number | 2 Tag Description | 3 String 1 | 4 String 2 | 5 String 3 | 6 String 4 | 7 String 5 | 8 String 6 | 9 String 7 | 10 String 8 | 11 Category
+8224 set | 1 TAG Number | 2 Tag Description | 3 String 1 | 4 String 2 | 5 String 3 | 6 String 4 | 7 String 5 | 8 String 6 | 9 String 7 | 10 String 8 | 11 Category
+8225 set | 1 TAG Number | 2 Tag Description | 3 PAS Control Mode | 4 Start | 5 OPS Control Mode | 6 Reset | 7 Pause | 8 Category
+8226 set | 1 TAG Number | 2 Tag Description | 3 Bypass | 4 Time to Step Proceeding (Ts), s | 5 Category
+8227 set | 1 TAG Number | 2 Tag Description | 3 Category
+8228 set | 1 TAG Number | 2 Tag Description | 3 Alarm Set Value 1H (H1S) | 4 Alarm Delay Time 1H (T1H), s | 5 Alarm Set Value 1L (L1S) | 6 Alarm Delay Time 1L (T1L), s | 7 Unit | 8 Alarm Dead band Value 1H (D1H) | 9 Alarm Dead band Value 1L (D1L) | 10 Alarm Level 1H (AL1H) | 11 Alarm Level 1L (AL1L) | 12 Category
+8229 set | 1 TAG Number | 2 Tag Description | 3 Alarm Delay Time 1H (T1H), s | 4 Alarm Delay Time 1L (T1L), s | 5 Alarm Dead band Value 1H (D1H) | 6 Alarm Dead band Value 1L (D1L) | 7 Alarm Level 1H (AL1H) | 8 Alarm Level 1L (AL1L) | 9 Category
+822A set | 1 TAG Number | 2 Tag Description | 3 Alarm Set Value 2H (H2S) | 4 Alarm Delay Time 2H (T2H), s | 5 Alarm Set Value 1H (H1S) | 6 Alarm Delay Time 1H (T1H), s | 7 Alarm Set Value 1L (L1S) | 8 Alarm Delay Time 1L (T1L), s | 9 Alarm Set Value 2L (L2S) | 10 Alarm Delay Time 2L (T2L), s | 11 Unit | 12 Alarm Dead band Value 2H (D2H) | 13 Alarm Dead band Value 1H (D1H) | 14 Alarm Dead band Value 1L (D1L) | 15 Alarm Dead band Value 2L (D2L) | 16 Alarm Level 2H (AL2H) | 17 Alarm Level 1H (AL1H) | 18 Alarm Level 1L (AL1L) | 19 Alarm Level 2L (AL2L) | 20 Category
+822B set | 1 TAG Number | 2 Tag Description | 3 Alarm Delay Time 2H (T2H), s | 4 Alarm Delay Time 1H (T1H), s | 5 Alarm Delay Time 1L (T1L), s | 6 Alarm Delay Time 2L (T2L), s | 7 Alarm Dead band Value 2H (D2H) | 8 Alarm Dead band Value 1H (D1H) | 9 Alarm Dead band Value 1L (D1L) | 10 Alarm Dead band Value 2L (D2L) | 11 Alarm Level 2H (AL2H) | 12 Alarm Level 1H (AL1H) | 13 Alarm Level 1L (AL1L) | 14 Alarm Level 2L (AL2L) | 15 Category
+822C set | 1 TAG Number | 2 Tag Description | 3 Alarm Set Value 3H (H3S) | 4 Alarm Delay Time 3H (T3H), s | 5 Alarm Set Value 2H (H2S) | 6 Alarm Delay Time 2H (T2H), s | 7 Alarm Set Value 1H (H1S) | 8 Alarm Delay Time 1H (T1H), s | 9 Alarm Set Value 1L (L1S) | 10 Alarm Delay Time 1L (T1L), s | 11 Alarm Set Value 2L (L2S) | 12 Alarm Delay Time 2L (T2L), s | 13 Alarm Set Value 3L (L3S) | 14 Alarm Delay Time 3L (T3L), s | 15 Unit | 16 Alarm Dead band Value 3H (D3H) | 17 Alarm Dead band Value 2H (D2H) | 18 Alarm Dead band Value 1H (D1H) | 19 Alarm Dead band Value 1L (D1L) | 20 Alarm Dead band Value 2L (D2L) | 21 Alarm Dead band Value 3L (D3L) | 22 Alarm Level 3H (AL3H) | 23 Alarm Level 2H (AL2H) | 24 Alarm Level 1H (AL1H) | 25 Alarm Level 1L (AL1L) | 26 Alarm Level 2L (AL2L) | 27 Alarm Level 3L (AL3L) | 28 Category
+822D set | 1 TAG Number | 2 Tag Description | 3 Alarm Delay Time 3H (T3H), s | 4 Alarm Delay Time 2H (T2H), s | 5 Alarm Delay Time 1H (T1H), s | 6 Alarm Delay Time 1L (T1L), s | 7 Alarm Delay Time 2L (T2L), s | 8 Alarm Delay Time 3L (T3L), s | 9 Alarm Dead band Value 3H (D3H) | 10 Alarm Dead band Value 2H (D2H) | 11 Alarm Dead band Value 1H (D1H) | 12 Alarm Dead band Value 1L (D1L) | 13 Alarm Dead band Value 2L (D2L) | 14 Alarm Dead band Value 3L (D3L) | 15 Alarm Level 3H (AL3H) | 16 Alarm Level 2H (AL2H) | 17 Alarm Level 1H (AL1H) | 18 Alarm Level 1L (AL1L) | 19 Alarm Level 2L (AL2L) | 20 Alarm Level 3L (AL3L) | 21 Category
+822E set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+822F set | 1 TAG Number | 2 Tag Description | 3 Category
+8230 set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 DI Alarm Level (ALVL) | 5 Category | 6 Mode
+8231 set | 1 TAG Number | 2 Tag Description | 3 Limit Switch 1 PU Set Value (LS1P) | 4 Limit Switch 1 DO Set Value (LS1D) | 5 Limit Switch 2 PU Set Value (LS2P) | 6 Limit Switch 2 DO Set Value (LS2D) | 7 Limit Switch 3 PU Set Value (LS3P) | 8 Limit Switch 3 DO Set Value (LS3D) | 9 Limit Switch 4 PU Set Value (LS4P) | 10 Limit Switch 4 DO Set Value (LS4D) | 11 LS1 Alarm Level (LS1L) | 12 LS2 Alarm Level (LS2L) | 13 LS3 Alarm Level (LS3L) | 14 LS4 Alarm Level (LS4L) | 15 Unit | 16 Category
+8232 set | 1 TAG Number | 2 Tag Description | 3 Category | 4 Stop Mode (Mode)
+8233 set | 1 TAG Number | 2 Tag Description | 3 Over Range Upper Set Value (Upper) | 4 Over Range Lower Set Value (Lower) | 5 Dummy Output Mode (Dummy) | 6 Change Over Mode (Flag) | 7 Category
+8234 set | 1 TAG Number | 2 Tag Description | 3 Reset Mode (Mode)
+8235 set | 1 TAG Number | 2 Tag Description | 3 Category | 4 Stop Mode (Mode)
+8236 set | 1 TAG Number | 2 Tag Description | 3 Over Range Upper Set Value (Upper) | 4 Over Range Lower Set Value (Lower) | 5 Dummy Output Mode (Dummy) | 6 Change Over Mode (Flag) | 7 Category
+8237 set | 1 TAG Number | 2 Tag Description
+8238 set | 1 TAG Number | 2 Tag Description
+8239 set | 1 TAG Number | 2 Tag Description | 3 Category
+823A set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+823B set | 1 TAG Number | 2 Tag Description | 3 Category
+823C set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+823D set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Category
+823E set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Stop | 8 Category
+823F set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Category
+8240 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Stop | 6 Start | 7 Lock | 8 Unlock | 9 Category
+8241 set | 1 TAG Number | 2 Tag Description | 3 Median Selection (button label) | 4 Average Selection (button label) | 5 Sensor A (button label) | 6 Sensor B (button label) | 7 Category
+8242 set | 1 TAG Number | 2 Tag Description | 3 String1 | 4 String2 | 5 String3 | 6 String4 | 7 String5 | 8 String6 | 9 String7 | 10 String8 | 11 Category
+8243 set | 1 TAG Number | 2 Tag Description | 3 PAS Control Mode | 4 Start | 5 OPS Control Mode | 6 Reset | 7 Pause | 8 Category
+8244 set | 1 TAG Number | 2 Tag Description | 3 Bypass | 4 Category
+8245 set | 1 TAG Number | 2 Tag Description | 3 Cascade (button label) | 4 Auto (button label) | 5 SV Increase (button label) | 6 MV Increase (button label) | 7 Manual (button label) | 8 SV Decrease (button label) | 9 MV Decrease (button label) | 10 Category
+8246 set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 SV Increase (button label) | 5 Manual (button label) | 6 SV Decrease (button label) | 7 Category
+8247 set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 MV Increase (button label) | 5 Manual (button label) | 6 MV Decrease (button label) | 7 Category
+8248 set | 1 TAG Number | 2 Tag Description | 3 Median Selection (button label) | 4 Average Selection (button label) | 5 Sensor A (button label) | 6 Sensor B (button label) | 7 Sensor C (button label) | 8 Category
+8249 set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Pos/Trq Seating Select Switch (SW) | 8 Category | 9 One-shot Time for over-Torque (TDT1), s | 10 Delay Time of CMD for over-Torque (TDT2), s
+824A set | 1 TAG Number | 2 Tag Description | 3 Manual | 4 Auto | 5 Close | 6 Open | 7 Stop | 8 Pos/Trq Seating Select Switch (SW) | 9 Time to Run Time Error - Open (T-OP), s | 10 Time to Run Time Error - Close (T-CL), s | 11 Category | 12 One-shot Time for over-Torque (TDT1), s
+824B set | 1 TAG Number | 2 Tag Description | 3 Clear Time of Output value (CTime), s
+8273 set | 1 TAG Number | 2 Tag Description | 3 Category | 4 Extended Parameter (PRM)
+82C4 set | 1 TAG Number | 2 Tag Description | 3 PAS Control Mode | 4 Start | 5 OPS Control Mode | 6 Reset | 7 Pause | 8 Category
+82C5 set | 1 TAG Number | 2 Tag Description | 3 Bypass | 4 Time to Step Proceeding (Ts), s | 5 Category
+82D0 set | 1 TAG Number | 2 Tag Description | 3 String 1 | 4 String 2 | 5 String 3 | 6 String 4 | 7 String 5 | 8 String 6 | 9 String 7 | 10 String 8 | 11 Category
+82D5 set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+82EA set | 1 TAG Number | 2 Tag Description | 3 Category
+82EB set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+82EE set | 1 TAG Number | 2 Tag Description | 3 Category
+82EF set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+82F2 set | 1 TAG Number | 2 Tag Description | 3 Category
+82F3 set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+82FD set | 1 TAG Number | 2 Tag Description | 3 Category
+82FE set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+82FF set | 1 TAG Number | 2 Tag Description | 3 Category
+8300 set | 1 TAG Number | 2 Tag Description | 3 Alarm Set (ASET) | 4 Alarm Level (ALVL) | 5 Category
+8304 set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 Increase (button label) | 5 Manual (button label) | 6 Decrease (button label) | 7 Initial SV (ISV) | 8 Unit of Initial SV | 9 Rate Limiter of SV (RLSV), per s | 10 SV Slow Rate (SSR) | 11 SV Fast Rate (SFR) | 12 Time to Rating Change (TRC), s | 13 Category
+8305 set | 1 TAG Number | 2 Tag Description | 3 Auto (button label) | 4 Increment (button label) | 5 Manual (button label) | 6 Decrement (button label) | 7 MV Slow Rate (MSR), % | 8 MV Fast Rate (MFR), % | 9 Time to Rating Change (TRC), s | 10 Upper Limit of Delta MV (ULD), % | 11 Lower Limit of Delta MV (LLD), % | 12 Sampling Delay of MV (Z) | 13 Rate Limiting of MV (RLMV), %/s | 14 Deviation High Limit of MV (DHL), % | 15 Time to Deviation High of MV (TDH), s | 16 Internal/External MV Select (SW) | 17 Category

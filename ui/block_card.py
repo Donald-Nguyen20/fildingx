@@ -14,12 +14,13 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLineEdit, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from core import block_info, logic_blocks as lb
+from core import block_info, control_blocks, logic_blocks as lb
 from ui import kit, themes
 from ui.logic_sim_bar import shown
 
 _HOW = {
     block_info.WORKED: "The simulation works this block out.",
+    block_info.CONTROL: "The simulation works this block out in time: {rule}.",
     block_info.STATION: "Operator station. The simulation runs the vendor's own instruction body for it, "
                         "once something you do reaches it; it starts in automatic.",
     block_info.CONVERT: "The simulation turns the number into signals, or back.",
@@ -198,7 +199,7 @@ class BlockCard(kit.Window):
         self._how = kit.label("", "2", wrap=True)
         self._graph = _Graph()
         self._settings_head = kit.label("Settings", "title")
-        self._settings = _table("No.", "Setting", "Value", "Default", "Range")
+        self._settings = _table("No.", "Setting", "DCS value", "Vendor default", "Vendor range")
         self._settings.itemChanged.connect(self._edited)
         self._note = kit.label("", "3", wrap=True)
         self._restore = kit.button("As designed", "refresh-cw", self._as_designed,
@@ -262,20 +263,35 @@ class BlockCard(kit.Window):
         self._where.setText("  ·  ".join(filter(None, (
             shows.tag, f"code {shows.code}", shows.symbol, shows.title))))
         self._said.setText(about.said or "The manuals have no description of this block.")
-        self._how.setText(_HOW[about.how])
+        self._said.setVisible(bool(about.said) or about.how != block_info.CONTROL)
+        self._how.setText(_HOW[about.how].format(
+            rule=control_blocks.rule(shows.code) if about.how == block_info.CONTROL else ""))
         x = next((bench.value(s) for s in (self._signal(p) for p in self._pins if not p.out)
                   if s is not None and not bench.is_on_off(s)), None) if bench and about.curve else None
         self._graph.say(about, x)
         self._fill_settings(bench, outs, changed)
         self._fill_pins(bench)
-        station = bench is not None and about.how == block_info.STATION
-        self._start_row.setVisible(station)
-        if station:
-            missing = bench.station(outs, shows.code)
-            self._taken.setText(
-                "Not worked out yet: nothing you did has reached it." if missing is None else
-                f"Nothing states these inputs, so they count as 0 or as no limit: {', '.join(missing)}."
-                if missing else "All its inputs are known.")
+        self._say_state(bench, outs, about.how)
+
+    def _say_state(self, bench, outs: tuple, how: str) -> None:
+        """What a station or a control function lacks, and where its output may be started."""
+        code = self._shows.code
+        station, control = how == block_info.STATION, how == block_info.CONTROL
+        self._start_row.setVisible(bench is not None and (station or control))
+        if self._start_row.isHidden():
+            return
+        self._start.setVisible(station or control_blocks.can_start(code))
+        missing = bench.missing(outs, code)
+        if missing is None:
+            said = "Not worked out yet: nothing you did has reached it."
+        elif missing:
+            said = (f"Nothing states these inputs, so they count as 0 or as no limit: {', '.join(missing)}." if station
+                    else f"Not known until these are: {', '.join(missing)}.")
+        elif bench.from_nought(outs, code):
+            said = "Nothing states where its output stood, so it set out from 0."
+        else:
+            said = "All its inputs are known."
+        self._taken.setText(said)
 
     def _fill_settings(self, bench, outs: tuple, changed: dict) -> None:
         about = self._about
@@ -287,8 +303,9 @@ class BlockCard(kit.Window):
         bold.setBold(True)
         for row, s in enumerate(about.settings):
             span = f"{s.low} … {s.high}" if s.low or s.high else ""
-            value = _cell(s.value, can and s.figure,
-                          "Double-click to try another value" if can and s.figure else "")
+            text, tip = self._valued(bench, s)
+            value = _cell(text, can and s.figure,
+                          "\n".join(filter(None, (tip, "Double-click to try another value" if can and s.figure else ""))))
             if s.number in changed:
                 value.setFont(bold)
                 value.setForeground(QColor(themes.now().accent))
@@ -310,6 +327,16 @@ class BlockCard(kit.Window):
                 "already counting keeps the time it started with." if can else
                 "The settings of this block cannot be changed in the simulation.")
 
+    def _valued(self, bench, setting) -> tuple:
+        """(what the table shows, its tooltip) of a setting: of one taken from a signal, that
+        signal's figure as well."""
+        if not setting.register:
+            return setting.value, ""
+        if bench is None:
+            return setting.value, "Taken from this signal. Turn Simulate on to see its figure."
+        name, figure = bench.register(self._shows.db, setting.value)
+        return f"{setting.value} = {shown(figure)}", f"Taken from the signal {name or setting.value}"
+
     def _fill_pins(self, bench) -> None:
         table = self._table
         table.setRowCount(len(self._pins))
@@ -330,7 +357,7 @@ class BlockCard(kit.Window):
     def _edited(self, item: QTableWidgetItem) -> None:
         if self._filling or item.column() != 2:
             return
-        row, text = item.row(), item.text().strip().replace(",", ".")
+        row, text = item.row(), item.text().rpartition("=")[2].strip().replace(",", ".")
         QTimer.singleShot(0, lambda: self._set(row, text))      # the table is not to be filled under its editor
 
     def _set(self, row: int, text: str) -> None:
@@ -362,10 +389,10 @@ class BlockCard(kit.Window):
         if bench is None or value is None:
             kit.say(self, "Type a number.")
             return
-        bench.start_station(self._outs(), self._shows.code, value)
+        bench.start_at(self._outs(), self._shows.code, value)
         self._sim.after()
         self.refresh()
         figures = [bench.value(s) for s in self._outs() if not bench.is_on_off(s)]
         if figures and all(figure is None or abs(figure - value) > 1e-6 for figure in figures):
-            kit.say(self, "The station did not take that figure: its logic holds the output. Look at its "
+            kit.say(self, "It did not take that figure: its logic holds the output. Look at its "
                           "inputs (an override such as OR-R-MV, or a limit).", 7000)

@@ -1,4 +1,4 @@
-"""core/feed_pumps.py — the feedwater pumps as core/proposal.py needs them.
+"""core/feed_pumps.py — the feedwater pumps, as a part of core/mills.py's model of the unit.
 
 T-BFP A and B (10LAC10AP010, 10LAC20AP010: turbine driven, their trip in the
 turbine's own oil) and M-BFP (10LAC30AP010: two motors on one shaft), their outlet
@@ -6,7 +6,7 @@ valves, and the unit runback and the MFT they lead to.
 
 The logic itself is read from the DCS databases; this module holds only what they
 do not: the state the plant starts from, what each device does when commanded, the
-steps a reader can choose, and which signals are worth telling. Every address was
+steps a case can take, and which signals are worth telling. Every address was
 read on its sheet (Unit 1, databases of 17/07/2024) and is looked up when the model
 is built, so a design that moved a net is refused with its address, not misread.
 
@@ -18,14 +18,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core import logic_sim, proposal as pr
-from core.proposal import Need, Set, Step, Watch
+from core import logic_sim, plant_model as pm
+from core.plant_model import Need, Set, Step, Watch
 
 TSQ, UCS, BPS = "12 TSQ B.db", "01 UCS.db", "06 BPS A.db"
 _LEVELS = tuple(f"11 TSQ A.db|665|0{n}" for n in (1, 2, 3))      # deaerator level A/B/C, mm
 _LOADS = ("HA001G-11", "HA001N-11", "HA001S-14", f"{UCS}|360|11")   # MWD, its rate-limited copies, boiler demand
 _MFT = f"{BPS}|293|01"
-_NO_TURBINE = f"{BPS}|300|07"         # M-BFP runs without a T-BFP above 35 % load: an MFT
 _NORMAL_LEVEL = 0.0                  # deaerator level, mm from its normal level
 _FLOW = 900.0                        # inlet flow of a running pump, t/h: above every limit
 _OIL = 0.25                          # bearing oil of a running turbine, MPag: above every limit
@@ -201,8 +200,8 @@ def facts(state: State) -> dict:
 def _held(state: State) -> tuple:
     """What the plant and its operator decide, whatever the logic would make of it.
 
-    A M-BFP started in the check stays out of service in the unit control, where its operator puts it
-    in: the runback counts the pumps in service (UCS sheet 433). In service or not, 185 proposals drawn
+    A M-BFP started in a case stays out of service in the unit control, where its operator puts it
+    in: the runback counts the pumps in service (UCS sheet 433). In service or not, 185 cases drawn
     at random after a start of the M-BFP came to the same trips and runbacks.
     """
     return (*_LOADS, *_LEVELS, *A.speeds, *B.speeds, *A.flows, *B.flows, *A.lube, *B.lube,
@@ -258,23 +257,23 @@ def _rules(at, state: State) -> tuple:
 # ── what is told ─────────────────────────────────────────────────────────────
 
 def _valve_watches(at, name: str, opens: str, closes: str, contacts: tuple) -> tuple:
-    return (Watch(at(opens), f"{name} outlet valve: auto open command", kind=pr.COMMAND),
-            Watch(at(closes), f"{name} outlet valve: auto close command", kind=pr.COMMAND),
+    return (Watch(at(opens), f"{name} outlet valve: auto open command", kind=pm.COMMAND),
+            Watch(at(closes), f"{name} outlet valve: auto close command", kind=pm.COMMAND),
             Watch(at(contacts[0]), f"{name} outlet valve fully open", f"{name} outlet valve leaves the open position"),
             Watch(at(contacts[1]), f"{name} outlet valve fully closed", f"{name} outlet valve leaves the closed position"))
 
 
 def _causes(net, signal: int, given: tuple) -> tuple:
     """What can raise the trip `signal`, told only while the pump has not stopped."""
-    return tuple(Watch(s, f"Trip cause: {text}", kind=pr.CAUSE, given=given)
-                 for s, text in pr.feeders(net, signal))
+    return tuple(Watch(s, f"Trip cause: {text}", kind=pm.CAUSE, given=given)
+                 for s, text in pm.feeders(net, signal))
 
 
 def _turbine_watches(at, t: Turbine) -> tuple:
     going = ((at(t.latched), 0),)
     return (*_causes(at.net, at(t.begun), going),
             Watch(at(t.begun), f"{t.name}: turbine trip initiated", given=going),
-            Watch(at(t.tripped), f"{t.name} turbine trips", kind=pr.TRIP),
+            Watch(at(t.tripped), f"{t.name} turbine trips", kind=pm.TRIP),
             Watch(at(t.stopping), f"{t.name}: stop accepted, trips once its outlet valve is shut"),
             Watch(at(t.run), f"{t.name} counts as running", f"{t.name} no longer counts as running (T-BFP RUN = 0)"),
             *_valve_watches(at, t.name, t.opens, t.closes, t.contacts))
@@ -283,7 +282,7 @@ def _turbine_watches(at, t: Turbine) -> tuple:
 def _motor_watches(at) -> tuple:
     going = ((at("TM320-02"), 0),)
     return (*_causes(at.net, at("TM920-01"), going),
-            Watch(at("TM920-01"), "M-BFP forced stop", kind=pr.TRIP, given=going),
+            Watch(at("TM920-01"), "M-BFP forced stop", kind=pm.TRIP, given=going),
             Watch(at("TM320-01"), "M-BFP motors running"),
             Watch(at("TM320-02"), "M-BFP motors stopped"),
             Watch(at(_M_RUN), "M-BFP counts as running", "M-BFP no longer counts as running (M-BFP RUN = 0)"),
@@ -291,15 +290,20 @@ def _motor_watches(at) -> tuple:
 
 
 def _unit_watches(at) -> tuple:
-    return (Watch(at(f"{TSQ}|1126|DO2029"), "BFP runback request to the unit control (10 s pulse)", kind=pr.COMMAND),
-            *(Watch(at(stands), f"UNIT RUNBACK {why}, load target {{}}", "Runback reset", kind=pr.RUNBACK,
+    return (Watch(at(f"{TSQ}|1126|DO2029"), "BFP runback request to the unit control (10 s pulse)", kind=pm.COMMAND),
+            *(Watch(at(stands), f"UNIT RUNBACK {why}, load target {{}}", "Runback reset", kind=pm.RUNBACK,
                     figure=at(load), unit="MW") for stands, load, why in RUNBACKS),
-            Watch(at(f"{BPS}|300|05"), "LOSS OF ALL BFP", kind=pr.CAUSE),
-            Watch(at(_MFT), "MFT: the boiler trips", "MFT reset", kind=pr.TRIP))
+            Watch(at(f"{BPS}|300|05"), "LOSS OF ALL BFP", kind=pm.CAUSE),
+            Watch(at(_MFT), "MFT: the boiler trips", "MFT reset", kind=pm.TRIP))
 
 
 def watches(at) -> tuple:
     return (*_turbine_watches(at, A), *_turbine_watches(at, B), *_motor_watches(at), *_unit_watches(at))
+
+
+def shows(at) -> tuple:
+    """What is drawn when it moves: whether each pump runs, the runbacks and the MFT."""
+    return (at(A.run), at(B.run), at(_M_RUN), *(at(stands) for stands, _load, _why in RUNBACKS), at(_MFT))
 
 
 # ── the steps to choose from ─────────────────────────────────────────────────
@@ -313,7 +317,6 @@ class Action:
     default: float = 0.0
     lasting: bool = False            # it can be given a duration
     needs: str = ""                  # "a", "!m": the state it makes sense in
-    signal: bool = False             # it takes the address of a signal
 
 
 def _turbine_actions(key: str, name: str) -> tuple:
@@ -336,10 +339,7 @@ ACTIONS = (
     Action("m.flow", "M-BFP", "Pump inlet flow goes to", "t/h", 200.0, True, "m"),
     Action("u.level1", "Unit", "One deaerator level transmitter reads", "mm", -2050.0, True),
     Action("u.level", "Unit", "Deaerator level goes to", "mm", -2050.0, True),
-    Action("u.load", "Unit", "Unit load is", "MW", 350.0),
     Action("u.mft", "Unit", "MFT"),
-    Action("u.hold1", "Unit", "Hold a DCS signal at 1", lasting=True, signal=True),
-    Action("u.hold0", "Unit", "Hold a DCS signal at 0", lasting=True, signal=True),
 )
 BY_KEY = {action.key: action for action in ACTIONS}
 
@@ -355,7 +355,7 @@ def _reads(signals, value, at, lasts: float) -> tuple:
 
 
 def _close_valve(at, name: str, contacts: tuple, opens: str, state: State, lasts: float) -> dict:
-    return dict(moves=(pr.Move(_valve(at, contacts, state), 0, lasts),), notes=(
+    return dict(moves=(pm.Move(_valve(at, contacts, state), 0, lasts),), notes=(
         Need(at(opens), 1, f"{name}: the auto open command of its outlet valve stands. In AUTO the DCS "
              "drives the valve open again; it stays shut only in MANUAL or LOCAL."),))
 
@@ -364,9 +364,9 @@ def _turbine_step(at, t: Turbine, what: str, value: float, state: State, lasts: 
     if what == "close":
         return _close_valve(at, t.name, t.contacts, t.opens, state, lasts)
     if what == "stop":
-        return dict(sets=(Set(at(t.stop), 1, lasts=3.0),), meant=(at(t.tripped),))
+        return dict(sets=(Set(at(t.stop), 1, lasts=3.0),))
     if what == "trip":
-        return dict(sets=(Set(at(t.button), 1, lasts=2.0),), meant=(at(t.tripped),))
+        return dict(sets=(Set(at(t.button), 1, lasts=2.0),))
     sets = _reads({"flow": t.flows, "speed": t.speeds, "lube": t.lube}[what], float(value), at, lasts)
     if what == "speed":
         for contact, limit in zip(t.overspeed, _OVERSPEED):
@@ -387,7 +387,7 @@ def _motor_step(at, what: str, value: float, state: State, lasts: float) -> dict
     if what == "close":
         return _close_valve(at, "M-BFP", _M_VALVE, "TM944-01", state, lasts)
     if what == "open":
-        return dict(moves=(pr.Move(_valve(at, _M_VALVE, state), 1),))
+        return dict(moves=(pm.Move(_valve(at, _M_VALVE, state), 1),))
     if what == "booster":
         return dict(sets=_reads((_M_BOOSTER_VALVE,), 0, at, lasts))
     return dict(sets=_reads(_M_FLOWS, float(value), at, lasts))
@@ -397,38 +397,29 @@ _START_INHIBIT = ("outlet valve not fully closed, booster inlet valve not open, 
                   "or another start condition missing")
 
 
-def _unit_step(at, what: str, value: float, lasts: float, ref: str) -> dict:
-    if what in ("level", "level1"):
-        return dict(sets=_reads(_LEVELS[:1] if what == "level1" else _LEVELS, float(value), at, lasts))
-    if what == "load":
-        return dict(sets=_reads(_LOADS, float(value), at, 0.0))
+def _unit_step(at, what: str, value: float, lasts: float) -> dict:
     if what == "mft":
-        return dict(sets=(Set(at(_MFT), 1),), meant=(at(_MFT),))
-    signal = at(ref)
-    return dict(sets=(Set(signal, 1 if what == "hold1" else 0, lasts=lasts, forced=True),), against=(signal,))
+        return dict(sets=(Set(at(_MFT), 1),))
+    return dict(sets=_reads(_LEVELS[:1] if what == "level1" else _LEVELS, float(value), at, lasts))
 
 
-def step(net, state: State, key: str, when: float, value: float = 0.0, lasts: float = 0.0,
-         ref: str = "") -> Step:
-    """One step of a proposal: `key` of an Action, at `when` seconds."""
-    action, at = BY_KEY[key], _Address(net)
+def said(action: Action, value: float = 0.0, lasts: float = 0.0) -> str:
+    """One step in words."""
+    text = action.text if action.group == "Unit" else f"{action.group}: {action.text[0].lower()}{action.text[1:]}"
+    return text + (f" {value:g} {action.unit}" if action.unit else "") + (f", for {lasts:g} s" if lasts else "")
+
+
+def step(net, state: State, key: str, value: float = 0.0, lasts: float = 0.0) -> Step:
+    """One step of a case: `key` of an Action."""
+    at = _Address(net)
     where, what = key.split(".")
     if where in "ab":
         parts = _turbine_step(at, A if where == "a" else B, what, value, state, lasts)
     elif where == "m":
         parts = _motor_step(at, what, value, state, lasts)
     else:
-        parts = _unit_step(at, what, value, lasts, ref)
-    said = action.text if where == "u" else f"{action.group}: {action.text[0].lower()}{action.text[1:]}"
-    said += f" {value:g} {action.unit}" if action.unit else f": {pr.label(net, at(ref))}" if action.signal else ""
-    said += f", for {lasts:g} s" if lasts else ""
-    return Step(at=when, text=said, **parts)
-
-
-def running(net, values) -> dict:
-    """{"a", "b", "m": whether the DCS counts the pump as running} by the signals' values."""
-    at = _Address(net)
-    return {key: values[at(run)] == 1 for key, run in (("a", A.run), ("b", B.run), ("m", _M_RUN))}
+        parts = _unit_step(at, what, value, lasts)
+    return Step(said(BY_KEY[key], value, lasts), **parts)
 
 
 # ── the model ────────────────────────────────────────────────────────────────
@@ -463,7 +454,7 @@ def remarks(at, state: State):
         if not lost or any(c.signal in acted and c.new != 0 for c in run.changes):     # None: not known
             return _on_the_edge(run, at)
         left = [name for name, _s in ran if name not in lost]
-        return [pr.Finding(pr.NOTE, f"{', '.join(lost)} lost and no unit runback: {_why_none(run, at, came, ran, left)}")]
+        return [f"{', '.join(lost)} lost and no unit runback: {_why_none(run, at, came, ran, left)}"]
     return said
 
 
@@ -480,9 +471,8 @@ def _on_the_edge(run, at) -> list:
     load = next((c.new for c in reversed(run.changes[:came]) if c.signal == mwd), run.start.values[mwd])
     if load is None or not least <= load < least + _EDGE:
         return []
-    return [pr.Finding(pr.NOTE, f"At {load:.0f} MW the load is on the edge of the runback for a feed pump: the unit "
-                       f"control takes it from {least:g} MW up, and just below that there is none",
-                       run.changes[came].at, at(_RUNBACK_FROM))]
+    return [f"At {load:.0f} MW the load is on the edge of the runback for a feed pump: the unit "
+            f"control takes it from {least:g} MW up, and just below that there is none"]
 
 
 def _why_none(run, at, came: set, ran: list, left: list) -> str:
@@ -499,16 +489,3 @@ def _why_none(run, at, came: set, ran: list, left: list) -> str:
         return (f"at {run.values[at(_LOADS[0])]:.0f} MW the unit control does not take it "
                 f"(from {_least_load(run, at):g} MW up only)")
     return "the unit control did not take it"
-
-
-def model(net, state: State, place=None) -> pr.Model:
-    """The feed pumps in `state`, ready for proposal.check."""
-    if not (state.a or state.b or state.m):
-        raise ModelError("At least one feed pump must be running.")
-    at = _Address(net)
-    start = logic_sim.rest(net, {at(k): v for k, v in facts(state).items()}, [at(k) for k in _held(state)])
-    if at(_NO_TURBINE) in {signal for signal, _kept, _got in start.clashes}:
-        raise ModelError(f"The M-BFP cannot run alone at {state.load:g} MW: the logic holds an MFT "
-                         f"({net.name(at(_NO_TURBINE))}, {net.sheet_label(at(_NO_TURBINE))}).")
-    return pr.Model(net, place or logic_sim.order(net), start, _rules(at, state), watches(at),
-                    _assumed(state), _LIMITS, remarks(at, state))

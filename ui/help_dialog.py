@@ -104,7 +104,7 @@ class HelpDialog(kit.Window):
               <td>You study a set of documents</td></tr>
           <tr><td><b>Data Brain</b></td>
               <td>Claude answers from the document database and the DCS logic, diagnoses faults, writes reports,
-              fills in forms and tries operating proposals on the logic</td>
+              fills in forms, and runs what you suppose on the logic, in time</td>
               <td>The answer has to be put together from several documents, or from the logic</td></tr>
           <tr><td><b>Containers</b></td><td>Keeps the files of one job together, without moving them</td>
               <td>The same documents are needed again and again</td></tr>
@@ -271,8 +271,8 @@ class HelpDialog(kit.Window):
           <tr><th>Button</th><th>What it is for</th></tr>
           {"".join(f"<tr><td><b>{mode.label}</b></td><td>{mode.what}</td></tr>" for mode in MODES)}
         </table>
-        <div class="warn">All but <b>Ask</b> and <b>Web Ask</b> need a database of documents, <b>Check Proposal</b> the DCS logic.
-        The app says so when it is missing.</div>
+        <div class="warn">All but <b>Ask</b> and <b>Web Ask</b> need a database of documents, and to run what you
+        suppose takes the DCS logic. The app says so when it is missing.</div>
 
         <h3>Old questions</h3>
         <p>The list at the left holds the last 20 conversations asked on this computer, each under its first question:
@@ -319,11 +319,21 @@ class HelpDialog(kit.Window):
         </ol>
         <p>Passing a level is not proof that the alarm or trip acted: delays and permissives are not in the data.</p>
 
-        <h3>Check Proposal</h3>
-        <p>Say in your own words what you want to do. The steps are run on the DCS logic of the folder chosen, second by
-        second, and the answer says what trips, runs back or is refused. A click on a run in the answer opens it as
-        fields: change a step and press <b>Check</b> to try it again, without Claude. The times of the machines
-        themselves are assumptions, named in the window.</p>
+        <h3>What if, in time</h3>
+        <p>In <b>Ask</b>, suppose something and say how it changes. It may be about any system:</p>
+        <ul>
+          <li><i>From 660 to 264 MW net with mills A, B, D, E: the difference between Hold on and off?</i></li>
+          <li><i>PAF A trips at 660 MW, what follows?</i> or <i>can we run all three feed pumps at 600 MW?</i></li>
+          <li><i>The level of LP heater 4 rises 50 mm in 10 s, what does its control valve do? And with IR 350?</i></li>
+        </ul>
+        <p>The case is run on the whole DCS logic, its PIDs, timers and sequences included, and drawn under the
+        answer; two ways compared are drawn over each other. <b>Open run</b> gives the chart, the events with their
+        sheets, and <b>Open sheet</b>, which shows the sheet in <b>Simulate</b> as it stands at the time picked on
+        the chart.</p>
+        <p>With a load given, the load, the mills and the feed pumps do what the logic asks of them, in times that are
+        partly assumed: the answer names them. Everything else is the logic alone: the plant does not answer to what
+        a valve does, other motors and valves do at once what they are told, and a contact nobody states counts as
+        0. The line over each chart says what was supposed.</p>
         </body>
         """
 
@@ -607,12 +617,13 @@ del install.cmd</pre>
         <b>Next timer</b> and <b>+10 s</b> let the timers run; <b>Reset</b> starts over. Inputs that nothing
         states are taken as 0 and a figure stays unknown until you type it, so this is a bench for trying the
         logic, not the state of the plant. An operator station (MV, SV) is worked out once something you do
-        reaches it: it starts in automatic and adds <b>DLT MV</b> to its output each half second. PIDs are not
-        worked out, and no valve or motor answers a command: set its contacts yourself.</p>
+        reaches it: it starts in automatic and adds <b>DLT MV</b> to its output each half second. Integrals, lags,
+        lead/lags, derivatives, rate limiters and PIDs move as time runs. No valve or motor answers a command,
+        and no measurement follows one: set them yourself.</p>
         <p><b>Click a block</b> to see what it does as the manual describes it, its settings with their defaults
         and ranges, the curve of a function generator or the wave of a timer, and its pins. With
         <b>Simulate</b> on, the pins show their values, double-clicking a setting tries another value
-        (<b>As designed</b> takes it back), and a station's output can be started at a figure. The design
+        (<b>As designed</b> takes it back), and the output of a station or an integral can be started at a figure. The design
         databases are never changed.</p>
 
         <h3>Equipment by its name</h3>
@@ -730,6 +741,12 @@ del install.cmd</pre>
               marks the step numbers on them and opens the PDF; it is kept in <code>app_data\\reports</code>. A Unit 2 valve
               with no drawing of its own is shown on Unit 1's, and the PDF says so; a breaker never is. It only helps to
               find things: it does not check whether the isolation is complete. A scanned list cannot be read</td></tr>
+          <tr><td><b>Load Data</b></td><td>Loads what the plant recorded: history files of the operator stations
+              (<code>HD20231011_150000GMT.DSH</code>, one an hour), as many at once as you like. They are then kept in the
+              app, about 14 MB an hour, and the files are not needed any more. Choose a period, find signals by name or
+              KKS tag and tick up to 12 of them: they are drawn with their alarm and trip levels, as in Trend Data. Times
+              are the plant's; those in the file names are GMT, seven hours behind. <i>Steady</i> marks a signal that did
+              not change</td></tr>
         </table>
 
         <h3>Add-ons</h3>

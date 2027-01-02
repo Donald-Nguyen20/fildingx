@@ -880,6 +880,13 @@ class LogicSheetWindow(kit.Window):
         known = dict(self._cpu_paths) if folder == self._folder and self._cpu_paths else None
         self._run(self._seq, lambda: _resolve(folder, ref, name, known), self._on_resolved)
 
+    def show_case(self, folder: str, ref: str, name: str, line: str, until: float) -> None:
+        """Turn to a signal's sheet with Simulate on, as a case leaves the plant at that time."""
+        self._btn_sim.setChecked(True)
+        self._sim.show()
+        self._sim.play(folder, line, until)
+        self.show_signal(folder, ref, name, bring_up=True)
+
     def _on_resolved(self, seq: int, answer, failed: str, _about) -> None:
         if seq != self._seq:
             return                              # another signal was asked for since

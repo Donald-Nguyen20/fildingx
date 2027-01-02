@@ -37,18 +37,12 @@ CREATE_FILE = Mode("Create File", "file-plus", "#2d8c47", "form", "",
                    "Fill in a form of your own from the documents.", "")
 TREND_DATA = Mode("Trend Data", "trending-up", "#c58208", "trend", "",
                   "Draw exported trends with their alarm and trip levels, and have them analysed.", "")
-# An Ask as well: the steps are said in the user's own words, and the agent tries them on
-# the DCS logic (proposal_ask.py).
-CHECK_PROPOSAL = Mode("Check Proposal", "list-checks", "#bb3f7c", "chat", "Check this proposal against the DCS logic: ",
-                      "Say in your own words what you want to do. It is tried on the DCS logic: what trips, runs back "
-                      "or is refused (feedwater pumps, mills, Hold, load changes).",
-                      "Describe the proposal…  e.g. run all three feed pumps at 600 MW")
 # The one that does not read this plant's documents at all: it answers from the live web and
 # has to show where each sentence came from. Last, apart from those that read the DB.
 WEB_ASK = Mode("Web Ask", "globe", "#2f86a8", "web", "",
                "Answers from the internet, not from the document DB, each with its source.", "Ask the internet…")
 
-MODES = (ASK, FIND_DOCS, MAKE_REPORT, DIAGNOSE, QUICK_CARD, WORK_PACK, CREATE_FILE, TREND_DATA, CHECK_PROPOSAL, WEB_ASK)
+MODES = (ASK, FIND_DOCS, MAKE_REPORT, DIAGNOSE, QUICK_CARD, WORK_PACK, CREATE_FILE, TREND_DATA, WEB_ASK)
 
 
 def of(key: str) -> Mode:

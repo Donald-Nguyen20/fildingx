@@ -365,8 +365,11 @@ def points(block) -> tuple:
 def _curve(block, x):
     """A function generator: straight lines between its points, flat beyond them."""
     spots = points(block)
-    if x is None or len(spots) < 2:
-        return None
+    return None if x is None or len(spots) < 2 else along(spots, x)
+
+
+def along(spots, x: float) -> float:
+    """What a curve through the points ((x, y), …) gives at x, flat beyond them."""
     if x <= spots[0][0]:
         return spots[0][1]
     for (x0, y0), (x1, y1) in zip(spots, spots[1:]):

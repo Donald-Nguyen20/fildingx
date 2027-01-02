@@ -313,6 +313,13 @@ class Ask:
                        self.words.expected(stages), [row for row in self.words.partly(come, stays, before)
                                                      if (row.bits[0].signal, row.value) not in certain])
 
+    def taken_as(self, fact: str) -> tuple:
+        """({signal: value}, what was made of the name typed) of one fact, "CEP A=stopped" or
+        "MWD=430", wherever else it then has to be so too."""
+        come, before, typed = self._facts(fact)
+        come, _before = self.words.as_told(come, before)
+        return come, self._taken(typed, come, set())[0].removeprefix("Taken as: ")
+
     def what_if(self, facts: str, given: str = "", rows: int = ROWS) -> str:
         """`supposed` as text."""
         return self.follows(self.supposed(facts, given), rows)

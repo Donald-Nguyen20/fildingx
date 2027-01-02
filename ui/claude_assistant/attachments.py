@@ -117,9 +117,9 @@ def pasted_picture_path() -> str:
 
 
 def prune_scratch() -> None:
-    """Drop converted copies, pasted pictures, rendered pages, long prompts and the
-    agent's scripts more than a day old."""
-    for sub in ("attachments", "pages", "prompts", "work"):
+    """Drop converted copies, pasted pictures, rendered pages, long prompts, the
+    agent's scripts and the runs of the logic more than a day old."""
+    for sub in ("attachments", "pages", "prompts", "work", "runs"):
         root = os.path.join(paths.DATABRAIN_SCRATCH, sub)
         if not os.path.isdir(root):
             continue

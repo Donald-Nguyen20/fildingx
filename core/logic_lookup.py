@@ -283,7 +283,7 @@ class Table:
             told.update((e.signal, e.value) for e in fresh)
             if fresh or not out:
                 out.append(Stage(came, fresh, frozenset(still)))
-            obeyed = {number: way for number, way in self._told_to(
+            obeyed = {number: way for number, way in self.told_to(
                 fresh if came else [*(Effect(s, v, 0.0, 0.0) for s, v in facts.items()), *fresh]).items()
                 if stands.get(number) != way}
             stands.update(obeyed)
@@ -315,7 +315,7 @@ class Table:
                     self._put_out.append((signal, machines[named[1]]))
         return [(signal, [*machines.values()]) for signal, machines in self._put_out if machines.keys() <= set(still)]
 
-    def _told_to(self, effects: list) -> dict:
+    def told_to(self, effects: list) -> dict:
         """{device number: "stopped", …} of the devices some effects command for certain."""
         found, both = {}, set()
         for effect in effects:

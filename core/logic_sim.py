@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import heapq
 from collections import deque
-from copy import copy
 from dataclasses import dataclass, field, replace
 from math import ceil, floor, inf
 
@@ -120,21 +119,10 @@ class _Settle:
                 self.put(source, lb.flip(value) if inverted and value in (0, 1) else value)
 
 
-def rest(net, facts: dict, held=(), since: Rest = None) -> Rest:
+def rest(net, facts: dict, held=()) -> Rest:
     """The steady state that follows from `facts` {signal: value}. The signals in
     `held` keep their value whatever the logic makes of them: a load or a level the
-    user gives, which the plant and not the logic decides. `since` is the state that
-    followed from fewer of these facts: the others are worked in from there. Knowing more
-    changes nothing that is known, so it comes to the same, but where something does not
-    fit: which value is kept then hangs on the order, and all is worked out anew."""
-    if since is not None and not since.clashes:
-        work = _Settle(net, {}, held)
-        work.values = since.values.copy()
-        for signal, value in facts.items():
-            work.put(signal, value)
-        work.run()
-        if not work.clashes:
-            return Rest(work.values, frozenset(held), [])
+    user gives, which the plant and not the logic decides."""
     work = _Settle(net, facts, held)
     for number, block in enumerate(net.blocks):
         if not block.ins or lb.kind(block) in lb.PULSES:
@@ -149,13 +137,13 @@ def fill(net, since: Rest, defaults) -> Rest:
     """`since` with what it leaves unknown given a value to stand at, [(signal, value)], one
     signal at a time in the order given: what follows from one is worked out before the next is
     given, so that no default stands against the logic."""
-    work = _Settle(net, {}, ())
+    work = _Settle(net, {}, since.held)
     work.values = since.values.copy()
     for signal, value in defaults:
         if work.values[signal] is None:
             work.put(signal, value)
             work.run()
-    return Rest(work.values, frozenset(), since.clashes + work.clashes)
+    return Rest(work.values, since.held, since.clashes + work.clashes)
 
 
 def order(net) -> list:
@@ -287,32 +275,23 @@ class Run:
         for rule in self.rules:
             self._by_signal.setdefault(rule.signal, []).append(rule)
         # What a rule moves is its own to make, not to be blanked with its block.
-        self._ruled = {signal for rule in self.rules for _wait, signal, _value in rule.sets}
-        self._ruled |= {contact for rule in self.rules for valve, _to in rule.moves
+        self.ruled = {signal for rule in self.rules for _wait, signal, _value in rule.sets}
+        self.ruled |= {contact for rule in self.rules for valve, _to in rule.moves
                         for contact in (valve.opened, valve.closed)}
         # Held at the start and moved by a rule: the plant's own, out of the logic's hands.
-        self._plants = self.start.held & self._ruled
+        self._plants = self.start.held & self.ruled
         # A rate limiter that runs is held only for the steady state to start from.
         held = self.start.held - self._plants - self.ramps.keys() - self.lags.keys()
         self._takes = {s: ((False, 0, self.values[s]),) for s in held}
         self._own = {s: self.values[s] for s in held}                  # what the logic makes of it
 
-    def copy(self) -> "Run":
-        """The run as far as it has got, to go on by itself: whatever a run changes is a
-        list, a dict or a set of things that do not change."""
-        new = copy(self)
-        for name, held in vars(self).items():
-            if isinstance(held, (list, dict, set)):
-                setattr(new, name, held.copy())
-        return new
-
     # ── what is asked of the plant ──
     def at(self, when: float, signal: int, value, text: str = "", hold: bool = False,
-           lasts: float = 0.0, forced: bool = False) -> None:
+           lasts: float = 0.0) -> None:
         """From `when` on, `signal` is `value`; with `hold` the logic cannot change it,
-        for `lasts` seconds or for good. A `forced` one stands above any other."""
+        for `lasts` seconds or for good."""
         if hold:
-            self._push(when, -1, ("take", signal, value, text, forced, lasts))
+            self._push(when, -1, ("take", signal, value, text, lasts))
         else:
             self._push(when, -1, ("set", signal, value, -1, text))
 
@@ -322,8 +301,20 @@ class Run:
         several, it goes back when the last of them ends, and stays if one of them stays."""
         self._push(when, -1, ("move", valve, to, -1, text, lasts))
 
+    def hold(self, signal: int, value, forced: bool = False) -> None:
+        """Hold a signal at a value from now on, in the place of the hold of its kind there was:
+        it goes straight from the one value to the other. A `forced` one stands above any other.
+        Called for something done anew, so what has been worked out at this moment may be
+        worked out as often again."""
+        self._rounds, self._turn = {}, self._turn + 1
+        self._own.setdefault(signal, self.values[signal])
+        self._takes[signal] = (*(take for take in self._takes.get(signal, ()) if take[0] != forced),
+                               (forced, self._turn, value))
+        self._change(signal, max(self._takes[signal])[2], -1, "")
+
     def let_go(self, signal: int) -> None:
         """Give a held signal back to the logic, now; `until` then works out what follows."""
+        self._rounds = {}
         for _forced, turn, _value in self._takes.get(signal, ()):
             self._free(signal, turn, "")
 
@@ -358,7 +349,8 @@ class Run:
                 self.stopped = "The logic did not settle; the run stopped at %.0f s." % self.now
                 return
             self._do(what)
-        self.now = end
+        if end > self.now:
+            self.now, self._rounds = end, {}
 
     def _do(self, what: tuple) -> None:
         kind, *rest_of = what
@@ -391,11 +383,11 @@ class Run:
                 self._put(*contact)
 
     # ── signals out of the logic's hands ──
-    def _take(self, signal: int, value, text: str, forced: bool, lasts: float) -> None:
+    def _take(self, signal: int, value, text: str, lasts: float) -> None:
         self._turn += 1
         turn = self._turn
         self._own.setdefault(signal, self.values[signal])
-        self._takes[signal] = (*self._takes.get(signal, ()), (forced, turn, value))
+        self._takes[signal] = (*self._takes.get(signal, ()), (False, turn, value))
         if lasts:
             self._push(self.now + lasts, -1, ("free", signal, turn, text))
         self._change(signal, max(self._takes[signal])[2], -1, text)
@@ -513,7 +505,7 @@ class Run:
         if what == "opaque":
             for _pin, signal in block.outs:
                 # A pin nobody can read may be an input: what another block makes is that block's.
-                if signal not in self._ruled and self.net.maker[signal] == number:
+                if signal not in self.ruled and self.net.maker[signal] == number:
                     self._put(signal, None, cause)
         elif what in ("on_delay", "off_delay"):
             self._delayed(number, block.outs[0][1], pins.get(1), lb.delay(block, pins),
@@ -679,12 +671,3 @@ class Run:
         for signal, value, wait in lb.levels(block, pins, before):
             self._raw[signal] = value
             self._delayed((number, signal), signal, value, wait, 1, cause)
-
-    # ── reading a run back ──
-    def causes(self, index: int) -> list:
-        """The change and those that led to it, the first one last."""
-        chain = []
-        while index >= 0 and len(chain) < 400:
-            chain.append(self.changes[index])
-            index = self.changes[index].cause
-        return chain

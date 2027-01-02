@@ -1,7 +1,7 @@
 """core/logic_net.py — the whole DCS logic as one network of blocks and signals.
 
 ui/dcs_logic/cond_tree.py and core/dcs_follow.py read the logic behind one signal,
-sheet by sheet. A proposal ("close the outlet valve of T-BFP A for ten minutes")
+sheet by sheet. A case ("close the outlet valve of T-BFP A for ten minutes")
 asks the opposite: what happens everywhere when several states change, in time.
 That needs every block of every controller at hand at once, joined across sheets
 and across controllers. This module builds that network and keeps it beside the

@@ -1,5 +1,5 @@
-"""core/mills.py — the five mills, their executive system and the unit load, as
-core/proposal.py needs them, beside the feedwater pumps of core/feed_pumps.py.
+"""core/mills.py — the unit in service: the five mills, their executive system and the unit
+load, with the feedwater pumps of core/feed_pumps.py, as a model for the bench (core/plant_model.py).
 
 The load the operator asks for climbs at the rate the unit control allows; on its way
 the pulveriser executive system (PES) starts and stops mills, and with the Hold button
@@ -19,11 +19,11 @@ feedwater, fuel, air and turbine follow the load. Qt-free.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from core import feed_pumps, logic_blocks, logic_sim, proposal as pr
-from core.feed_pumps import Action, ModelError
-from core.proposal import Need, Set, Step, Watch
+from core import feed_pumps, logic_blocks, logic_sim, plant_model as pm
+from core.feed_pumps import Action
+from core.plant_model import Need, Set, Step, Watch
 
 LETTERS = "ABCDE"
 ORDER = "DEABC"                       # who runs, the last to be stopped by the PES first
@@ -86,7 +86,7 @@ _CONTACTS = {
 _POINTS = {*_CONTACTS, *_NUMBERS}
 _READY = ("BN?633-14", "BN?633-16")          # the igniters' conditions for a mill's start and stop: how they
                                              # light is not followed, so these stand (see _assumed)
-# In automatic, whatever happens: nobody touches a device while the proposal runs.
+# In automatic, whatever happens: nobody touches a device while the case runs.
 _AUTOS = ("BN?839-05", "BN?847-05", "BN?851-05", "BN?801-11", "BN?817-11", "BN?831-11", "BN?805A-11", "BN?805G-01",
           "BN?805M-11", *(f"{r}-04" for r in _REGISTERS), "HA015?D-31", "HA034?I-31",
           *(f"BN?753{n}-{k}" for n in "AGM" for k in ("02", "06")))              # igniters enabled, in automatic
@@ -308,19 +308,19 @@ def _rules(net, state: State) -> tuple:
 def _mill_watches(net, mill: str) -> tuple:
     name, m = f"Mill {mill}", _Plant(net, mill)
     going = ((m(_MOTOR[0]), 1),)
-    return (Watch(m(f"BN552{mill}-02"), f"{name}: started by the PES", kind=pr.AUTO),
-            Watch(m(f"BN557{mill}-02"), f"{name}: stopped by the PES", kind=pr.AUTO),
+    return (Watch(m(f"BN552{mill}-02"), f"{name}: started by the PES", kind=pm.AUTO),
+            Watch(m(f"BN557{mill}-02"), f"{name}: stopped by the PES", kind=pm.AUTO),
             Watch(m(_START), f"{name}: start accepted, its sequence begins"),
             Watch(m(_STOP), f"{name}: stop accepted, its sequence begins"),
             Watch(m(_MOTOR[0]), f"{name} motor runs", f"{name} motor stops"),
             Watch(m(_FEEDER[0]), f"{name} feeder runs", f"{name} feeder stops"),
             Watch(m(_IN_SERVICE), f"{name} in service", f"{name} no longer in service"),
             Watch(m(_STOPPED), f"{name} stopped, its sequence is complete"),
-            *(Watch(m(f"BN?950-{n}"), f"{name} trip cause: {text}", kind=pr.CAUSE, given=going)
+            *(Watch(m(f"BN?950-{n}"), f"{name} trip cause: {text}", kind=pm.CAUSE, given=going)
               for n, text in _CAUSES.items()),
-            Watch(m(_TRIP), f"{name} trips", kind=pr.TRIP, given=going),
-            Watch(m("BN?709-07"), f"{name}: start not finished in time, given up", kind=pr.AUTO),
-            Watch(m("BN?712-05"), f"{name}: stop not finished in time, given up", kind=pr.AUTO),
+            Watch(m(_TRIP), f"{name} trips", kind=pm.TRIP, given=going),
+            Watch(m("BN?709-07"), f"{name}: start not finished in time, given up", kind=pm.AUTO),
+            Watch(m("BN?712-05"), f"{name}: stop not finished in time, given up", kind=pm.AUTO),
             Watch(m("BN?700X-09"), f"{name}: its motor may not be started again for 20 min",
                   f"{name}: its motor may be started again"))
 
@@ -329,11 +329,11 @@ def _load_watches(at) -> tuple:
     return (Watch(at("HA101D-27"), "The load begins to rise", "The load stops rising"),
             Watch(at("HA101D-29"), "The load begins to fall", "The load stops falling"),
             Watch(at("HA104C-08"), "Load held (Hold ON): a mill is starting or stopping", "The hold on the load ends",
-                  kind=pr.AUTO),
+                  kind=pm.AUTO),
             Watch(at("BN547-06"), "PES asks for one mill more"),
             Watch(at("BN547-14"), "PES asks for one mill less"),
             Watch(at("BN546-02"), "PES in progress", "PES drops out: from now on it starts and stops no mill, "
-                  "and Hold no longer holds the load", off_kind=pr.AUTO))
+                  "and Hold no longer holds the load", off_kind=pm.AUTO))
 
 
 def _watches(net) -> tuple:
@@ -366,7 +366,7 @@ ACTIONS = (
     Action("fixed.off", "Unit", "FIXED LD MODE off (10CJA10EE052)"),
     Action("u.block", "Unit", "The feedwater blocks the load change", lasting=True),
     *(action for mill in LETTERS for action in _mill_actions(mill)),
-    *(action for action in feed_pumps.ACTIONS if action.key != "u.load"))
+    *feed_pumps.ACTIONS)
 BY_KEY = {action.key: action for action in ACTIONS}
 _BUTTONS = {"hold.on": "HA104C-a9", "hold.off": "HA104C-b0", "pes.on": "BN470-01", "pes.off": "BN470-02",
             "fixed.on": "HA102A-b1", "fixed.off": "HA102A-b0"}
@@ -395,7 +395,7 @@ def _mill_step(at, name: str, what: str, value: float, lasts: float) -> dict:
                     needs=(Need(at("BN?635-09" if start else "BN?641-09"), 1,
                                 f"{name}: no permit to {what}", why=True),))
     if what == "trip":
-        return dict(sets=(_press(at, "BN?458-07"),), meant=(at(_TRIP),), notes=stands)
+        return dict(sets=(_press(at, "BN?458-07"),), notes=stands)
     if what in ("motor", "feeder"):
         run, stopped = _MOTOR if what == "motor" else _FEEDER
         return dict(sets=(Set(at(run), 0, hold=False), Set(at(stopped), 1, hold=False)), notes=stands)
@@ -412,51 +412,19 @@ def _load_step(at, key: str, value: float, lasts: float) -> dict:
         at(_TAKES_TARGET), 1, "the load set point tracks: no target can be set until the runback is reset"),))
 
 
-def step(net, state: State, key: str, when: float, value: float = 0.0, lasts: float = 0.0, ref: str = "") -> Step:
-    """One step of a proposal: `key` of an Action, at `when` seconds."""
+def step(net, state: State, key: str, value: float = 0.0, lasts: float = 0.0) -> Step:
+    """One step of a case: `key` of an Action."""
     if key in feed_pumps.BY_KEY:
-        return feed_pumps.step(net, state, key, when, value, lasts, ref)
-    action, what = BY_KEY[key], key.split(".")[1]
+        return feed_pumps.step(net, state, key, value, lasts)
+    action, mill = BY_KEY[key], key[1].upper()
     if action.group == "Unit":
-        parts, said = _load_step(_Plant(net), key, value, lasts), action.text
+        parts = _load_step(_Plant(net), key, value, lasts)
     else:
-        mill = action.group[-1]
-        parts = _mill_step(_Plant(net, mill), action.group, what, value, lasts)
-        said = f"{action.group}: {action.text[0].lower()}{action.text[1:]}"
-    said += f" {value:g} {action.unit}" if action.unit else ""
-    return Step(at=when, text=said + (f", for {lasts:g} s" if lasts else ""), **parts)
-
-
-running = feed_pumps.running
-
-
-def in_service(net, values) -> str:
-    """The mills the DCS counts as in service by the signals' values."""
-    return "".join(mill for mill in LETTERS if values[_Plant(net, mill)(_IN_SERVICE)] == 1)
+        parts = _mill_step(_Plant(net, mill), action.group, key.split(".")[1], value, lasts)
+    return Step(feed_pumps.said(action, value, lasts), **parts)
 
 
 # ── the model ────────────────────────────────────────────────────────────────
-
-def _cleared(net, start, given: dict) -> dict:
-    """The memories of the mills' controllers that nothing sets and nobody spoke of are clear."""
-    books = {n for n, path in enumerate(net.dbs) if "BSM" in path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]}
-    out = {}
-    for block in net.blocks:
-        if logic_blocks.kind(block) != "latch_reset":
-            continue
-        memory, pins = block.outs[0][1], logic_blocks.read(block, start.values)
-        if start.values[memory] is None and net.keys[memory][0] in books and pins.get(1) == 0 and memory not in given:
-            out[memory] = 0
-    return out
-
-
-def _kept(net, start):
-    """The start with its modes held: a station found in automatic stays in it, and the plant's own
-    sequence, found to set no load, goes on setting none."""
-    modes = {signal for block in net.blocks if block.code in _STATIONS for _pin, signal in block.outs
-             if start.values[signal] is not None}
-    return replace(start, held=start.held | modes)
-
 
 def _overloaded(run, at) -> list:
     """The first time the load stays above what the mills in service are good for by the design's own curve."""
@@ -468,7 +436,7 @@ def _overloaded(run, at) -> list:
     since, said = None, ""
     for when, signal, value in ((0.0, load, now[load]), *moves, (run.now, None, None)):
         if since is not None and when - since >= _OVERLOADED:
-            return [pr.Finding(pr.NOTE, said, since, most_at)]
+            return [said]
         if signal is not None:
             now[signal] = value
         count = sum(now[mill] == 1 for mill in mills)
@@ -487,8 +455,7 @@ def _short(run, at) -> list:
     if load is None or target is None or abs(load - target) <= _SHORT or any(
             c.signal in (at(s) for s in _RUNBACKS) and c.new != 0 for c in run.changes):
         return []
-    return [pr.Finding(pr.NOTE, f"The load is at {load:.0f} MW when the check ends, not at its target of {target:g} MW",
-                       run.now, at(_MWD))]
+    return [f"The load is at {load:.0f} MW when the run ends, not at its target of {target:g} MW"]
 
 
 def remarks(at, state: State):
@@ -519,18 +486,12 @@ _LIMITS = ("Flows, pressures, temperatures and flames do not follow what happens
            feed_pumps._LIMITS[-1])
 
 
-def model(net, state: State, place=None) -> pr.Model:
-    """The pumps and the mills in `state`, ready for proposal.check."""
-    if len(state.mills) < 2:
-        raise ModelError("At least two mills must be in service.")
-    at, given, held = _Plant(net), facts(net, state), _held(net, state)
-    start = logic_sim.rest(net, given, held)
-    while clear := _cleared(net, start, given):          # one memory may stand behind another
-        given.update(clear)
-        start = logic_sim.rest(net, given, held, start)
-    start = _kept(net, start)
-    load = {at(_DEMAND): tuple((at(s), 1.0) for s in _FOLLOW), at(_COAL_PROGRAM): ((at(_COAL), 1.0),)}
-    return pr.Model(net, place or logic_sim.order(net), start, _rules(net, state), _watches(net),
+def model(net, state: State) -> pm.Model:
+    """The unit in `state`: its load, its pumps and its mills."""
+    at = _Plant(net)
+    shows = (at(_MWD), at("HA104C-08"), *(_Plant(net, mill)(_IN_SERVICE) for mill in LETTERS), *feed_pumps.shows(at))
+    return pm.Model(facts(net, state), frozenset(_held(net, state)), _rules(net, state), _watches(net), shows,
                     _assumed(state), _LIMITS, remarks(at, state),
-                    ramps={at(_MWD0): _STEP, at(_DEMAND): _STEP}, lags={at(_BEFORE): _AGO}, follows=load,
-                    gauge=(at(_MWD), "MW"))
+                    ramps={at(_MWD0): _STEP, at(_DEMAND): _STEP}, lags={at(_BEFORE): _AGO},
+                    modes=frozenset(_STATIONS),
+                    follows={at(_DEMAND): tuple((at(s), 1.0) for s in _FOLLOW), at(_COAL_PROGRAM): ((at(_COAL), 1.0),)})

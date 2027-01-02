@@ -16,6 +16,10 @@ to the height of the lane.
 
 It is drawn in the colours in use, and copied as a picture in those of a light page: that
 goes into a document.
+
+`Canvas`, `Axis` and `Pane` also draw a case run on the DCS logic (run_chart.py): `elapsed`,
+the time is counted from its start and a lane links to the sheet of its signal. Of two cases
+compared a lane holds the signal as it went in both (`Lane.other`), the second a broken line.
 """
 from __future__ import annotations
 
@@ -56,12 +60,14 @@ _COLOUR = {"Trip": QColor("#dc3c3d"), "Alarm": QColor("#fbb315"), "Interlock": Q
 _ON_COLOUR = {"Trip": QColor("#ffffff"), "Alarm": QColor("#191919"), "Interlock": QColor("#ffffff")}
 
 _LEFT, _TICKS, _RIGHT = 208, 50, 158        # the name, the scale and the levels beside the plot
+_BARE = 20                                  # beside the plot where there are no levels
 _LANE, _ONOFF, _FLAGS = 88, 34, 17          # heights: a lane, an on/off lane, its row of numbers
 _AXIS = 28
 _TABLE_HEAD, _TABLE_ROW = 32, 28
 _SHARE = .25                                # of a lane, the least the data keeps beside its levels
 _CALM = .15                                 # of the way to the nearest level, the least it spans
 _MIN_SPAN = 10.0                            # seconds: the furthest zoom
+BROKEN = (4.0, 2.6)                         # the line of the second of two cases, in its own widths
 
 
 def num(v: float, span: float = 0.0) -> str:
@@ -106,6 +112,11 @@ def _time_ticks(a: float, b: float, room: int) -> list:
     return [first + i * step for i in range(int((b - first) // step) + 1)] if first <= b else []
 
 
+def since(seconds: float) -> str:
+    """A time counted from a start: "7.5 s", "12:30" from ten minutes on."""
+    return f"{round(seconds, 1):g} s" if seconds < 600 else f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
 # ── the levels, off the UI thread ────────────────────────────────────────────
 
 _RUNNING: set = set()       # held here so that closing a window ends no running thread
@@ -138,15 +149,17 @@ class _LevelsJob(QThread):
 
 # ── the lanes ────────────────────────────────────────────────────────────────
 
-class _Lane:
+class Lane:
     """One signal: its samples as arrays, its levels, where it stands."""
 
-    def __init__(self, s: trend_signals.Signal):
-        self.signal = s
+    def __init__(self, s: trend_signals.Signal, note: str = "", other: Lane | None = None):
+        self.signal, self.note, self.other = s, note, other     # other: the same signal in another case
         self.t = np.asarray(s.times, dtype=float)
         self.v = np.asarray(s.values, dtype=float)
         seen = self.v[~np.isnan(self.v)]
         self.whole = (float(seen.min()), float(seen.max()))
+        if other:
+            self.whole = min(self.whole[0], other.whole[0]), max(self.whole[1], other.whole[1])
         self.levels = trend_levels.NONE
         self.flags: list = []           # [(time, number, kind)]
         self.top = 0
@@ -168,6 +181,10 @@ class _Lane:
             return float("nan")
         return float(self.v[int(np.searchsorted(self.t, t, "right")) - 1])
 
+    def now(self, t: float | None) -> float:
+        """The value at a time, or the last one there is."""
+        return float(self.v[~np.isnan(self.v)][-1]) if t is None else self.at(t)
+
     def past(self, level) -> list:
         """[(from, to)] the signal was past a level."""
         if level not in self.runs:
@@ -182,7 +199,7 @@ class _Lane:
     def scale(self, a: float, b: float, shown: list) -> tuple:
         """(lowest, highest, levels inside, levels above, levels below) of the
         lane for the data from a to b."""
-        v = self.window(a, b)[1]
+        v = np.concatenate([lane.window(a, b)[1] for lane in (self, self.other) if lane])
         v = v[~np.isnan(v)]
         lo, hi = (float(v.min()), float(v.max())) if len(v) else self.whole
         away = lambda x: max(lo - x.value, x.value - hi, 0.0)       # noqa: E731
@@ -218,22 +235,32 @@ def _columns(x, v) -> list:
     return [QPolygonF(points[i:i + 33]) for i in range(0, max(1, len(points) - 1), 32)]
 
 
-class _Canvas(QWidget):
+def _broken(colour: QColor) -> QPen:
+    """What the second of two cases is drawn with."""
+    pen = QPen(colour, 1.6)
+    pen.setDashPattern(BROKEN)
+    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    return pen
+
+
+class Canvas(QWidget):
     """The lanes. It is as high as they are; the scroll area around it moves."""
     viewChanged = Signal()
-    tagAsked = Signal(int)
+    linkAsked = Signal(int)                 # the lane whose link was clicked
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, elapsed: bool = False):
         super().__init__(parent)
+        self.elapsed = elapsed              # the time counts from a start, and has no clock
+        self._right = _BARE if elapsed else _RIGHT
         self.setMouseTracking(True)
-        self.lanes: list[_Lane] = []
+        self.lanes: list[Lane] = []
         self.span = self.view = (0.0, 1.0)
         self.interlocks = False
         self.pinned = self.hover = None     # times: the row clicked, the pointer
         self._drag = None                   # (x, view) a drag started at
         self._lines: dict = {}              # {lane number: what was worked out for this view}
         self._pictures: dict = {}           # {lane number: it drawn, but for the cursor and name}
-        self._links: dict = {}              # {lane number: where "Set KKS tag" stands}
+        self._links: dict = {}              # {lane number: where its link stands}
         self.direct = False                 # draw the lanes anew: a picture at another scale
         self.look = _look(themes.now())
 
@@ -243,7 +270,9 @@ class _Canvas(QWidget):
         self.lanes = lanes
         if lanes:
             a, b = min(x.t[0] for x in lanes), max(x.t[-1] for x in lanes)
-            self.span = self.view = (float(a), float(max(b, a + _MIN_SPAN)))
+            span = (float(a), float(max(b, a + _MIN_SPAN)))
+            if span != self.span:           # the same time with another signal in it: what is in view stays
+                self.span = self.view = span
         self.pinned = self.hover = None
         self.arrange()
 
@@ -294,7 +323,7 @@ class _Canvas(QWidget):
     # places ------------------------------------------------------------------
 
     def plot(self) -> tuple:
-        return _LEFT + _TICKS, max(_LEFT + _TICKS + 40, self.width() - _RIGHT)
+        return _LEFT + _TICKS, max(_LEFT + _TICKS + 40, self.width() - self._right)
 
     def x_of(self, t: float) -> float:
         (x0, x1), (a, b) = self.plot(), self.view
@@ -307,7 +336,7 @@ class _Canvas(QWidget):
     def _lane_at(self, y: float) -> int:
         return next((i for i, z in enumerate(self.lanes) if z.top <= y < z.top + z.height), -1)
 
-    def shown_levels(self, lane: _Lane) -> list:
+    def shown_levels(self, lane: Lane) -> list:
         return [x for x in lane.levels.drawn if self.interlocks or x.kind != "Interlock"]
 
     # painting ----------------------------------------------------------------
@@ -348,10 +377,12 @@ class _Canvas(QWidget):
                     p.setPen(QPen(self.look.dim, 1))     # under the numbers, not through them
                     p.drawLine(QPointF(x, lane.top + (_FLAGS if lane.flags else 0)),
                                QPointF(x, lane.top + lane.height))
-                    self._paint_dot(p, lane, x, lane.at(t))
+                    for one, colour in ((lane.other, self.look.ink), (lane, self.look.curve)):
+                        if one:
+                            self._paint_dot(p, lane, x, one.at(t), colour)
         p.end()
 
-    def _picture(self, i: int, lane: _Lane) -> QPixmap:
+    def _picture(self, i: int, lane: Lane) -> QPixmap:
         """A lane drawn once: the cursor moves over it at every mouse move."""
         pm = self._pictures.get(i)
         if pm is None:
@@ -369,7 +400,7 @@ class _Canvas(QWidget):
             self._pictures[i] = pm
         return pm
 
-    def _measure(self, i: int, lane: _Lane) -> dict:
+    def _measure(self, i: int, lane: Lane) -> dict:
         """What a lane needs drawn for the time in view, kept until that changes."""
         got = self._lines.get(i)
         if got is not None:
@@ -378,8 +409,6 @@ class _Canvas(QWidget):
         a, b = self.view
         top = lane.top + (_FLAGS if lane.flags else 0) + 8
         bottom = lane.top + lane.height - 8
-        t, v = lane.window(a, b)
-        x = x0 + (t - a) / (b - a) * (x1 - x0)
         got = {"top": top, "bottom": bottom, "inside": [], "above": [], "below": []}
         if lane.signal.digital:
             got["low"], got["high"] = 0.0, 1.0
@@ -391,17 +420,28 @@ class _Canvas(QWidget):
             got["past"] = [(kind, self._bands([r for lv in self.shown_levels(lane)
                                                if lv.kind == kind and lv.side for r in lane.past(lv)]))
                            for kind in ("Alarm", "Trip")]
-        y = bottom - (v - got["low"]) / (got["high"] - got["low"]) * (bottom - top)
-        if lane.signal.digital:             # it changes at a sample, not on the way to it
-            x, y = np.repeat(x, 2)[1:], np.repeat(y, 2)[:-1]
-        gaps = np.flatnonzero(np.isnan(y))
-        got["lines"], start_at = [], 0
-        for end in [*gaps.tolist(), len(y)]:
-            if end > start_at:
-                got["lines"] += _columns(x[start_at:end], y[start_at:end])
-            start_at = end + 1
+        got["lines"] = self._curve(lane, got)
+        got["others"] = self._curve(lane.other, got, whole=True) if lane.other else []
         self._lines[i] = got
         return got
+
+    def _curve(self, lane: Lane, m: dict, whole: bool = False) -> list:
+        """The samples in view as lines on the scale `m`, with a gap where there is no value;
+        `whole`: each in one piece, along which the dashes of a broken line run on."""
+        x0, x1 = self.plot()
+        a, b = self.view
+        t, v = lane.window(a, b)
+        x = x0 + (t - a) / (b - a) * (x1 - x0)
+        y = m["bottom"] - (v - m["low"]) / (m["high"] - m["low"]) * (m["bottom"] - m["top"])
+        if lane.signal.digital:             # it changes at a sample, not on the way to it
+            x, y = np.repeat(x, 2)[1:], np.repeat(y, 2)[:-1]
+        lines, start_at = [], 0
+        for end in [*np.flatnonzero(np.isnan(y)).tolist(), len(y)]:
+            if end > start_at:
+                points = x[start_at:end], y[start_at:end]
+                lines += [QPolygonF([*map(QPointF, *points)])] if whole else _columns(*points)
+            start_at = end + 1
+        return lines
 
     def _bands(self, runs: list) -> list:
         """Stretches of time as [(left, right)] in pixels, at least 2 wide so
@@ -419,7 +459,7 @@ class _Canvas(QWidget):
                 out.append((left, right))
         return out
 
-    def _paint_lane(self, p: QPainter, i: int, lane: _Lane) -> None:
+    def _paint_lane(self, p: QPainter, i: int, lane: Lane) -> None:
         m = self._measure(i, lane)
         x0, x1 = self.plot()
         top, bottom = m["top"], m["bottom"]
@@ -439,7 +479,8 @@ class _Canvas(QWidget):
             p.drawLine(QPointF(x, lane.top), QPointF(x, end))
         p.setFont(self._font(10))
         if lane.signal.digital:
-            wash(self.look.curve, m["on"])
+            if not lane.other:
+                wash(self.look.curve, m["on"])
         else:
             for v in _ticks(m["low"], m["high"]):
                 y = round(y_of(v)) + .5
@@ -475,11 +516,14 @@ class _Canvas(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
             else:
                 p.drawPolyline(line)
+        p.setPen(_broken(self.look.ink))
+        for line in m["others"]:
+            p.drawPolyline(line)
         p.restore()
         self._paint_flags(p, lane, x0, x1)
         self._paint_level_names(p, m, x1, y_of)
 
-    def _paint_flags(self, p: QPainter, lane: _Lane, x0: int, x1: int) -> None:
+    def _paint_flags(self, p: QPainter, lane: Lane, x0: int, x1: int) -> None:
         """The numbers of the table's rows, each where it happened."""
         p.setFont(self._font(10, True))
         free = -1e9                         # right edge of the last one drawn
@@ -546,11 +590,9 @@ class _Canvas(QWidget):
             p.drawText(QRectF(x1 + 18, at - 8, _RIGHT - 18, 16),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, words)
 
-    def _paint_name(self, p: QPainter, i: int, lane: _Lane) -> None:
+    def _paint_name(self, p: QPainter, i: int, lane: Lane) -> None:
         s = lane.signal
         t = self.cursor_time
-        seen = ~np.isnan(lane.v)
-        value = float(lane.v[seen][-1]) if t is None else lane.at(t)
         left, width = 10, _LEFT - 14
         bold, small = self._font(12, True), self._font(11)
         elide = lambda f, text, w: QFontMetricsF(f).elidedText(         # noqa: E731
@@ -563,44 +605,67 @@ class _Canvas(QWidget):
         if s.digital:
             p.setFont(self._font(12, True))
             p.setPen(self.look.ink)
-            p.drawText(QRectF(left, y, width, 14), far, num(value))
-            p.drawText(QRectF(left, y, width - 20, 14), flat, elide(bold, s.title, width - 20))
-            if s.label:
-                p.setFont(small)
-                p.setPen(self.look.dim)
-                p.drawText(QRectF(left, y + 13, width, 14), flat, elide(small, s.name, width))
+            shown = " | ".join(num(one.now(t)) for one in (lane, lane.other) if one)
+            room = width - 20 - 20 * bool(lane.other)
+            p.drawText(QRectF(left, y, width, 14), far, shown)
+            p.drawText(QRectF(left, y, room, 14), flat, elide(bold, s.title, room))
+            self._paint_second(p, i, lane, QRectF(left, y + 13, width, 14), small)
             return
         p.setFont(bold)
         p.setPen(self.look.ink)
         p.drawText(QRectF(left, y + 2, width, 16), flat, elide(bold, s.title, width))
         y += 18
-        p.setFont(small)
-        p.setPen(self.look.dim)
         if s.label:
-            p.drawText(QRectF(left, y, width, 15), flat, elide(small, s.name, width))
+            self._paint_second(p, i, lane, QRectF(left, y, width, 15), small)
             y += 15
+        if lane.other:
+            for one, pen in ((lane, QPen(self.look.curve, 2)), (lane.other, _broken(self.look.ink))):
+                p.setPen(pen)
+                p.drawLine(QPointF(left, y + 9), QPointF(left + 18, y + 9))
+                p.setFont(self._font(12, True))
+                p.setPen(self.look.ink)
+                p.drawText(QRectF(left + 25, y + 1, width - 25, 16), flat, self._from_to(one, t, lane.whole))
+                y += 17
+            return
         p.setFont(self._font(15, True))
         p.setPen(self.look.ink)
-        shown = f"{num(value, lane.whole[1] - lane.whole[0])} {s.unit}".strip()
+        shown = self._from_to(lane, t, lane.whole)
         box = p.boundingRect(QRectF(left, y + 2, width, 20), flat, shown)
         p.drawText(box, flat, shown)
         p.setFont(small)
-        if t is None:
+        if t is None and not self.elapsed:
             p.setPen(self.look.dim)
             p.drawText(QRectF(box.right() + 6, y + 3, 40, 20), flat, "last")
-        if not s.tag:
+        if not s.tag and not self.elapsed:
             link = QRectF(left, y + 22, 90, 16)
             p.setPen(self.look.curve)
             p.drawText(link, flat, "Set KKS tag…")
             self._links[i] = link
 
-    def _paint_dot(self, p: QPainter, lane: _Lane, x: float, value: float) -> None:
+    def _from_to(self, lane: Lane, t: float | None, whole: tuple) -> str:
+        """The value at the cursor; without one where a run took it from and to."""
+        span, value = whole[1] - whole[0], lane.now(t)
+        shown, began = f"{num(value, span)} {lane.signal.unit}".strip(), num(float(lane.v[0]), span)
+        return f"{began} → {shown}" if self.elapsed and t is None and began != num(value, span) else shown
+
+    def _paint_second(self, p: QPainter, i: int, lane: Lane, box: QRectF, font: QFont) -> None:
+        """Under the name what else it is called; of a run the sheet that makes it, a link."""
+        if not lane.signal.label:
+            return
+        text = QFontMetricsF(font).elidedText(lane.signal.name, Qt.TextElideMode.ElideRight, box.width())
+        p.setFont(font)
+        p.setPen(self.look.curve if self.elapsed else self.look.dim)
+        p.drawText(box, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+        if self.elapsed:
+            self._links[i] = QRectF(box.left(), box.top(), QFontMetricsF(font).horizontalAdvance(text), box.height())
+
+    def _paint_dot(self, p: QPainter, lane: Lane, x: float, value: float, colour: QColor) -> None:
         if lane.signal.digital or math.isnan(value):
             return
         m = self._measure(self.lanes.index(lane), lane)
         y = m["bottom"] - (value - m["low"]) / (m["high"] - m["low"]) * (m["bottom"] - m["top"])
         p.setPen(QPen(self.look.page, 2))
-        p.setBrush(self.look.curve)
+        p.setBrush(colour)
         p.drawEllipse(QPointF(x, y), 4.5, 4.5)
         p.setBrush(Qt.BrushStyle.NoBrush)
 
@@ -620,7 +685,7 @@ class _Canvas(QWidget):
             return
         i = self._lane_at(event.position().y())
         if i in self._links and self._links[i].contains(event.position()):
-            self.tagAsked.emit(i)
+            self.linkAsked.emit(i)
         elif self.plot()[0] <= event.position().x() <= self.plot()[1]:
             self._drag = event.position().x(), self.view
             self.pinned = self.t_of(event.position().x())
@@ -663,18 +728,20 @@ class _Canvas(QWidget):
 
     def contextMenuEvent(self, event):
         i = self._lane_at(event.pos().y())
-        if i < 0 or self.lanes[i].signal.digital:
+        if i < 0 or self.elapsed or self.lanes[i].signal.digital:
             return
         menu = QMenu(self)
         tag = self.lanes[i].signal.tag
         menu.addAction(f"Change KKS tag ({tag})…" if tag else "Set KKS tag…",
-                       lambda: self.tagAsked.emit(i))
+                       lambda: self.linkAsked.emit(i))
         menu.exec(event.globalPos())
 
-    def _about(self, lane: _Lane) -> str:
+    def _about(self, lane: Lane) -> str:
         """The tooltip of a lane: whose levels these are and where from."""
         s = lane.signal
         lines = [s.title] + ([s.name] if s.label else [])
+        if self.elapsed:
+            return "\n".join([*lines, *([lane.note] if lane.note else []), "Click the sheet to open it as the run has it there"])
         if not s.digital:
             lines.append(f"KKS tag: {s.tag}" if s.tag else "No KKS tag in its name")
         for x in self.shown_levels(lane):
@@ -689,10 +756,10 @@ class _Canvas(QWidget):
         return "\n".join(lines)
 
 
-class _Axis(QWidget):
+class Axis(QWidget):
     """The time over the lanes, standing still while they scroll."""
 
-    def __init__(self, canvas: _Canvas):
+    def __init__(self, canvas: Canvas):
         super().__init__()
         self._canvas = canvas
         self.setFixedHeight(_AXIS)
@@ -717,7 +784,7 @@ class _Axis(QWidget):
         p.setFont(c._font(11))
         day = None
         for t in ticks:
-            text = trend_signals.clock(t, "%H:%M:%S" if fine else "%H:%M")
+            text = since(t) if c.elapsed else trend_signals.clock(t, "%H:%M:%S" if fine else "%H:%M")
             if t // 86400 != day:
                 if trend_signals.dated(t):
                     text = trend_signals.clock(t, "%d %b ").lstrip("0") + text
@@ -730,7 +797,8 @@ class _Axis(QWidget):
         at = c.cursor_time
         if at is not None and a <= at <= b:
             p.setFont(c._font(11, True))
-            text = trend_signals.clock(at, "%d %b  %H:%M:%S" if trend_signals.dated(at) else "%H:%M:%S")
+            text = since(at) if c.elapsed else trend_signals.clock(
+                at, "%d %b  %H:%M:%S" if trend_signals.dated(at) else "%H:%M:%S")
             width = QFontMetricsF(p.font()).horizontalAdvance(text) + 14
             left = min(max(c.x_of(at) - width / 2, 0), self.width() - width)
             box = QRectF(left, 3, width, 19)
@@ -740,6 +808,71 @@ class _Axis(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(look.page)
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
+
+def picture(canvas: Canvas, axis: Axis, ratio: float, palette: themes.Palette) -> QImage:
+    """The chart as it is zoomed, in the colours of a palette: every lane of it (those in view
+    when they are too many for one picture)."""
+    part = canvas.rect() if canvas.height() <= 9000 else canvas.visibleRegion().boundingRect()
+    img = QImage(int(canvas.width() * ratio), int((_AXIS + part.height()) * ratio), QImage.Format.Format_RGB32)
+    img.setDevicePixelRatio(ratio)
+    look, canvas.look = canvas.look, _look(palette)
+    img.fill(canvas.look.page)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    axis.draw(p)
+    p.end()
+    canvas.direct = True
+    canvas._forget()
+    canvas.render(img, QPoint(0, _AXIS), QRegion(part), QWidget.RenderFlag.DrawChildren)
+    canvas.direct, canvas.look = False, look
+    canvas._forget()
+    return img
+
+
+class Pane(QWidget):
+    """The lanes under their time, to be scrolled, and the buttons that go with them."""
+
+    def __init__(self, elapsed: bool = False):
+        super().__init__()
+        self.canvas = Canvas(elapsed=elapsed)
+        self._scroll = QScrollArea(widgetResizable=True)
+        self._scroll.setWidget(self.canvas)
+        self.canvas.setAutoFillBackground(False)        # as the scroll area has just said: the card shows through
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self._scroll.verticalScrollBar().setSingleStep(24)
+        self.axis = Axis(self.canvas)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        col.addWidget(self.axis)
+        col.addWidget(self._scroll, 1)
+
+    def tools(self) -> list:
+        """The buttons of the chart, for the line over it."""
+        canvas = self.canvas
+        return [kit.button("", sign, slot, tip, "quiet") for sign, slot, tip in (
+            ("minus", lambda: canvas.zoom(1.6), "Zoom out"),
+            ("plus", lambda: canvas.zoom(1 / 1.6), "Zoom in (Ctrl + wheel zooms at the pointer, a drag moves)"),
+            ("expand", lambda: canvas.set_view(*canvas.span), "Show all of the data (double-click)"),
+            ("copy", self._copy, "Copy the chart as a picture"))]
+
+    def set_lanes(self, lanes: list) -> None:
+        self.canvas.set_lanes(lanes)
+        self._scroll.verticalScrollBar().setValue(0)
+
+    def show_lane(self, i: int) -> None:
+        """Have a lane in view."""
+        lane, bar, room = self.canvas.lanes[i], self._scroll.verticalScrollBar(), self._scroll.viewport().height()
+        if not bar.value() <= lane.top <= bar.value() + room - lane.height:
+            bar.setValue(int(lane.top + lane.height / 2 - room / 2))
+
+    def _copy(self) -> None:
+        if self.canvas.lanes:               # as it goes into a document: on a light page
+            QGuiApplication.clipboard().setImage(
+                picture(self.canvas, self.axis, max(1.5, self.devicePixelRatioF()), themes.PALETTES[0]))
+            kit.say(self, "The chart is copied as a picture")
 
 
 # ── the view ─────────────────────────────────────────────────────────────────
@@ -767,21 +900,9 @@ class TrendView(QWidget):
                                       kind="quiet", checkable=True)
         self._interlocks.toggled.connect(self._on_interlocks)
         self._interlocks.hide()
-        self._canvas = _Canvas()
-        self._canvas.tagAsked.connect(self._ask_tag)
-        self._scroll = QScrollArea(widgetResizable=True)
-        self._scroll.setWidget(self._canvas)
-        self._canvas.setAutoFillBackground(False)       # as the scroll area has just said: the card shows through
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self._scroll.verticalScrollBar().setSingleStep(24)
-        self._axis = _Axis(self._canvas)
-        upper = QWidget()
-        up = QVBoxLayout(upper)
-        up.setContentsMargins(0, 0, 0, 0)
-        up.setSpacing(0)
-        up.addWidget(self._axis)
-        up.addWidget(self._scroll, 1)
+        self._pane = Pane()
+        self._canvas = self._pane.canvas
+        self._canvas.linkAsked.connect(self._ask_tag)
 
         self._table = QTableWidget(0, 7)
         self._table.setProperty("bare", "true")
@@ -808,7 +929,7 @@ class TrendView(QWidget):
         low.addWidget(self._table, 1)
         low.addWidget(self._note)
         self._split = QSplitter(Qt.Orientation.Vertical)
-        self._split.addWidget(upper)
+        self._split.addWidget(self._pane)
         self._split.addWidget(lower)
         self._split.setStretchFactor(0, 1)
         self._split.setCollapsible(0, False)
@@ -816,16 +937,14 @@ class TrendView(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
-        lay.addLayout(kit.line(
-            (self._info, 1), self._interlocks,
-            *(kit.button("", picture, slot, tip, "quiet") for picture, slot, tip in (
-                ("minus", lambda: self._canvas.zoom(1.6), "Zoom out"),
-                ("plus", lambda: self._canvas.zoom(1 / 1.6), "Zoom in (Ctrl + wheel zooms at the pointer, a drag moves)"),
-                ("expand", lambda: self._canvas.set_view(*self._canvas.span), "Show all of the data (double-click)"),
-                ("copy", self._copy_image, "Copy the chart as a picture"))), gap=4, margins=(10, 4, 4, 0)))
+        lay.addLayout(kit.line((self._info, 1), self._interlocks, *self._pane.tools(), gap=4, margins=(10, 4, 4, 0)))
         lay.addWidget(self._split, 1)
 
     # what it shows -----------------------------------------------------------
+
+    def look_in(self, db_path: str, dcs_folder: str) -> None:
+        """Where the levels are found from now on."""
+        self._db_path, self._dcs_folder = db_path, dcs_folder
 
     def set_signals(self, found: list) -> None:
         """Draw the signals at once, and look their levels up."""
@@ -834,8 +953,7 @@ class TrendView(QWidget):
                 s.tag = _CHOSEN.get(s.name, s.tag)
         self.found = found
         self.levels, self.events = [trend_levels.NONE] * len(found), []
-        self._canvas.set_lanes([_Lane(s) for s in found])
-        self._scroll.verticalScrollBar().setValue(0)
+        self._pane.set_lanes([Lane(s) for s in found])
         if found:
             self._look_up()
         else:
@@ -846,7 +964,7 @@ class TrendView(QWidget):
     def restore(self, found: list, levels: list, events: list) -> None:
         """Show what another view worked out."""
         self.found = found
-        self._canvas.set_lanes([_Lane(s) for s in found])
+        self._canvas.set_lanes([Lane(s) for s in found])
         self._take(levels, events, "")
 
     def summary(self, budget: int) -> str:
@@ -915,7 +1033,7 @@ class TrendView(QWidget):
                 self._table.setItem(r, c, item)
         self._table.setVisible(bool(self._rows))
         self._canvas.arrange()
-        self._axis.update()
+        self._pane.axis.update()
         self._info.setText(self._heading())
         self._note.setText(self._footnote())
         QTimer.singleShot(0, self._share)       # once the window has its size: it grows for its first chart
@@ -975,11 +1093,7 @@ class TrendView(QWidget):
         if not self._table.selectedItems() or not 0 <= r < len(self._rows):
             return
         i, level, what = self._rows[r]
-        lane = self._canvas.lanes[i]
-        bar = self._scroll.verticalScrollBar()
-        room = self._scroll.viewport().height()
-        if not bar.value() <= lane.top <= bar.value() + room - lane.height:
-            bar.setValue(int(lane.top + lane.height / 2 - room / 2))
+        self._pane.show_lane(i)
         self._canvas.show_at(what[1] if level is None else what.first)
 
     def _ask_tag(self, i: int) -> None:
@@ -996,33 +1110,6 @@ class TrendView(QWidget):
             return
         s.tag = _CHOSEN[s.name] = tag
         self._look_up()
-
-    def picture(self) -> QImage:
-        """The chart as it is zoomed, every lane of it (those in view when they
-        are too many for one picture)."""
-        c = self._canvas
-        part = c.rect() if c.height() <= 9000 else c.visibleRegion().boundingRect()
-        ratio = max(1.5, self.devicePixelRatioF())
-        img = QImage(int(c.width() * ratio), int((_AXIS + part.height()) * ratio),
-                     QImage.Format.Format_RGB32)
-        img.setDevicePixelRatio(ratio)
-        look, c.look = c.look, _look(themes.PALETTES[0])
-        img.fill(c.look.page)
-        p = QPainter(img)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._axis.draw(p)
-        p.end()
-        c.direct = True
-        c._forget()
-        c.render(img, QPoint(0, _AXIS), QRegion(part), QWidget.RenderFlag.DrawChildren)
-        c.direct, c.look = False, look
-        c._forget()
-        return img
-
-    def _copy_image(self) -> None:
-        if self.found:
-            QGuiApplication.clipboard().setImage(self.picture())
-            kit.say(self, "The chart is copied as a picture")
 
 
 def _swatch(kind: str) -> QIcon:

@@ -13,7 +13,8 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QInputDialog, QMenu, QToolTip, QWidget
 
-from core import sheet_sim
+import logic_query
+from core import bench_case, sheet_sim
 from core.workers import Job
 from ui import kit
 
@@ -46,6 +47,7 @@ class SimBar(QWidget):
         super().__init__(parent)
         self.bench: sheet_sim.Bench | None = None
         self._folder = ""                   # the folder asked for last
+        self._case = ("", None)             # and the case, with the time it is run to
         self._names: dict = {}              # signal -> name: each is read from the databases once
         self._changes: list = []            # the named signals the last action moved
         self._play = kit.button("Run time", "play", self._run_or_stop,
@@ -69,18 +71,31 @@ class SimBar(QWidget):
     # ── the bench ─────────────────────────────────────────────────────────
     def open(self, folder: str) -> None:
         """Have the simulation of that folder ready; `redraw` says when it is."""
-        if folder == self._folder and self.bench is not None:
-            self.after()
-            return
-        self.stop()
-        self.bench, self._folder, self._names = None, folder, {}
-        self._enable()
-        self._status.setText("Preparing the simulation of the whole plant…")
-        Job.begin(folder, lambda: sheet_sim.Bench(folder), self._ready)
+        if folder == self._folder:
+            if self.bench is not None:
+                self.after()
+            return                          # or it is being made
+        self._begin(folder, ("", None), "Preparing the simulation of the whole plant…", lambda: sheet_sim.Bench(folder))
 
-    def _ready(self, folder: str, bench, failed: str) -> None:
-        if folder != self._folder:
-            return                          # another folder was asked for since
+    def play(self, folder: str, line: str, until: float) -> None:
+        """Show the plant as a case (core/bench_case.py) leaves it at that time."""
+        def work():
+            bench = bench_case.play(folder, bench_case.parse(line), logic_query._ask(folder), until=until).bench
+            _ = bench.plant.start           # what Reset goes back to: seconds of work, done here
+            return bench
+
+        self._begin(folder, (line, until), f"Running the case up to {until:.4g} s…", work)
+
+    def _begin(self, folder: str, case: tuple, said: str, work) -> None:
+        self.stop()
+        self.bench, self._folder, self._case, self._names = None, folder, case, {}
+        self._enable()
+        self._status.setText(said)
+        Job.begin((folder, case), work, self._ready)
+
+    def _ready(self, asked: tuple, bench, failed: str) -> None:
+        if asked != (self._folder, self._case):
+            return                          # something else was asked for since
         if failed:
             self._folder = ""
             self._status.setText(f"The simulation could not be made: {failed}")
@@ -230,6 +245,8 @@ class SimBar(QWidget):
         if due is not None:
             left = due - bench.now
             said.append(f"next timer in {left:.0f} s" if left >= 100 else f"next timer in {left:.3g} s")
+        if bench.going:
+            said.append(f"{bench.going} control function{'s' if bench.going > 1 else ''} on the way")
         if bench.run.stopped:
             said.append(bench.run.stopped)
         if not bench.held and not bench.now:

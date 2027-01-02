@@ -50,9 +50,9 @@ Looked up in the DCS logic for what the question names:
 %s
 
 This is all that `about`, `whatif` and `compare` print for these, so do not ask them for the
-same again. What is not here is what the plant itself does next, a pressure that falls or a
-level that runs out, and the trips on those: look them up where the question is what comes of
-it. The app read the question by its words: where the user means something else, go by the
+same again. It is no run: where the question is what comes of something, run that as well, as the
+app draws the run under your answer. What is not here is what the plant itself does next, a
+pressure that falls or a level that runs out, and the trips on those. The app read the question by its words: where the user means something else, go by the
 user. They see it on a card above your answer, in the drawings' words, and still need the
 whole answer from you."""
 
@@ -62,11 +62,11 @@ class Found(NamedTuple):
     card: str = ""                   # the same for the user, as HTML
 
 
-def look_up(folder: str, map_path: str, question: str, plainly: bool = True) -> Found:
-    """What goes along with a question. plainly=False: the nearest names alone."""
+def look_up(folder: str, map_path: str, question: str) -> Found:
+    """What goes along with a question."""
     worked_out = bool(folder and logic_table.ready(folder))
     near = near_signals.block(map_path, question, worked_out)
-    if not (plainly and worked_out and near):           # near no name, it names none
+    if not (worked_out and near):           # near no name, it names none
         return Found(near)
     try:
         told, card = _told(folder, map_path, question)

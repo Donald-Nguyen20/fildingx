@@ -37,8 +37,8 @@ from core import app_data, cited_place, llm_config, long_paths
 from ui import icons, kit, themes
 from ui.chat import Chat, is_picture
 from ui.claude_assistant import (answer_check, attachments, chat_render, citations, copilot, dcs_files, file_edit, form_fill,
-                                 history, modes, new_files, own_lookup, proposal_ask, sheet_pictures, tool_steps,
-                                 trend_chart, web_research)
+                                 history, modes, new_files, own_lookup, run_ask, run_chart, sheet_pictures,
+                                 tool_steps, trend_chart, web_research)
 from ui.claude_assistant.agent import make_options
 from ui.claude_assistant.cli_locator import INSTALL_HINT, find_claude_cli
 from ui.claude_assistant.composer import Composer
@@ -48,7 +48,6 @@ from ui.claude_assistant.diagnosis_panel import DiagnosisPanel
 from ui.claude_assistant.edit_dialog import EditDialog
 from ui.claude_assistant.history_card import HistoryCard
 from ui.claude_assistant.page_viewer import PageViewer
-from ui.claude_assistant.proposal_dialog import ProposalDialog
 from ui.claude_assistant.trend_dialog import TrendDataDialog
 from ui.claude_assistant.worker import OUT_OF_TURNS, AgentWorker
 from ui.logic_sheet import LogicSheetWindow
@@ -403,6 +402,8 @@ class ClaudeAssistantWidget(QWidget):
 
         self._viewer: PageViewer | None = None
         self._sheet_window = None               # the DCS logic sheet that a picture or a card's name opens
+        self._run_window = None                 # a case run on the DCS logic, which the chart under an answer opens
+        self._sims: dict = {}                   # {its number: run} of the charts in the chat
 
         # A model this version does not offer any more gives way to the default.
         chosen = _load_saved()
@@ -595,9 +596,7 @@ class ClaudeAssistantWidget(QWidget):
         self._cut_off = False
         self._mode = mode.key
         self._light(mode)
-        if mode is modes.CHECK_PROPOSAL and not self._dcs_folder:
-            kit.say(self._chat, _NEEDS_LOGIC + " The proposal is tried on it.")
-        elif mode.key not in ("chat", "web") and not self._db_path:
+        if mode.key not in ("chat", "web") and not self._db_path:
             kit.say(self._chat, _NEEDS_DB)
         if mode in (modes.CREATE_FILE, modes.TREND_DATA):
             if not self._db_path or not self._from_dialog(mode, typed):
@@ -816,8 +815,8 @@ class ClaudeAssistantWidget(QWidget):
             if not trend_chart.open_window(self, text):
                 kit.say(self._chat, "This chart is no longer held in memory. Open Trend Data and import the file again "
                                     "to draw it.", _READ_LONG)
-        elif text.startswith(proposal_ask.LINK_SCHEME):         # a proposal tried on the DCS logic
-            self._show_run(written)
+        elif text.startswith(run_ask.LINK_SCHEME):              # a case run on it in time
+            self._show_sim(*(self._sims[number] for number in text.removeprefix(run_ask.LINK_SCHEME).split("+")))
         elif text.startswith(sheet_pictures.LINK_SCHEME):       # the sheet a piece of logic is drawn from
             self._draw_signal(*sheet_pictures.link_of(written))
         elif text.startswith(own_lookup.LINK_SCHEME):           # a signal the app looked up
@@ -828,28 +827,39 @@ class ClaudeAssistantWidget(QWidget):
     def _draw_signal(self, ref: str, name: str = "") -> None:
         """Open the sheet of the DCS logic folder loaded now that makes the signal at `ref`,
         the signal marked on it (ui/logic_sheet.py)."""
+        if window := self._sheets():
+            window.show_signal(self._dcs_folder, ref, name, bring_up=True)
+
+    def _sheets(self) -> LogicSheetWindow | None:
+        """The window of the logic sheets, about to show one; None when no folder is chosen."""
         if not self._dcs_folder:
             kit.say(self._chat, _NEEDS_LOGIC + " The sheet is read from it.")
-            return
+            return None
         if self._sheet_window is None:
             self._sheet_window = LogicSheetWindow(self.window(), cards=False)
             self._sheet_window.settled.connect(self.unsetCursor)
         if not self._sheet_window.isVisible():
             self.setCursor(Qt.BusyCursor)       # it opens once drawn, a second the first time
-        self._sheet_window.show_signal(self._dcs_folder, ref, name, bring_up=True)
+        return self._sheet_window
 
-    def _show_run(self, link: str) -> None:
-        """A proposal the answer tried, as fields, with what the DCS does second by second. It
-        is run again on the DCS logic loaded now, without the model."""
-        case = proposal_ask.case_of(link)
-        if case is None:
-            kit.say(self._chat, "This proposal can no longer be read. Ask for it again.")
-        elif not self._dcs_folder:
-            kit.say(self._chat, _NEEDS_LOGIC + " The proposal is tried on it.")
-        else:
-            dlg = ProposalDialog(self, self._dcs_folder, case)
-            dlg.exec()
-            dlg.deleteLater()
+    def _show_sim(self, run: dict, other: dict | None = None) -> None:
+        """A case the answer ran on the DCS logic: its curves and its events, and the curves of
+        the one it is compared with."""
+        if self._run_window is None:
+            self._run_window = run_chart.RunWindow(self.window())
+            self._run_window.sheet.connect(self._show_sim_sheet)
+        self._run_window.show_run(run, other)
+
+    def _show_sim_sheet(self, ref: str, name: str, case: str, until: float) -> None:
+        """A sheet with Simulate on, as that case leaves the plant at that time."""
+        if window := self._sheets():
+            window.show_case(self._dcs_folder, ref, name, case, until)
+
+    def _sims_html(self, extra: dict) -> str:
+        """The charts of the cases an answer ran."""
+        runs = extra.get("sims") or []
+        self._sims.update((run["id"], run) for run in runs)
+        return run_chart.html(runs, self._chat.room(), self._chat.devicePixelRatioF())
 
     def _show_cite(self, cite: citations.Cite) -> None:
         """The page a citation names, with its words framed. A Word or Excel file has no page
@@ -1350,13 +1360,11 @@ class ClaudeAssistantWidget(QWidget):
     def _look_up(self, mode: str):
         """What looks up in the DCS logic what the question names, for the user and for the
         agent to start from (own_lookup.py). None for the web, a list of documents, or an
-        answer gone on with: those words name nothing. A proposal gets the names alone; what
-        it brings about is worked out by running it."""
+        answer gone on with: those words name nothing."""
         way, words = modes.said(mode, self._turn["question"])
         if not self._signal_map or mode == "web" or self._cut_off or way is modes.FIND_DOCS:
             return None
-        return functools.partial(own_lookup.look_up, self._dcs_folder, self._signal_map, words,
-                                 way is not modes.CHECK_PROPOSAL)
+        return functools.partial(own_lookup.look_up, self._dcs_folder, self._signal_map, words)
 
     def _web_options(self, system: str):
         """Options for web research: the two web tools and nothing else.
@@ -1386,7 +1394,7 @@ class ClaudeAssistantWidget(QWidget):
             blocks.append(copilot.build_cite_block(self._db_path))
         if mode == "chat" and (self._db_path or self._dcs_folder):      # it has the shell
             blocks.append(copilot.build_request_block(self._dcs_folder, bool(self._logic_table)))
-            blocks.append(proposal_ask.prompt_block(self._dcs_folder))
+            blocks.append(run_ask.prompt_block(self._dcs_folder, bool(self._logic_table)))
             blocks.append(new_files.prompt_block(self._dcs_folder))
         return "\n".join([system, *filter(None, blocks)]).strip()
 
@@ -1597,11 +1605,12 @@ class ClaudeAssistantWidget(QWidget):
             self._chat.write(chat_render.step_html(step))
 
     def _on_tool_result(self, name: str, args: dict, printed: str):
-        """Keep the proposals a call tried on the DCS logic: they are linked under the answer."""
-        runs = proposal_ask.runs_in(name, args, printed)
-        if runs and self._turn is not None:
+        """Keep the cases a call ran on the DCS logic: they stand under the answer."""
+        if self._turn is None:
+            return
+        if more := run_ask.runs_in(name, args, printed):
             extra = self._turn["extra"]
-            extra["runs"] = proposal_ask.with_runs(extra.get("runs") or [], runs)
+            extra["sims"] = run_ask.with_runs(extra.get("sims") or [], more)
 
     def _finalize_answer(self) -> None:
         """Swap what was shown while it was worked on -- remarks, lookups, the text as it came --
@@ -1766,8 +1775,8 @@ class ClaudeAssistantWidget(QWidget):
             self._again("The list of changes could not be read — asking for it again…")
             self._run_agent(prompt, make_options(system_prompt="You return exact JSON and nothing else."))
             return
-        runs = proposal_ask.links_html(self._turn["extra"].get("runs") if self._turn else [])
-        if runs:
+        extra = self._turn["extra"] if self._turn else {}
+        if runs := self._sims_html(extra):
             self._chat.write(runs)
         made = []
         try:
@@ -2091,7 +2100,7 @@ class ClaudeAssistantWidget(QWidget):
             out.append(note("This answer was stopped before it was finished.", "amber", "warning"))
         elif rec.get("status") != "ok":
             out.append(note(f"This answer ended with an error: {esc(rec.get('error') or '')}", "amber", "warning"))
-        out.append(proposal_ask.links_html(extra.get("runs")))
+        out.append(self._sims_html(extra))
         for path in map(app_data.now_at, extra.get("made") or filter(None, [rec.get("output_path")])):
             out.append(_file_html("Made with this answer", path) if os.path.exists(path) else
                        note(f"The file it made is no longer at {esc(path)}", sign="file-text"))

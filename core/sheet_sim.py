@@ -8,33 +8,41 @@ T_Designer_Lite's sheet simulation does on the sheets of one file.
 As there, what nothing states is taken to stand: a contact, a button or a measurement's
 alarm that comes from outside the logic is 0 (what says a controller or the network is
 sound says that it is). A figure that comes from outside stays unknown until it is typed.
-So this is a bench to try the logic on, not the state of the plant: core/proposal.py, which
-starts from a plant at rest and says "not known" where that does not tell, is the one to
-judge a proposal with.
+So this is a bench to try the logic on, not the state of the plant.
 
 The device blocks (motors, valves, breakers) are opened by core/logic_devices.py. What the
-plant does about a command is not in the logic: a stop command moves no contact.
+plant does about a command is not in the logic: a stop command moves no contact, unless the
+bench is given a `unit` (core/plant_model.py), which says what stands and what follows. With
+one the regulators are taken to hold what they regulate: a PID, an integral or a station is
+worked only where the case moves something it acts on by, toward a signal that is watched
+(`Bench.quiet`). The others put out what they did, since a loop whose measurement does not
+answer would run away.
 
-Two kinds of block are worked out here, on the bench only: an operator station (MV, SV, ...)
+Three kinds of block are worked out here, on the bench only: an operator station (MV, SV, ...)
 by the vendor's own instruction body (ui/dcs_logic/def_sim.py, DEF/), which takes over from
-the part of it the network opens, and a register turned into signals or back, which the
-network leaves unknown. Such a block
-is *live* once something the user did reaches it; from then on an input of it that nothing
-states is 0, and a limit that nothing states does not limit. A block nobody has written down
-(a PID) gives "not known".
+the part of it the network opens; a control function (integral, lag, lead/lag, derivative, rate
+limiter, bumpless transfer, PID) in time, by core/control_blocks.py, where the network knows
+only what it comes to stand at; and a register turned into signals or back, which the network
+leaves unknown. Such a block is *live* once something the user did reaches it. A limit that
+nothing states does not limit; another input that nothing states is 0 for a station, and makes
+what a control function puts out not known.
 
 A setting can be given another value for the bench (`set_setting`); the design databases are
-never written. Qt-free.
+never written. A setting the design takes from a signal ("AP0051", MSV A SIM TI) has the
+figure of that signal. Qt-free.
 """
 from __future__ import annotations
 
 import copy
+import heapq
 import math
 import os
 import threading
+from collections import deque
 from dataclasses import replace
+from functools import cached_property
 
-from core import block_info, logic_blocks as lb, logic_devices, logic_net, logic_sim
+from core import block_info, control_blocks, logic_blocks as lb, logic_devices, logic_net, logic_sim
 from core.logic_net import Block, Net
 from core.logic_table import _SOUND
 from ui.dcs_logic import def_sim, macro_def
@@ -52,7 +60,11 @@ _SETTLES = 3600.0                           # s the network is given to come to 
 _STEP = 0.5                                 # s, the bench's controller period for a station
 _MOST_STEPS = 240                           # and how many of them one jump in time is cut into
 _ROUNDS = 8                                 # times the live blocks are worked before they are let be
+_PARTS = 4                                  # steps to the shortest time of a control function on its way,
+_MOST_PARTS = 25                            # and the most a step is cut into for that: one that feeds
+                                            # back into itself would swing otherwise
 _NO_LIMIT = 1e9
+_SILENT = "40E6"                            # a block that puts nothing out: its signals stay as they are
 
 
 class _Station:
@@ -67,6 +79,7 @@ class _Station:
         self.open = {self.ins[n]: _NO_LIMIT for n in use["tran"] if n in self.ins}
         self.open.update({self.ins[n]: -_NO_LIMIT for n in use["san"] if n in self.ins})
         self.started = False
+        self.moving = True                      # False: it goes on making the same until an input moves
         self.sim.set_params_by_no(par)
 
     def step(self, block: Block, values: list, seconds: float) -> dict:
@@ -86,12 +99,14 @@ class _Station:
         sim.dt = seconds or _STEP
         if not seconds:                         # the change of the output comes once a period
             sim.inputs.pop("DLT MV", None)
+        stood = None if not seconds or sim._dt_buf else dict(sim.state)
         made = sim.step()
+        self.moving = stood is None or sim.state != stood or sim.timer_pending()
         return {signal: _tidy(made[self.outs.get(pin)]) for pin, signal in block.outs
                 if self.outs.get(pin) in made}
 
 
-def _tidy(value: float):
+def _tidy(value):
     return int(value) if value in (0.0, 1.0) else value
 
 
@@ -119,20 +134,88 @@ class _Plant:
 
     def __init__(self, folder: str, report=None):
         raw = logic_net.open_net(folder, report)
+        self.raw = raw
         self.net = _opened(raw)
         self.place = logic_sim.order(self.net)
         self._kinds: dict = {}
-        self.start = self._rest()
         # The blocks worked out here and not in the network: as the design has them.
         self.worked = [b for b in raw.blocks
-                       if block_info.how(b) in (block_info.STATION, block_info.CONVERT)]
+                       if block_info.how(b) in (block_info.STATION, block_info.CONTROL, block_info.CONVERT)]
         self.reads: dict = {}                   # signal -> which of them read it
         self.makes: dict = {}                   # signal -> which of them puts it out
+        self.taken = [self.registers(b) for b in self.worked]       # the settings each takes from a signal
         for number, block in enumerate(self.worked):
-            for _pin, signal, _inverted in block.ins:
+            for signal in {*(s for _pin, s, _neg in block.ins), *self.taken[number].values()}:
                 self.reads.setdefault(signal, []).append(number)
             for _pin, signal in block.outs:
                 self.makes[signal] = number
+        self.turn = [min((self.place[self.net.maker[s]] for _pin, s in b.outs), default=0)
+                     for b in self.worked]      # where each comes in the order of signals
+        # The network as the bench runs it: what a control function puts out is the bench's to say.
+        controls = {id(b) for b in self.worked if b.code in control_blocks.CODES}
+        self.blocks = [replace(b, code=_SILENT, ins=()) if id(b) in controls else b for b in self.net.blocks]
+        self.links: dict = {}                   # signal -> the blocks of the network that have a setting from it
+        for number, block in enumerate(self.blocks):
+            for signal in () if block.code == _SILENT else set(self.registers(block).values()):
+                self.links.setdefault(signal, []).append(number)
+        self.linked = sorted({number for numbers in self.links.values() for number in numbers})
+        self.regulators = {number for number, block in enumerate(self.worked)
+                           if block.code in block_info.STATIONS or control_blocks.is_pid(block.code)
+                           or control_blocks.can_start(block.code)}
+
+    @cached_property
+    def start(self) -> logic_sim.Rest:
+        """The state nothing moves in while nobody has said anything of the plant."""
+        return self.rest({})
+
+    def registers(self, block: Block) -> dict:
+        """{parameter number: signal} of the settings a block takes from a signal."""
+        if block.code not in lb.KINDS and block.code not in control_blocks.CODES:
+            return {}
+        db = os.path.basename(self.net.dbs[block.sheet[0]])
+        found = {no: self.net.signal(db, block.sheet[1], value) for no, value in block.par.items()
+                 if block_info.is_register(value)}
+        return {no: signal for no, signal in found.items() if signal is not None}
+
+    def fitted(self, number: int, values: list, changed: dict) -> Block:
+        """A block of the network with its settings as they are now: those the design takes
+        from a signal, then those the user has changed."""
+        block = self.blocks[number]
+        given = {no: str(values[signal]) for no, signal in self.registers(block).items() if values[signal] is not None}
+        return replace(block, par={**block.par, **given, **changed}) if given or changed else block
+
+    def ahead(self, signals, walls=()) -> dict:
+        """{signal: how many figures away}: these and the figures that are made of them, however far
+        but not through `walls`."""
+        return self._reached(signals, lambda s: [out for number in self.net.readers.get(s, ())
+                                                 for _pin, out in self.net.blocks[number].outs]
+                             + [out for number in self.reads.get(s, ()) for _pin, out in self.worked[number].outs], walls)
+
+    def behind(self, signals, walls=()) -> dict:
+        """{signal: how many figures away}: these and the figures that they are made of."""
+        def sources(signal: int) -> list:
+            here, made = self.makes.get(signal), self.net.maker.get(signal)
+            return ([s for _pin, s, _neg in self.worked[here].ins] + list(self.taken[here].values()) if here is not None else
+                    [s for _pin, s, _neg in self.net.blocks[made].ins] if made is not None else [])
+        return self._reached(signals, sources, walls)
+
+    def _reached(self, signals, steps, walls) -> dict:
+        found, waiting = dict.fromkeys(signals, 0), deque(signals)
+        while waiting:
+            here = waiting.popleft()
+            for signal in steps(here):
+                if signal not in found and not self.is_on_off(signal):
+                    found[signal] = found[here] + 1
+                    if signal not in walls:
+                        waiting.append(signal)
+        return found
+
+    def between(self, signals, toward, walls=()) -> list:
+        """The blocks worked here by which some figures act on others, not through `walls`."""
+        on_the_way = self.ahead(signals, walls).keys() & self.behind(toward, walls).keys()
+        return sorted((number for number, block in enumerate(self.worked)
+                       if any(s in on_the_way for _pin, s in block.outs)
+                       and any(s in on_the_way for _pin, s, _neg in block.ins)), key=self.turn.__getitem__)
 
     def is_on_off(self, signal: int) -> bool:
         """Whether a signal is 1 or 0 rather than a figure: by the block that makes it, and
@@ -148,6 +231,8 @@ class _Plant:
         while made is not None and seen < _MOST:
             block = net.blocks[made]
             what = lb.kind(block)
+            if block.code in control_blocks.CODES:
+                return False
             if what in _MAKES_ON_OFF:
                 return True
             if what in _MAKES_FIGURE:
@@ -173,17 +258,41 @@ class _Plant:
                     waiting += [s for _pin, s in block.outs]
         return on_off
 
-    def _rest(self) -> logic_sim.Rest:
-        net = self.net
+    def rest(self, facts: dict, unit=None) -> logic_sim.Rest:
+        """The state nothing moves in once the plant has stood so for long: {signal: value},
+        whatever the logic makes of those signals, over what a `unit` says of it. Takes 2-3 s."""
+        given, held = {**unit.given, **facts} if unit else facts, frozenset(facts) | (unit.held if unit else frozenset())
         outside = []                        # what no block works out: the plant, a screen, a dead end
-        for signal in range(len(net.keys)):
-            made = net.maker.get(signal)
-            if made is not None and lb.kind(net.blocks[made]) not in ("plant", "terminal", "opaque", "button"):
+        for signal in range(len(self.net.keys)):
+            made = self.net.maker.get(signal)
+            if made is not None and lb.kind(self.net.blocks[made]) not in ("plant", "terminal", "opaque", "button"):
                 continue
             if self.is_on_off(signal):
-                name = net.name(signal) if net.keys[signal][2][:1] != "~" else ""
+                name = self.net.name(signal) if self.net.keys[signal][2][:1] != "~" else ""
                 outside.append((signal, next((v for form, v in _SOUND if name and form.search(name)), 0)))
-        rest = logic_sim.fill(net, logic_sim.rest(net, {}), outside)
+        outside[:0] = unit.stands if unit else ()
+        rest = self._filled(self.net, given, held, outside)
+        net = copy.copy(self.net)           # once more with the settings that come from a signal
+        net.blocks = list(net.blocks)
+        for number in self.linked:
+            net.blocks[number] = self.fitted(number, rest.values, {})
+        rest = self._filled(net, given, held, outside)
+        # A few were given 0 before what they hang on was known: let them say what they are,
+        # and give what that sets going the time to end.
+        net.blocks = list(self.blocks)
+        for number in self.linked:
+            net.blocks[number] = self.fitted(number, rest.values, {})
+        run = logic_sim.Run(net, rest, self.place)
+        run.rework(signal for signal, _kept, _logic in rest.clashes)
+        run.until(_SETTLES)
+        for number in sorted(range(len(self.worked)), key=self.turn.__getitem__):
+            self._stand(number, run)
+        run.until(run.now + _SETTLES)
+        return logic_sim.Rest(run.values, held, [])
+
+    def _filled(self, net: Net, facts: dict, held, outside: list) -> logic_sim.Rest:
+        """The state nothing moves in, with what nothing states taken to stand."""
+        rest = logic_sim.fill(net, logic_sim.rest(net, facts, held), outside)
         # What is left hangs on a figure nobody gave, or goes round: an alarm or a comparison,
         # then a memory nothing has set or reset. Neither stands.
         for kinds in (("compare", "apart", "alarm"), ("latch_",)):
@@ -191,12 +300,38 @@ class _Plant:
                           if lb.kind(block).startswith(kinds) for _pin, signal in block.outs
                           if rest.values[signal] is None and self.is_on_off(signal))
             rest = logic_sim.fill(net, rest, [(signal, 0) for _place, signal in left])
-        # A few were given 0 before what they hang on was known: let them say what they are,
-        # and give what that sets going the time to end.
-        run = logic_sim.Run(net, rest, self.place)
-        run.rework(signal for signal, _kept, _logic in rest.clashes)
-        run.until(_SETTLES)
-        return logic_sim.Rest(run.values, frozenset(), [])
+        return rest
+
+    def _stand(self, number: int, run) -> None:
+        """Put out what a control function stands at while its inputs keep still, where the
+        network could not say: an integral that tracks, a PID that has nothing to put right."""
+        block = self.worked[number]
+        if block.code not in control_blocks.CODES or all(run.values[s] is not None for _pin, s in block.outs):
+            return
+        pins = lb.read(block, run.values)
+        control = control_blocks.Control(block.code, pins, None)
+        made = control.step(pins, _setting(block, {}, self.taken[number], run.values), 0.0)
+        if control.moving or control.started:
+            return
+        for signal, value in _on_wires(block, made):
+            run.at(run.now, signal, value)
+        run.until(run.now)
+
+
+def _setting(block: Block, changed: dict, registers: dict, values: list):
+    """What gives a figure of a block's settings by its number: the user's, a signal's or the design's."""
+    def figure(number: str):
+        if number in changed:
+            return lb.number(changed[number])
+        if number in registers:
+            return values[registers[number]]
+        return lb.number(block.par.get(number, ""))
+    return figure
+
+
+def _on_wires(block: Block, made: dict) -> list:
+    """[(signal, value)] of what a control function makes: {pin: value}, or {0: value} for its only one."""
+    return [(signal, _tidy(made.get(pin, made.get(0)))) for pin, signal in block.outs]
 
 
 def _key(block: Block) -> tuple:
@@ -240,30 +375,90 @@ _PLANTS: dict = {}                          # folder -> (the network it was made
 _MAKING = threading.Lock()
 
 
-class Bench:
-    """One sheet simulation: the signals as they stand, what the user holds, and the time."""
+def plant(folder: str, report=None) -> _Plant:
+    """The network of a folder as its benches share it, made once."""
+    key = os.path.normcase(os.path.abspath(folder))
+    with _MAKING:
+        raw = logic_net.open_net(folder, report)
+        held = _PLANTS.get(key)
+        if held is None or held[0] is not raw:
+            held = _PLANTS[key] = (raw, _Plant(folder, report))
+    return held[1]
 
-    def __init__(self, folder: str, report=None):
-        key = os.path.normcase(os.path.abspath(folder))
-        with _MAKING:
-            raw = logic_net.open_net(folder, report)
-            held = _PLANTS.get(key)
-            if held is None or held[0] is not raw:
-                held = _PLANTS[key] = (raw, _Plant(folder, report))
+
+class Bench:
+    """One sheet simulation: the signals as they stand, what the user holds, and the time.
+    It starts from the plant as `reset` has it, or from `facts` {signal: value} (`stand`)."""
+
+    def __init__(self, folder: str, report=None, facts: dict = None, toward=(), unit=None, by=()):
         self.folder = folder
-        self.plant = held[1]
-        self.reset()
+        self.plant = plant(folder, report)
+        if facts is None:
+            self.reset()
+        else:
+            self.stand(facts, toward, unit, by)
 
     def reset(self) -> None:
         """Every signal back to the logic, every setting as designed, the time to 0."""
+        self._from(self.plant.start)
+
+    def stand(self, facts: dict, toward=(), unit=None, by=()) -> None:
+        """Begin again from a plant that has stood with `facts` {signal: value} for long, the
+        user holding them. The stations and control functions between these and the signals
+        `toward` go from there at once; any other waits until something that moves reaches it.
+        With a `unit` (plant_model.Model) what it says stands and answers, and of the regulators
+        only those are worked that lie between `toward` and the facts or the signals moved `by` the case."""
+        start = self.plant.rest(facts, unit)
+        if unit:
+            self.quiet = self.plant.regulators - self._acted_on({*facts, *by}, unit, toward)
+            self.quiet |= {self.plant.makes[s] for s in unit.held if s in self.plant.makes}
+            start = replace(start, held=start.held | self._as_found(unit, start))
+        self._from(start, unit)
+        self.held.update(facts)
+        for signal, value in facts.items():
+            self.run.hold(signal, value, forced=True)
+        for number in self.plant.between(facts, toward):
+            if number not in self.quiet:
+                self._live(number)
+                self._due.add(number)
+        self._settle()
+        self.mark = self._seen = len(self.run.changes)
+
+    def _acted_on(self, moved: set, unit, toward) -> set:
+        """The regulators that have something to answer to: a PID what the case moves, a station
+        or an integral what the unit's load does as well. What the plant decides, no logic moves."""
         plant = self.plant
+        by_case = set(plant.between(moved, toward, unit.held))
+        return by_case | {number for number in plant.between(moved | unit.ramps.keys(), toward, unit.held)
+                          if not control_blocks.is_pid(plant.worked[number].code)}
+
+    def _as_found(self, unit, start: logic_sim.Rest) -> frozenset:
+        """What the stations that are not worked, and the blocks whose mode the unit keeps, put out."""
+        plant = self.plant
+        blocks = [plant.worked[n] for n in self.quiet if plant.worked[n].code in block_info.STATIONS]
+        blocks += [b for b in plant.raw.blocks if b.code in unit.modes]
+        return frozenset(s for b in blocks for _pin, s in b.outs if start.values[s] is not None)
+
+    def _from(self, start: logic_sim.Rest, unit=None) -> None:
+        plant = self.plant
+        if unit is None:
+            self.quiet: set = set()         # numbers of the blocks worked here that stay as they are
         self.net = copy.copy(plant.net)
-        self.net.blocks = list(plant.net.blocks)        # a changed setting replaces one of them
-        self.run = logic_sim.Run(self.net, plant.start, plant.place)
+        self.net.blocks = [*plant.blocks]               # a changed setting replaces one of them
+        for number in plant.linked:
+            self.net.blocks[number] = plant.fitted(number, start.values, {})
+        for signal in unit.ramps if unit else ():   # the network runs these itself
+            self.net.blocks[plant.net.maker[signal]] = plant.net.blocks[plant.net.maker[signal]]
+            self.quiet.add(plant.makes[signal])
+        self.run = logic_sim.Run(self.net, start, plant.place, *(
+            (unit.rules, unit.ramps, unit.lags, unit.follows) if unit else ()))
         self.held: dict = {}                # signal -> what the user holds it at
         self._was: dict = {}                # signal -> what it was when the user first clicked it
         self.changed: dict = {}             # block (its outputs) -> {parameter number: value}
-        self.live: dict = {}                # number of a block worked here -> its _Station, or None
+        self.live: dict = {}                # number of a block worked here -> what runs it
+        self._due: set = set()              # those of them an input of which has moved
+        self._going: set = set()            # control functions that go on though nothing moves
+        self._stations: set = set()         # and the stations, worked at each step while they move
         self.mark = 0                       # the changes before this one are of an earlier action
         self._seen = 0                      # and before this one have woken whom they wake
 
@@ -282,12 +477,16 @@ class Bench:
         return self.plant.is_on_off(signal)
 
     def hold(self, signal: int, value) -> None:
+        self.hold_all({signal: value})
+
+    def hold_all(self, values: dict) -> None:
+        """Hold several signals, {signal: value}, that move in the same moment."""
         self.mark = len(self.run.changes)
         self._seen = self.mark
-        self.run.let_go(signal)
-        self.held[signal] = value
-        self.run.at(self.run.now, signal, value, hold=True, forced=True)
-        self._wake((signal,))
+        for signal, value in values.items():
+            self.held[signal] = value
+            self.run.hold(signal, value, forced=True)
+        self._wake(values)
         self._settle()
 
     def let_go(self, signal: int) -> None:
@@ -295,6 +494,8 @@ class Bench:
         self._seen = self.mark
         if self.held.pop(signal, None) is not None:
             self.run.let_go(signal)
+            if self.plant.makes.get(signal) in self.live:       # what makes it here says it anew
+                self._due.add(self.plant.makes[signal])
             self._settle()
 
     def toggle(self, signal: int) -> None:
@@ -309,69 +510,138 @@ class Bench:
             self.let_go(signal)
 
     def next_due(self):
-        """The time of the next thing a timer, a pulse or a ramp has waiting; None when all stands."""
+        """The time of the next thing a timer or a pulse has waiting; None when none has."""
         due = self.run.next_due()
-        if any(station and station.sim.timer_pending() for station in self.live.values()):
+        if any(self.live[number].sim.timer_pending() for number in self._moving()):
             due = self.now + _STEP if due is None else min(due, self.now + _STEP)
         return due
+
+    def _moving(self) -> set:
+        """The stations that make something else as time passes."""
+        return {number for number in self._stations if self.live[number].moving}
+
+    @property
+    def going(self) -> int:
+        """How many control functions are on their way: integrals, filters, PIDs."""
+        return len(self._going)
 
     def advance(self, seconds: float, anew: bool = True) -> None:
         """Let time pass; with `anew` off, what it changes adds to what moved() already tells."""
         if anew:
             self.mark = len(self.run.changes)
             self._seen = self.mark
-        end = self.run.now + seconds
-        if any(self.live.values()):                     # a station goes on step by step
-            steps = min(max(math.ceil(seconds / _STEP - 1e-9), 1), _MOST_STEPS)
-            each = seconds / steps
-            for step in range(steps):
-                self.run.until(end if step == steps - 1 else self.run.now + each)
-                self._wake()
-                self._work(each)
-        else:
-            self.run.until(end)
+        run, end = self.run, self.run.now + seconds
+        longest = max(_STEP, seconds / _MOST_STEPS)
+        while end - run.now > 1e-9 and not run.stopped:
+            left = end - run.now
+            if self._moving() or self._going or self._due:          # these go on step by step
+                self._step(left / math.ceil(left / longest - 1e-9))
+                continue
+            due = run.next_due()
+            run.until(end if due is None else min(max(due, run.now), end))
+            self._settle()
+        if not run.stopped:
+            run.until(max(run.now, end) + 1e-9)     # what is due right now, but for the sums of the steps
             self._settle()
 
     # ── what is worked here ───────────────────────────────────────────────
-    def _wake(self, signals=()) -> None:
-        """Make live every block worked here that reads something that has moved."""
-        changes = self.run.changes
-        moved = [*signals, *(change.signal for change in changes[self._seen:])]
+    def _wake(self, signals=()) -> bool:
+        """Make live every block worked here that reads something that has moved, and give the
+        network the settings that have; whether there were such."""
+        changes, plant, set_anew = self.run.changes, self.plant, set()
+        before: dict = {}
+        for change in changes[self._seen:]:
+            before.setdefault(change.signal, change.old)
         self._seen = len(changes)
-        for signal in moved:
-            for number in self.plant.reads.get(signal, ()):
-                self._live(number)
+        for signal in (*signals, *before):
+            for number in plant.reads.get(signal, ()):
+                if number not in self.quiet:
+                    self._live(number, before)
+                    self._due.add(number)
+            set_anew.update(plant.links.get(signal, ()))
+        for number in set_anew:
+            self._fit(number)
+        return bool(set_anew)
 
-    def _live(self, number: int):
+    def _follow(self) -> None:
+        """Let the network answer to what has changed, no time passing."""
+        self.run.until(self.run.now)
+        while self._wake():
+            self.run.until(self.run.now)
+
+    def _live(self, number: int, before=None):
+        """What runs a block worked here; `before` has the signals just moved as they were."""
         if number not in self.live:
-            block = self.plant.worked[number]
-            station = block.code in block_info.STATIONS
-            self.live[number] = _Station(block, {**block.par, **self.changed.get(_key(block), {})}) \
-                if station else None
+            block, values, before = self.plant.worked[number], self.run.values, before or {}
+            if block.code in block_info.STATIONS:
+                self.live[number] = _Station(block, {**block.par, **self.changed.get(_key(block), {})})
+                self._stations.add(number)
+            elif block.code in control_blocks.CODES:
+                was = {signal: before.get(signal, values[signal]) for _pin, signal, _neg in block.ins}
+                self.live[number] = control_blocks.Control(block.code, lb.read(block, was),
+                                                           values[block.outs[0][1]] if block.outs else None)
+            else:
+                self.live[number] = None
         return self.live[number]
 
-    def _work(self, seconds: float) -> bool:
-        """Work every live block once and put what it makes on the wires."""
-        values, changed = self.run.values, False
-        for number, station in list(self.live.items()):
-            block = self.plant.worked[number]
-            made = station.step(block, values, seconds) if station else _converted(block, values)
-            for signal, value in made.items():
-                if signal in self.held or _same(values[signal], value):
-                    continue
-                self.run.let_go(signal)
-                self.run.at(self.run.now, signal, value, hold=True)
+    def _step(self, seconds: float) -> None:
+        """Let a step of time pass: in parts, where a control function moves faster than that."""
+        pace = min((self.live[number].pace for number in self._going), default=_STEP)
+        parts = min(max(math.ceil(_PARTS * seconds / pace), 1), _MOST_PARTS)
+        for part in range(1, parts + 1):
+            self.run.until(self.run.now + seconds / parts)
+            self._wake()
+            self._work(seconds / parts, seconds if part == parts else None)
+
+    def _work(self, part: float, whole) -> bool:
+        """Work every live block that has something to do once, in the order of signals, and put
+        what it makes on the wires; whether any made something else. Stations and PIDs put out
+        an amount for each step: they wait for the `whole` of it (None: not its end yet)."""
+        turn, changed, done = self.plant.turn, False, set()
+        now = self._due | (self._going if part else set()) | (self._moving() if whole else set())
+        queue = [(turn[number], number) for number in now]
+        heapq.heapify(queue)
+        while queue:
+            number = heapq.heappop(queue)[1]
+            runs = self.live[number]
+            if number in done or whole is None and (number in self._stations or runs and runs.whole_steps):
+                continue
+            done.add(number)
+            self._due.discard(number)
+            if self._make(number, runs, whole if number in self._stations or runs and runs.whole_steps else part):
                 changed = True
-        self.run.until(self.run.now)
-        self._wake()
+                self._follow()
+                for woken in self._due - done - now:
+                    now.add(woken)
+                    heapq.heappush(queue, (turn[woken], woken))
+        return changed
+
+    def _make(self, number: int, runs, seconds: float) -> bool:
+        """Work one of them; whether it puts out something else than before."""
+        block, values, changed = self.plant.worked[number], self.run.values, False
+        if isinstance(runs, control_blocks.Control):
+            made = runs.step(lb.read(block, values), _setting(block, self.changed.get(_key(block), {}),
+                                                              self.plant.taken[number], values), seconds)
+            (self._going.add if runs.moving else self._going.discard)(number)
+            for signal, value in _on_wires(block, made):
+                if not _same(self.run.made(signal), value):
+                    self.run.at(self.run.now, signal, value)
+                    changed = True
+            return changed
+        for signal, value in (runs.step(block, values, seconds) if runs else _converted(block, values)).items():
+            if signal in self.held or _same(values[signal], value):
+                continue
+            self.run.hold(signal, value)
+            changed = True
+        if changed:
+            self._due.add(number)               # a station may take more than one turn to settle
         return changed
 
     def _settle(self) -> None:
         """Follow an action through, no time passing."""
-        self.run.until(self.run.now)
-        self._wake()
+        self._follow()
         for _round in range(_ROUNDS):
-            if not self._work(0.0):
+            if not self._due or not self._work(0.0, 0.0):
                 break
 
     # ── a block and its settings ──────────────────────────────────────────
@@ -399,6 +669,13 @@ class Bench:
         block = self.plant.worked[number] if number is not None else None if at is None else self.net.blocks[at]
         return {} if block is None else self.changed.get(_key(block), {})
 
+    def _fit(self, at: int) -> None:
+        """Give a block of the network the settings it has now."""
+        block = self.plant.fitted(at, self.run.values, self.changed.get(_key(self.net.blocks[at]), {}))
+        if block.par != self.net.blocks[at].par:
+            self.net.blocks[at] = block
+            self.run.rework(signal for _pin, signal in block.outs)
+
     def set_setting(self, signals: tuple, code: str, parameter: str, value: str) -> bool:
         """Give a setting of a block another value on the bench; False where it cannot be."""
         if not self.can_set(signals, code):
@@ -406,59 +683,88 @@ class Bench:
         self.mark = len(self.run.changes)
         self._seen = self.mark
         number, at = self._block(signals, code)
-        if number is not None:
-            block = self.plant.worked[number]
-            self.changed.setdefault(_key(block), {})[parameter] = value
-            self._live(number).sim.set_params_by_no({parameter: value})
+        block = self.plant.worked[number] if number is not None else self.net.blocks[at]
+        self.changed.setdefault(_key(block), {})[parameter] = value
+        if number is None:
+            self._fit(at)
         else:
-            block = self.net.blocks[at]
-            self.changed.setdefault(_key(block), {})[parameter] = value
-            self.net.blocks[at] = replace(block, par={**block.par, parameter: value})
-            self.run.rework(signal for _pin, signal in block.outs)
+            runs = self._live(number)
+            if number in self._stations:
+                runs.sim.set_params_by_no({parameter: value})
+            self._due.add(number)
         self._settle()
         return True
 
     def restore(self, signals: tuple, code: str) -> None:
         """Give a block back the settings the design has."""
         number, at = self._block(signals, code)
-        if number is None and at is None:
+        block = self.plant.worked[number] if number is not None else None if at is None else self.net.blocks[at]
+        if block is None or self.changed.pop(_key(block), None) is None:
             return
         self.mark = len(self.run.changes)
         self._seen = self.mark
-        if number is not None:
-            block = self.plant.worked[number]
-            if self.changed.pop(_key(block), None) and self.live.pop(number, None):
-                self._live(number)
+        if number is None:
+            self._fit(at)
         else:
-            block = self.net.blocks[at]
-            if self.changed.pop(_key(block), None):
-                self.net.blocks[at] = self.plant.net.blocks[at]
-                self.run.rework(signal for _pin, signal in block.outs)
+            if number in self._stations:        # a station begins again with those of the design
+                del self.live[number]
+                self._live(number)
+            self._due.add(number)
         self._settle()
 
-    def station(self, signals: tuple, code: str):
-        """The names of the inputs the station of that block takes as 0 or as no limit,
-        nothing stating them; None where there is no station or it is not live."""
+    def missing(self, signals: tuple, code: str):
+        """What nothing states of the inputs and settings of a station or a control function,
+        by name; None where it is neither, or nothing has reached it."""
         number, _at = self._block(signals, code)
-        running = None if number is None else self.live.get(number)
-        if running is None:
+        runs = None if number is None else self.live.get(number)
+        if runs is None:
             return None
-        values = self.run.values
-        return tuple(running.ins.get(pin, str(pin)) for pin, signal, _inverted in
-                     self.plant.worked[number].ins if values[signal] is None)
+        if number in self._stations:
+            values = self.run.values
+            return tuple(runs.ins.get(pin, str(pin)) for pin, signal, _inverted in
+                         self.plant.worked[number].ins if values[signal] is None)
+        return tuple(block_info.called(code, where) for where in runs.missing)
 
-    def start_station(self, signals: tuple, code: str, output: float) -> bool:
-        """Have a station's output stand at a figure, to go on from there."""
+    def from_nought(self, signals: tuple, code: str) -> bool:
+        """Whether an integral set out from 0 because nothing states where its output stood."""
         number, _at = self._block(signals, code)
-        if number is None or code not in block_info.STATIONS:
+        return number is not None and getattr(self.live.get(number), "started", False)
+
+    def start_at(self, signals: tuple, code: str, output: float) -> bool:
+        """Have the output of a station or an integral stand at a figure, to go on from there."""
+        number, _at = self._block(signals, code)
+        if number is None:
             return False
         self.mark = len(self.run.changes)
         self._seen = self.mark
-        running = self._live(number)
-        self._work(0.0)
-        running.sim.warm_start(output)
+        runs = self._live(number)
+        if number in self._stations:
+            self._make(number, runs, 0.0)
+            runs.sim.warm_start(output)
+        elif control_blocks.can_start(code):
+            runs.start(output)
+        else:
+            return False
+        self._due.add(number)
         self._settle()
         return True
+
+    def positions(self) -> list:
+        """[(the signal a station is told the position by, the signal of the output it gives its
+        drive)] of those that are at work here."""
+        out = []
+        for number in sorted(self._stations):
+            block, runs = self.plant.worked[number], self.live[number]
+            told = next((s for pin, s, _inverted in block.ins if runs.ins.get(pin) == "POS"), None)
+            given = next((s for pin, s in block.outs if runs.outs.get(pin) == "MV"), None)
+            if told is not None and given is not None:
+                out.append((told, given))
+        return out
+
+    def register(self, db: str, address: str):
+        """(name, figure) of a signal a setting of that controller is taken from."""
+        signal = self.signal(db, 0, address)
+        return ("", None) if signal is None else (self.plant.net.name(signal), self.run.values[signal])
 
     def moved(self) -> list:
         """[(signal, what it was, what it is)] of what the last action changed, in the order it

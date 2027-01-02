@@ -4,12 +4,13 @@ For the card a click on a block opens (ui/block_card.py): the manual's descripti
 each of its settings means, its limits, and the shape of what it does where it has one (a
 function generator's curve, a timer's wave).
 
-The names of the settings come from the tables the logic is worked out with
-(core/logic_blocks.py), so that the card says what the simulation does. The ranges and
+The names of the settings and the pins are the manuals' own (dcs_words/block_names.txt); those
+of timers, comparisons and alarms say what the simulation does with them, from the tables it
+works with (core/logic_blocks.py). The ranges and
 defaults are the vendor's (DEF/SR21E/macro_param.csv, read by
 ui/dcs_logic/block_params.py). The descriptions are copied from the two macro manuals
 (ui/dcs_logic/macro_manual.json, manual_index.json, module_docs.json). All of those are
-the vendor's and are not in git: without them the card shows what it can. Qt-free.
+the vendor's, and DEF/ is not in git: without it the card shows what it can. Qt-free.
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ import unicodedata
 from functools import lru_cache
 from typing import NamedTuple
 
-from core import logic_blocks as lb, logic_devices
+import paths
+from core import control_blocks, logic_blocks as lb, logic_devices
 from core.logic_net import Block
 from ui.dcs_logic import block_params, dbreader, def_sim, macro_def, sheet_render, signal_graph
 
@@ -29,6 +31,7 @@ _DATA = os.path.dirname(def_sim.__file__)
 
 # What the simulation makes of a block (ui/block_card.py says it in so many words).
 WORKED = "worked"           # by the rules of core/logic_blocks.py
+CONTROL = "control"         # an integral, a filter, a PID: in time, by core/control_blocks.py
 STATION = "station"         # an operator station, by the vendor's instruction body
 CONVERT = "convert"         # a register turned into signals or back (core/sheet_sim.py)
 OPENED = "opened"           # a device block, replaced by what is inside it
@@ -48,6 +51,10 @@ TO_BITS, FROM_BITS, ROUND = "40B6", "40B7", "1020"
 CONVERTERS = frozenset((TO_BITS, FROM_BITS, ROUND))
 
 
+# A setting the design takes from a signal of the same controller: it holds the register's address.
+_REGISTER = re.compile(r"[A-Z]{2}\d{4}")
+
+
 class Setting(NamedTuple):
     number: str             # the parameter's number in the design database
     name: str               # what it means; "" where no paper says
@@ -56,6 +63,7 @@ class Setting(NamedTuple):
     low: str
     high: str
     figure: bool            # a number, which a simulation can be given another of
+    register: bool          # the value is the address of the signal that gives the figure
 
 
 class Pin(NamedTuple):
@@ -87,6 +95,21 @@ def _json(name: str) -> dict:
 
 
 @lru_cache(maxsize=None)
+def _manual_names() -> dict:
+    """{(code, "set" or "pin"): {number: name}}"""
+    out: dict = {}
+    path = paths.block_names()
+    if path is None:
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            head, *entries = [part.strip() for part in line.split(" | ")]
+            if entries and not head.startswith("#"):
+                out[tuple(head.split())] = {int(no): name for no, name in (e.split(" ", 1) for e in entries)}
+    return out
+
+
+@lru_cache(maxsize=None)
 def _catalog() -> dict:
     return {str(m.get("code", "")).upper(): m for m in _json("macro_catalog.json").get("macros", ())}
 
@@ -104,7 +127,11 @@ def _said(code: str) -> str:
     parts = []
     text = (_json("macro_manual.json").get("by_code", {}).get(code, {}).get("explain")
             or _json("manual_index.json").get("codes", {}).get(code, {}).get("explain") or "")
-    if text:
+    if code in control_blocks.CODES:            # its formula comes off the page in pieces: control_blocks.rule has it
+        text = text.replace("(Example)", "")
+        text = text[text.find("NOTE"):] if text.startswith("SW") and "NOTE" in text else \
+            "" if text.startswith("SW") else text
+    if text.strip():
         parts.append(text.strip())
     card = _json("module_docs.json").get(code)
     if isinstance(card, dict):
@@ -113,16 +140,13 @@ def _said(code: str) -> str:
 
 
 def _names(code: str) -> dict:
-    """{parameter number: what it means}, by what the simulation does with it."""
+    """{parameter number: what it means}"""
     out: dict = {}
     card = _json("module_docs.json").get(code)
     for entry in card.get("params", ()) if isinstance(card, dict) else ():
         if entry.get("label"):
             out[str(entry.get("no"))] = entry["label"]
-    if code in STATIONS:
-        out.update({"1": "KKS tag", "2": "Description"})
-        out.update({str(no): name for no, name in block_params.param_names(code).items()})
-        return out
+    out.update({str(no): name for no, name in _manual_names().get((code, "set"), {}).items()})
     kind = lb.KINDS.get(code, "")
     if code in lb.TIMERS and code not in lb._TIME_ON_PIN and code != lb._ONE_CYCLE:
         what = {"on_delay": "On delay", "off_delay": "Off delay"}.get(kind, "Pulse length")
@@ -151,29 +175,6 @@ def _names(code: str) -> dict:
         for pin, (side, _where, wait, band) in lb._VARIABLE[code][1].items():
             level = made.get(pin) or ("High" if side == "high" else "Low") + f" (pin {pin})"
             out.update({str(wait): f"{level} delay, s", str(band): f"{level} dead band"})
-    if code in lb._LIMITS:
-        out[lb._LIMITS[code][1]] = "Limit"
-    if code in lb._RAMPS and not lb._RAMPS[code][3]:
-        up, down = lb._RAMPS[code][2]
-        out.update({str(up): "Rate up, per s", str(down): "Rate down, per s"})
-    if code in lb._LAGS:
-        _source, high, low, time = lb._LAGS[code]
-        if isinstance(time, str) and time != "cycles":
-            out[time] = "Time constant, s"
-        elif time == "cycles":
-            out.update({"2": "Control periods", "3": "Samples"})
-        if isinstance(high, str):
-            out.update({high: "High limit", low: "Low limit"})
-    if code == lb._DEAD_TIME:
-        out.update({"2": "Control periods", "3": "Samples"})
-    if lb._CHANGES.get(code):
-        out[lb._CHANGES[code]] = "Time constant, s"
-    if code in lb._INTEGRALS and isinstance(lb._INTEGRALS[code][0], str):
-        high, low = lb._INTEGRALS[code]
-        out.update({high: "High limit", low: "Low limit"})
-    if code in lb._SCALED:
-        out[lb._SCALED[code][0]] = {"406A": "Gain", "4034": "Exponent", "4066": "Least size let through"}.get(
-            code, "Gain")
     if code in lb._CURVES:
         count, first = lb._CURVES[code]
         if isinstance(count, str):
@@ -182,6 +183,24 @@ def _names(code: str) -> dict:
             out.setdefault(str(first + 2 * i), f"X{i + 1}")
             out.setdefault(str(first + 1 + 2 * i), f"Y{i + 1}")
     return out
+
+
+def is_register(value: str) -> bool:
+    """Whether a setting is no figure but the address of the signal that gives it."""
+    return _REGISTER.fullmatch(value.strip()) is not None
+
+
+def called(code: str, where, out: bool = False) -> str:
+    """The name of a setting (its number as text) or of a pin, one of the outputs with `out`."""
+    if isinstance(where, str):
+        return _names(code).get(where, f"setting {where}")
+    return _pin_name(code, where, out) or f"pin {where}"
+
+
+def _pin_name(code: str, number: int, out: bool) -> str:
+    """What the manuals call a pin, else the vendor's own file; "" where nobody does."""
+    return (_manual_names().get((code, "pin"), {}).get(number)
+            or macro_def.pins_of(code).get("out" if out else "in", {}).get(number, ""))
 
 
 def settings(code: str, par: dict) -> tuple:
@@ -207,8 +226,9 @@ def settings(code: str, par: dict) -> tuple:
         bounds = (lb.number(low), lb.number(high))
         if all(limit is not None and abs(limit) >= _ENDLESS for limit in bounds):
             low = high = ""
+        register = not text and is_register(value)
         out.append(Setting(str(number), name, value, default, low, high,
-                           not text and lb.number(value or default) is not None))
+                           register or not text and lb.number(value or default) is not None, register))
     return tuple(out)
 
 
@@ -217,6 +237,8 @@ def how(block: Block) -> str:
         return STATION
     if block.code in CONVERTERS:
         return CONVERT
+    if block.code in control_blocks.CODES:
+        return CONTROL
     if logic_devices.opens(block):
         return OPENED
     return UNKNOWN if lb.kind(block) == "opaque" else WORKED
@@ -251,12 +273,10 @@ def pins(db: str, block: int, code: str, symbol: str) -> tuple:
                                 "WHERE BLOCK_ID = ? ORDER BY PINNO", (block,)))
     spec = (sheet_render._macro_pins() or {}).get(symbol)
     spec = spec if isinstance(spec, dict) else {}
-    named = macro_def.pins_of(code)
     out = []
     for at, (number, net, sign) in enumerate(rows):
         made = signal_graph._pin_out(spec, number, at, len(rows))
-        name = named.get("out" if made else "in", {}).get(number, "")
-        out.append(Pin(number, name, made, dbreader._clean(net), dbreader._clean(sign) == "1"))
+        out.append(Pin(number, _pin_name(code, number, made), made, dbreader._clean(net), dbreader._clean(sign) == "1"))
     return tuple(out)
 
 
