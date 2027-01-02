@@ -6,6 +6,7 @@ Brain's agent writes the line from what the user said, logic_run.py runs it, and
 window takes the same line to show the sheets as the run left them.
 
     "load = 660 net; mills = A,B,D,E; hold = on; at 0 u.target = 264 net; watch FW FLOW DMD"
+    "recorded = 2023-10-12 07:30; at 10 CEP A = tripped; watch CONDR HTWL LVL"
     "LP HTR 4 LVL = 0; GEN MW(%) = 90; at 10 LP HTR 4 LVL = 50 over 20; watch LP HTR 4 LCV MV; run 120"
 
     <thing> = <value>                       so before it, and for long
@@ -16,12 +17,15 @@ window takes the same line to show the sheets as the run left them.
     devices stay                            no motor or valve does what the logic tells it
     load, mills, feed pumps, hold, pes ...  the unit in service at a load (core/unit_case.py): its
     at <s> <step of the unit> [= <value>]   pumps, mills and load then do what the logic asks of them
+    recorded = <date> <time>                the unit as the plant recorded it at that moment, by the plant's
+                                            clock (core/recorded_state.py), in the place of both of these
     run <s>                                 how long it is followed
 
 A thing is named as in core/logic_ask.py: a signal, a measurement, a KKS tag, an address, or
 a device that is stopped, tripped, running, opened or closed. What nothing states is 0 when it
 is on or off; a figure is not known, and `needs` names those a watched signal hangs on. With the
-unit in service nothing that trips it stands, and its big machines run. Qt-free.
+unit in service nothing that trips it stands, and its big machines run; what was recorded stands
+as recorded. Qt-free.
 """
 from __future__ import annotations
 
@@ -32,7 +36,8 @@ from collections import Counter
 from dataclasses import replace
 from typing import NamedTuple
 
-from core import block_info, logic_blocks as lb, mills, plant_model, sheet_sim, unit_case
+from core import (block_info, logic_blocks as lb, mills, plant_history, plant_model, recorded_state, sheet_sim,
+                  unit_case)
 from core.logic_gates import Effect
 from core.logic_lookup import Device
 from core.logic_net import Block
@@ -43,9 +48,11 @@ _AFTER_UNIT = 600.0                     # the same with the unit in service
 _AFTER_LOAD = 7200.0                    # and once its load or its mills move: each waits for the other
 _RAMP = 120                             # moves a figure takes on its way, at most
 _PIECE = 0.5                            # s: how soon a device answers
+_SHUT, _WIDE, _CLOSE = 0.0, 100.0, 5.0  # %: how far a control valve goes, and how near its output it stands where it obeys
 _INSTANT = 1e-3                         # s let go by for what is due at this very moment
 _PATIENCE = 150.0                       # s a run may take to work out
 _KEPT = 240                             # points of a curve
+_AGAIN = 60.0                           # s within which what comes again is the same event
 _EVENTS, _FIGURES, _NEEDS = 50, 12, 12  # lines told
 _NOTED = 8
 _PLAIN = 8                              # of the lines told those of a unit's run that move no device and not the unit
@@ -56,6 +63,9 @@ _SELECTS = "SELECT"                     # a choice, though as much hangs on it a
 _LEFT_OUT = re.compile(r" \(left out, of the same name: .*\)$")
 _NEAR = 4                               # blocks gone back through from a contact to the plant's own
 _BACK = 400                             # signals gone back through for what is missing
+_RECORDED = "recorded"
+_STANDS = ("The plant stands as it was recorded, %s. What is said below of how it stands before the first step holds "
+           "only for what was not recorded")
 _TO_A_DEVICE = ("start_cmd", "stop_cmd", "open_cmd", "close_cmd")
 _VALUE = re.compile(r"(?P<value>\S+)(?: +over +(?P<over>[\d.]+))?(?: +for +(?P<lasts>[\d.]+))?")
 _NAMED = re.compile(r"(?P<word>start|set|watch|run|devices) +(?P<rest>.+)")
@@ -90,6 +100,7 @@ class Case(NamedTuple):
     obey: bool
     run: float
     unit: mills.State | None = None     # the unit in service; None: nothing is said of it
+    recorded: float | None = None       # the moment of the record it starts from, seconds since 1970, GMT
 
 
 class Track(NamedTuple):
@@ -137,14 +148,19 @@ def parse(text: str) -> Case:
 
 
 def _parsed(text: str) -> Case:
-    before, starts, settings, steps, watch, obey, run, unit = [], [], [], [], [], True, 0.0, {}
+    before, starts, settings, steps, watch, obey, run, unit, recorded = [], [], [], [], [], True, 0.0, {}, None
     for part in filter(None, (" ".join(p.split()) for p in text.split(";"))):
         at, named = _AT.fullmatch(part), _NAMED.fullmatch(part)
         if at:
             steps.append(_step(_number(at["at"], part), at["rest"]))
         elif not named:
             thing, value = _sides(part)
-            if thing.lower() in unit_case.WORDS:
+            if thing.lower() == _RECORDED:
+                try:
+                    recorded = plant_history.moment(value)
+                except ValueError:
+                    raise CaseError('"%s": write the moment as "recorded = 2023-10-12 07:30"' % part) from None
+            elif thing.lower() in unit_case.WORDS:
                 unit[thing.lower()] = value
             else:
                 before.append((thing, value))
@@ -168,23 +184,33 @@ def _parsed(text: str) -> Case:
     steps.sort(key=lambda step: step.at)
     last = max((step.at + step.over + step.lasts for step in steps), default=0.0)
     acts = [step.act for step in steps if step.act]
-    plant = unit_case.state(unit) if unit or acts else None
-    wrong = unit_case.problem(plant, acts) if plant else ""
-    if wrong:
-        raise CaseError(wrong)
-    run = run or last + (_AFTER if plant is None else _AFTER_LOAD if any(map(unit_case.takes_long, acts)) else _AFTER_UNIT)
+    if recorded is not None and (before or unit):
+        raise CaseError('the record says how the plant stood: leave out "%s", or have it happen, "at 0 ..."' % (
+            before[0][0] if before else next(iter(unit))))
+    plant = unit_case.state(unit) if unit or acts and recorded is None else None
+    _check(plant, acts)
+    run = run or last + (_AFTER if plant is None and recorded is None else _AFTER_LOAD if any(map(unit_case.takes_long, acts)) else _AFTER_UNIT)
     if not steps and not settings and not starts:
         raise CaseError('nothing happens in it: give a step, "at 10 <signal> = <value>"')
     if len(steps) > MOST_STEPS or len(watch) > MOST_WATCHED:
         raise CaseError("at most %d steps and %d signals to watch" % (MOST_STEPS, MOST_WATCHED))
     if not last <= run <= LONGEST:
         raise CaseError("the run has to last from its last step, %g s, to %g s at most" % (last, LONGEST))
-    return Case(tuple(before), tuple(starts), tuple(settings), tuple(steps), tuple(watch), obey, run, plant)
+    return Case(tuple(before), tuple(starts), tuple(settings), tuple(steps), tuple(watch), obey, run, plant,
+                recorded)
+
+
+def _check(unit: mills.State | None, acts: list) -> None:
+    """Refuse steps that make no sense with the unit so."""
+    wrong = unit_case.problem(unit, acts) if unit else ""
+    if wrong:
+        raise CaseError(wrong)
 
 
 def write(case: Case) -> str:
     """The same line again, whole."""
-    parts = unit_case.written(case.unit) if case.unit else []
+    parts = ["%s = %s" % (_RECORDED, plant_history.clock(case.recorded))] if case.recorded is not None else \
+        unit_case.written(case.unit) if case.unit else []
     parts += ["%s = %s" % one for one in case.before]
     parts += ["start %s = %g" % one for one in case.starts]
     parts += ["set %s %s = %g" % one for one in case.settings]
@@ -197,7 +223,8 @@ def write(case: Case) -> str:
 
 def said(case: Case) -> tuple:
     """(what stood before, what was done) in words."""
-    before = [unit_case.words(case.unit)] if case.unit else []
+    before = [as_recorded(case.recorded, case.unit)] if case.recorded is not None else \
+        [unit_case.words(case.unit)] if case.unit else []
     before += ["%s %s" % (name, value if _is_state(value) else "= " + value) for name, value in case.before]
     before += ["%s set out from %g" % one for one in case.starts]
     done = ["setting %s of %s = %g" % (s.number, s.signal, s.value) for s in case.settings]
@@ -206,6 +233,11 @@ def said(case: Case) -> tuple:
                                   " over %g s" % s.over if s.over else "", " for %g s" % s.lasts if s.lasts else "")
              for s in case.steps]
     return ", ".join(before), "; ".join(done)
+
+
+def as_recorded(when: float, unit: mills.State | None) -> str:
+    """Such a start in words."""
+    return "as recorded %s" % plant_history.clock(when) + (" (%s)" % unit_case.words(unit) if unit else "")
 
 
 def _is_state(value: str) -> bool:
@@ -330,6 +362,9 @@ def play(folder: str, case: Case, ask, report=None, until: float = None) -> Play
         facts.update(come)
         taken.append(said_so)
     unit = _unit(names, plant, case.unit) if case.unit else None
+    if case.recorded is not None:
+        state, unit = _recorded(names, plant, case.recorded, [step.act for step in case.steps if step.act])
+        case = case._replace(unit=state)
     steps = []
     for step in case.steps:
         if step.act:
@@ -350,7 +385,7 @@ def play(folder: str, case: Case, ask, report=None, until: float = None) -> Play
     bench.run.changes.clear()
     bench.mark = bench._seen = 0
     first, at_work = list(bench.run.values), set(bench.live)
-    standing = _standing(case.unit, unit, first) if unit else []
+    standing = _standing(case.unit, unit, first) if case.unit else []
     until = run.through(case.run if until is None else min(until, case.run))
     curves = _curves(bench, first)
     shown = list(dict.fromkeys([*watched, *led]))
@@ -363,7 +398,7 @@ def play(folder: str, case: Case, ask, report=None, until: float = None) -> Play
                   _others(bench, names, curves, first, until, {*shown, *run.moved_by_hand}),
                   *_events(bench, names, {*watched, *led, *run.moved_by_hand}, at_work,
                            plant_model.told(bench.run, unit.watches, first) if unit else []), needs,
-                  tuple(standing + run.notes + (unit.remarks(bench.run) if unit else [])
+                  tuple(standing + run.notes + (unit.remarks(bench.run) if case.unit else [])
                         + _notes(bench, plant, names, watched, started) + run.followed()),
                   until, *((unit.assumed, unit.limits) if unit else ((), ())), bench)
 
@@ -381,6 +416,29 @@ def _unit(names: _Names, plant, state: mills.State):
             stands += [(names.here(s), value) for s, value in table.contacts(device, "running").items()
                        if names.here(s) is not None]
     return replace(mills.model(plant.net, state), stands=tuple(stands))
+
+
+def _recorded(names: _Names, plant, when: float, acts: list = ()) -> tuple:
+    """(mills.State or None, the plant_model.Model) of the plant as it was recorded. Where the unit is none
+    that core/mills.py describes, nothing but the logic answers, and no step of it can be taken."""
+    try:
+        found = recorded_state.at(plant, when)
+    except LookupError as exc:
+        raise CaseError(str(exc)) from None
+    state, why_not = recorded_state.unit(plant, found)
+    if state is None and acts:
+        raise CaseError("%s: at that moment %s" % (unit_case.said(acts[0]), why_not))
+    _check(state, acts)
+    unit = recorded_state.model(found, _unit(names, plant, state) if state else None)
+    left = () if state else ("No pump, mill or load answers to the logic: at that moment %s" % why_not,)
+    return state, replace(unit, assumed=(_STANDS % plant_history.clock(when), *left, *unit.assumed))
+
+
+def stood(folder: str, when: float, ask) -> tuple:
+    """(a bench that stands as the plant was recorded, that in words)."""
+    plant = sheet_sim.plant(folder)
+    state, unit = _recorded(_Names(ask, plant), plant, when)
+    return sheet_sim.Bench(folder, facts={}, unit=unit), as_recorded(when, state)
 
 
 def _standing(state: mills.State, unit, first: list) -> list:
@@ -472,16 +530,22 @@ class _Run:
         bench.advance(0.0, anew=False)
 
     def drives(self) -> None:
-        """Have each control valve whose position nothing states stand where its station puts it."""
+        """Have each control valve stand where its station puts it: one whose position nothing states, and
+        one that was recorded where its station had it, once that gives something else."""
         if not self.case.obey:
             return
         bench, moved = self.bench, {}
         for told, given in bench.positions():
-            if told not in self._follow and bench.value(told) is None and told not in bench.held:
+            stands, output, before = bench.value(told), bench.value(given), bench.run.start.values[given]
+            if output is None:
+                continue
+            if told not in self._follow and told not in bench.held and (
+                    stands is None or before is not None and abs(stands - _travel(before)) <= _CLOSE):
                 self._follow[told] = given
                 self.moved_by_hand.add(told)
-            if self._follow.get(told) == given and bench.value(given) not in (None, bench.value(told)):
-                moved[told] = bench.value(given)
+            if self._follow.get(told) == given and _travel(output) != stands and (
+                    stands is None or told in bench.held or output != before):
+                moved[told] = _travel(output)
         if moved:
             bench.hold_all(moved)
 
@@ -526,6 +590,11 @@ class _Run:
                 return True
             level = {s for at in level if at in net.maker for _pin, s, _neg in net.blocks[net.maker[at]].ins}
         return False
+
+
+def _travel(output: float) -> float:
+    """Where a control valve stands on an output, which goes a little beyond both its ends."""
+    return min(max(output, _SHUT), _WIDE)
 
 
 def _maker(bench, plant, signal: int, wanted) -> int | None:
@@ -647,8 +716,9 @@ def _events(bench, names: _Names, but: set, at_work: set, told: list) -> tuple:
     """([Event], how many more) of what went on or off and has a name: first what the unit's
     model has words for (`told`), then what moves a device or the whole unit, then the rest by
     time, of which a change of load turns hundreds. What a station says of itself the first time
-    something reaches it (`at_work`: those at work before) is no event."""
-    found, seen, events, makes = [], set(), names.table.events(), bench.plant.makes
+    something reaches it (`at_work`: those at work before) is no event. One that comes again
+    within `_AGAIN` is told where it came first, with how often."""
+    found, seen, again, said, events, makes = [], set(), {}, {}, names.table.events(), bench.plant.makes
     waking = {s for s, number in makes.items()
               if number not in at_work and bench.plant.worked[number].code in block_info.STATIONS}
     worded = {one.index for one in told}
@@ -667,11 +737,18 @@ def _events(bench, names: _Names, but: set, at_work: set, told: list) -> tuple:
         if there is None or not name or (name, round(change.at, 1)) in seen:
             continue                            # a command that ends as it is obeyed is told once
         seen.add((name, round(change.at, 1)))
+        place, times, last = again.get((name, change.new), (0, 0, -_AGAIN))
+        if change.at - last < _AGAIN:
+            again[name, change.new] = place, times + 1, change.at
+            found[place] = (*found[place][:3], found[place][3]._replace(text="%s, %d times until %.4g s%s" % (
+                said[place][0], times + 1, change.at, said[place][1])))
+            continue
+        again[name, change.new] = len(found), 1, change.at
         acts, weight = names.words.acts(there, change.new)
         weight = -1 if change.new and there in events else weight
-        found.append((weight, change.at, len(found), Event(
-            change.at, "%s = %d%s" % (name, change.new, " [%s]" % ", ".join(acts) if acts else ""),
-            *names.place(change.signal))))
+        said[len(found)] = "%s = %d" % (name, change.new), " [%s]" % ", ".join(acts) if acts else ""
+        found.append((weight, change.at, len(found), Event(change.at, "".join(said[len(found)]),
+                                                           *names.place(change.signal))))
     found.sort(key=lambda one: one[:3])
     kept = found[:_EVENTS]
     if told:
@@ -734,13 +811,14 @@ def _notes(bench, plant, names: _Names, watched: list, started: set) -> list:
         block = plant.worked[number]
         signals = tuple(s for _pin, s in block.outs)
         name = next(filter(None, map(names.name, signals)), "") or names.place(signals[0])[0]
-        station = block.code in block_info.STATIONS
-        if number not in started and (station or bench.from_nought(signals, block.code)):
+        if number not in started and bench.from_nought(signals, block.code):
             notes.append('%s set out from 0: nothing says where it stood. "start %s = <figure>" does' % (
                 name, names.plant.net.ref(signals[0])))
-        if station:
-            notes.append("The station of %s is in automatic" % name + "".join(
-                "; taken as 0 or as no limit: " + ", ".join(left) for left in (bench.missing(signals, block.code),) if left))
+        if block.code in block_info.STATIONS:
+            left = bench.missing(signals, block.code)
+            said = [] if bench.found(number) else ["is in automatic"]
+            said += ["takes as 0 or as no limit: " + ", ".join(left)] if left else []
+            notes += ["The station of %s %s" % (name, "; ".join(said))] if said else []
     return notes
 
 

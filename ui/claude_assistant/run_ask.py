@@ -20,9 +20,10 @@ import re
 
 import paths
 from core import bench_case as bc
-from core import mills
+from core import mills, plant_history
 
 LINK_SCHEME = "run:"                            # the number of a run; "+" and that of the one compared with it
+_PERIODS = 12                                   # of the history told to the agent
 _APART = 2                                      # things two cases compared may differ in
 _NUMBER = re.compile(r'"run": "([0-9a-f]{12})"')
 
@@ -51,6 +52,29 @@ def _unit_steps() -> str:
             rows.append((action.key + takes + (" [for <s>]" if action.lasting else ""), f"{action.group}: {action.text}"))
     wide = max(len(step) for step, _text in rows) + 2
     return "\n".join(f"    {step:<{wide}}{text}" for step, text in rows)
+
+
+def _recorded() -> str:
+    """How a case starts from what the plant recorded; "" while nothing is loaded."""
+    there = plant_history.periods(paths.PLANT_HISTORY)
+    if not there:
+        return ""
+    rows = "\n".join(f"    Unit {p.plant}: {plant_history.clock(p.begins)} to {plant_history.clock(p.ends)}" for p in there[:_PERIODS])
+    return f"""
+THE PLANT AS IT WAS RECORDED. In the place of `load`, `mills` and every other <thing> = <value> of before, a
+case may take the state of the whole unit at a moment of its history, by the plant's own clock:
+
+  "recorded = {plant_history.clock(there[0].begins + (there[0].ends - there[0].begins) // 2)}; at 10 CEP A = tripped; watch CONDR HTWL LVL"
+
+  Loaded, and nothing else can be taken:
+{rows}
+  Use it when the user speaks of a day, a time, an event or "the real data", or asks what would have
+  happened then. Otherwise take `load`, and do not choose a moment for them unasked. What is to differ
+  from the record is a step, "at 0 <signal> = <value>". Every measurement, mode, valve position and
+  controller output that is recorded stands as it did; the steps of the unit are taken as above, where the
+  unit was one in service. Say in the answer which moment it starts from, and that what follows is worked out
+  by the logic and is not what the plant recorded after it.
+"""
 
 
 def prompt_block(dcs_folder: str, worked_out: bool) -> str:
@@ -115,7 +139,7 @@ whatever the system; leave it out for one loop or one valve by itself.
   T-BFP B takes the steps of T-BFP A (b.trip), mills B to E those of mill A (pb.start).
   Of these pumps and mills take these steps, not "MBFP = stopped": only then does the motor run down,
   the valve travel and the sequence take its time.
-
+{_recorded()}
 WRITING THE CASE IS YOUR WORK
 - Take what the user said and do not send them to a list of questions. Where their words can be read
   two ways, run both. Ask only when no case can be written.

@@ -52,6 +52,7 @@ _NUMBERS = {**dict.fromkeys(_TEMPS, (80.0, 40.0)), _INLET: (230.0, 40.0), _AIR: 
             "BN?301-05": (_SET_POINT, _SET_POINT)}
 _STOP_FEED, _COOL = 26.0, (70.0, 120.0)          # what a stop brings feeder and temperatures to
 _START_FEED = 30.0                    # t/h of a mill being started
+_FEEDS, _LEAST = 5.0, 200.0           # t/h from which a mill is in service, MW from which the unit is
 _OPEN = 80.0                          # % of an air register in service
 
 # Contacts and states: in service, stopped.
@@ -95,7 +96,7 @@ _MASTERS = {"HA003O-31": 1, "HA002J-31": 1, "HA173B-18": 1, "HA012L-31": 1, "HA0
             "HA105A-03": 0, "HA001K-11": 0.0, "HA001I-11": 0.0,
             # The turbine controller is and stays in the mode that takes the unit control's demand.
             "21 EHC MC.db|563|01": 1, "21 EHC MC.db|139|06": 1, "21 EHC MC.db|139|02": 0, "21 EHC MC.db|139|03": 0}
-_STATIONS = ("820D", "820E", "8207", "8226")       # control stations, and the steps of the plant's own sequence (PAS)
+STATIONS = ("820D", "820E", "8207", "8226")       # control stations, and the steps of the plant's own sequence (PAS)
 _CAUSES = {"01": "outlet temperature at 110 °C or more for 5 s", "02": "lube oil pressure low for 3 s",
            "03": "all burner dampers shut", "04": "coal feeder stopped for 3 s", "05": "coal gate shut for 60 s",
            "12": "primary air flow low", "14": "inlet damper shut", "16": "both primary air fans stopped",
@@ -194,6 +195,21 @@ def facts(net, state: State) -> dict:
         out.update(_mill_facts(net, mill, mill in state.mills))
     out[at(_COAL)] = _coal(net, state.load)
     return out
+
+
+def found(net, values) -> State:
+    """The unit as known `values` have it. ModelError where it is not one that this model describes:
+    in service under the unit control, with mills and feed pumps on."""
+    at = _Plant(net)
+    demand, standing = values[at(_DEMAND)], values[at(feed_pumps._MFT)]
+    if standing == 1:
+        raise feed_pumps.ModelError("an MFT stands")
+    mills = "".join(mill for mill in LETTERS if values[_Plant(net, mill)(_MOTOR[0])] == 1
+                    and (values[_Plant(net, mill)(_FEED)] or 0.0) > _FEEDS)
+    pumps = feed_pumps.found(at, values)
+    if demand is None or demand < _LEAST or len(mills) < 2 or not any(pumps[key] for key in "abm"):
+        raise feed_pumps.ModelError("the unit is not in service at a load")
+    return State(load=demand, mills=mills, hold=values[at("HA104C-24")] != 0, pes=values[at("BN546-02")] != 0, **pumps)
 
 
 def _coal(net, load: float) -> float:
@@ -493,5 +509,5 @@ def model(net, state: State) -> pm.Model:
     return pm.Model(facts(net, state), frozenset(_held(net, state)), _rules(net, state), _watches(net), shows,
                     _assumed(state), _LIMITS, remarks(at, state),
                     ramps={at(_MWD0): _STEP, at(_DEMAND): _STEP}, lags={at(_BEFORE): _AGO},
-                    modes=frozenset(_STATIONS),
+                    modes=frozenset(STATIONS),
                     follows={at(_DEMAND): tuple((at(s), 1.0) for s in _FOLLOW), at(_COAL_PROGRAM): ((at(_COAL), 1.0),)})

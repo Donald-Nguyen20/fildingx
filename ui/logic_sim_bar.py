@@ -3,25 +3,29 @@
 The row of controls under the window's heading while "Simulate" is on, and what the sheet
 is to show of it: every wire's value, set by a click. What works it out is
 core/sheet_sim.py; one bench goes with the window from sheet to sheet, so that what is set
-on one is seen on all.
+on one is seen on all. It starts from a plant nobody has said anything of, or from a moment
+of what the plant recorded (`StartWindow`; core/recorded_state.py).
 """
 from __future__ import annotations
 
 from typing import NamedTuple
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import QDateTime, QTimer, Signal
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QInputDialog, QMenu, QToolTip, QWidget
+from PySide6.QtWidgets import QComboBox, QDateTimeEdit, QInputDialog, QMenu, QToolTip, QWidget
 
 import logic_query
-from core import bench_case, sheet_sim
+import paths
+from core import bench_case, plant_history, recorded_state, sheet_sim
 from core.workers import Job
-from ui import kit
+from ui import history_window, kit
 
 _TICK_MS = 500              # while time runs: half a second of it every half second
 _LISTED = 30                # signals a menu offers
 _HINT = ("Click a value or a wire to set it. What nothing states is taken as 0; "
          "a figure stays unknown until you type it.")
+_RECORDED = "recorded"      # in the place of a case: it starts from that moment
+_CLOCK = "yyyy-MM-dd HH:mm:ss"
 
 
 class State(NamedTuple):
@@ -39,6 +43,56 @@ def shown(value) -> str:
     return "%.5g" % value
 
 
+class StartWindow(kit.Window):
+    """Where the simulation is to start from: a moment of what was recorded of that unit, or nothing."""
+    picked = Signal(object)                 # seconds since 1970, GMT; None: nothing is stated
+
+    def __init__(self, unit: str, when: float | None, parent=None):
+        super().__init__("Start the simulation from", parent, large=False)
+        self.period = QComboBox(minimumWidth=380)
+        for period in plant_history.periods(paths.PLANT_HISTORY):
+            if period.plant == unit:
+                self.period.addItem(history_window.said(period), period)
+        self.when = QDateTimeEdit(displayFormat="dd MMM yyyy  HH:mm:ss")
+        self.period.currentIndexChanged.connect(lambda _i: self._fit())
+        there = self.period.count() > 0
+        self.col.addWidget(kit.label(
+            "The plant as it was recorded: measurements, modes, valve positions and controller outputs stand as they did "
+            "at that moment, and the logic goes on from there." if there else
+            f"Nothing recorded of Unit {unit} is loaded. Add its DSH files in Tools, Load Data.", "2", wrap=True))
+        for widget in (self.period, self.when):
+            widget.setVisible(there)
+            self.col.addWidget(widget)
+        start = kit.button("Start there", "clock", self._start, "Takes some seconds", "primary")
+        start.setEnabled(there)
+        self.col.addLayout(kit.line(None, kit.button("Nothing stated", "", lambda: self._pick(None),
+                                                     "As before: every contact 0, every figure unknown"), start))
+        self._fit()
+        for i in range(self.period.count() if when is not None else 0):
+            if self.period.itemData(i).begins <= when <= self.period.itemData(i).ends:
+                self.period.setCurrentIndex(i)
+                self.when.setDateTime(_shown_at(when))
+
+    def _fit(self) -> None:
+        """Let only a moment of the period be taken; its middle to begin with."""
+        period = self.period.currentData()
+        if period is not None:
+            self.when.setDateTimeRange(_shown_at(period.begins), _shown_at(period.ends))
+            self.when.setDateTime(_shown_at((period.begins + period.ends) // 2))
+
+    def _start(self) -> None:
+        self._pick(plant_history.moment(self.when.dateTime().toString(_CLOCK)))
+
+    def _pick(self, when) -> None:
+        self.accept()
+        self.picked.emit(when)
+
+
+def _shown_at(when: float) -> QDateTime:
+    """A moment as the plant's clock shows it."""
+    return QDateTime.fromString(f"{plant_history.clock(when)}:00"[:19], _CLOCK)
+
+
 class SimBar(QWidget):
     redraw = Signal()                       # what the sheet shows has changed
     go = Signal(str, int, str, str)         # a sheet is asked for: database, sheet, net, name
@@ -47,7 +101,8 @@ class SimBar(QWidget):
         super().__init__(parent)
         self.bench: sheet_sim.Bench | None = None
         self._folder = ""                   # the folder asked for last
-        self._case = ("", None)             # and the case, with the time it is run to
+        self._case = ("", None)             # and the case, with the time it is run to or the moment it starts from
+        self._stands = ""                   # how the plant stood before the first step, where that was recorded
         self._names: dict = {}              # signal -> name: each is read from the databases once
         self._changes: list = []            # the named signals the last action moved
         self._play = kit.button("Run time", "play", self._run_or_stop,
@@ -57,11 +112,13 @@ class SimBar(QWidget):
         self._step = kit.button("+10 s", "", lambda: self._pass(10.0), "Let 10 seconds go by")
         self._reset = kit.button("Reset", "refresh-cw", self._start_over,
                                  "Give every signal back to the logic, time to 0")
+        self._from = kit.button("Start from…", "clock", self._ask_start,
+                                "Start from the plant as it was recorded at a moment (Tools, Load Data)")
         self._set = kit.button("Set by you", "", self._list_held, "What you hold; pick one to go to it")
         self._moved = kit.button("Changed", "", self._list_moved,
                                  "What the last action changed, on any sheet; pick one to go to it")
         self._status = kit.label(ink="3", wrap=True)
-        self.setLayout(kit.line(self._play, self._next, self._step, self._reset, self._set, self._moved,
+        self.setLayout(kit.line(self._play, self._next, self._step, self._reset, self._from, self._set, self._moved,
                                 (self._status, 1)))
         self._clock = QTimer(self)
         self._clock.setInterval(_TICK_MS)
@@ -75,14 +132,31 @@ class SimBar(QWidget):
             if self.bench is not None:
                 self.after()
             return                          # or it is being made
-        self._begin(folder, ("", None), "Preparing the simulation of the whole plant…", lambda: sheet_sim.Bench(folder))
+        self._begin(folder, ("", None), "Preparing the simulation of the whole plant…",
+                    lambda: (sheet_sim.Bench(folder), ""))
+
+    def _ask_start(self) -> None:
+        """Have the user say what it is to start from."""
+        folder, now = self._folder, self._case[1] if self._case[0] == _RECORDED else None
+
+        def begin(when) -> None:
+            if when is None:
+                self._folder = ""
+                self.open(folder)
+                return
+            self._begin(folder, (_RECORDED, when), f"Standing the plant as it was {plant_history.clock(when)}…",
+                        lambda: bench_case.stood(folder, when, logic_query._ask(folder)))
+
+        window = StartWindow(recorded_state.whose(self.bench.plant), now, self)
+        window.picked.connect(begin)
+        window.open()
 
     def play(self, folder: str, line: str, until: float) -> None:
         """Show the plant as a case (core/bench_case.py) leaves it at that time."""
         def work():
             bench = bench_case.play(folder, bench_case.parse(line), logic_query._ask(folder), until=until).bench
             _ = bench.plant.start           # what Reset goes back to: seconds of work, done here
-            return bench
+            return bench, ""
 
         self._begin(folder, (line, until), f"Running the case up to {until:.4g} s…", work)
 
@@ -93,14 +167,14 @@ class SimBar(QWidget):
         self._status.setText(said)
         Job.begin((folder, case), work, self._ready)
 
-    def _ready(self, asked: tuple, bench, failed: str) -> None:
+    def _ready(self, asked: tuple, made, failed: str) -> None:
         if asked != (self._folder, self._case):
             return                          # something else was asked for since
         if failed:
             self._folder = ""
             self._status.setText(f"The simulation could not be made: {failed}")
             return
-        self.bench = bench
+        self.bench, self._stands = made
         self._enable()
         self.after()
 
@@ -109,7 +183,7 @@ class SimBar(QWidget):
         self._play.setChecked(False)
 
     def _enable(self) -> None:
-        for button in (self._play, self._next, self._step, self._reset, self._set, self._moved):
+        for button in (self._play, self._next, self._step, self._reset, self._from, self._set, self._moved):
             button.setEnabled(self.bench is not None)
 
     # ── what the sheet shows ──────────────────────────────────────────────
@@ -249,7 +323,9 @@ class SimBar(QWidget):
             said.append(f"{bench.going} control function{'s' if bench.going > 1 else ''} on the way")
         if bench.run.stopped:
             said.append(bench.run.stopped)
-        if not bench.held and not bench.now:
+        if self._stands:
+            said.append(self._stands)
+        elif not bench.held and not bench.now:
             said.append(_HINT)
         self._status.setText("  ·  ".join(said))
 

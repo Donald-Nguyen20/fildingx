@@ -100,6 +100,7 @@ B = Turbine("T-BFP B", "TM834-03", "TM834-04", "TM834-01", "TM834-02", ("DI3540"
 # The DCS does not compare the speed itself: two monitors in the turbine's panel do and
 # send it a contact. At what speed is from the commissioning test (6.4.10 and 6.4.11).
 _OVERSPEED = (6300.0, 6420.0)
+_SLOWEST = 2900.0                     # rpm of a T-BFP that feeds the boiler
 _TEST = "VP1-C-L2-F-XA-00007, p. 17"
 
 # M-BFP. Its control block (TM925, SWGR-L) is a macro the simulator does not open:
@@ -195,6 +196,17 @@ def _unit_facts(state: State) -> dict:
 def facts(state: State) -> dict:
     return {**_turbine_facts(A, state.a, state.speed), **_turbine_facts(B, state.b, state.speed),
             **_motor_facts(state.m, state.speed), **_unit_facts(state)}
+
+
+def found(at, values) -> dict:
+    """{field of State: value} as known `values` have the pumps."""
+    runs, speeds = {}, []
+    for key, turbine in (("a", A), ("b", B)):
+        speed = max((values[at(s)] or 0.0 for s in turbine.speeds), default=0.0)
+        runs[key] = speed >= _SLOWEST and values[at(turbine.contacts[0])] != 0
+        speeds += [speed] * runs[key]
+    runs["m"] = any(values[at(running)] == 1 for running, _stopped in _M_MOTORS)
+    return {**runs, **({"speed": sum(speeds) / len(speeds)} if speeds else {})}
 
 
 def _held(state: State) -> tuple:

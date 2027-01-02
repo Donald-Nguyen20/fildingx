@@ -21,8 +21,10 @@ import sqlite3
 import struct
 import zlib
 from array import array
+from bisect import bisect_right
 from collections import Counter
 from contextlib import closing
+from datetime import datetime, timezone
 from typing import NamedTuple
 
 PLANT_CLOCK = 7 * 3600              # seconds the plant's clock is ahead of GMT
@@ -203,6 +205,40 @@ def samples(db: str, period: Period, signal: int) -> tuple:
                 values.append(value)
     hold(period.ends + PLANT_CLOCK)
     return times, values
+
+
+def state(db: str, plant: str, when: float) -> list:
+    """[(name, controller, value)] of all that was recorded of a unit, as it stood at a moment (seconds
+    since 1970, GMT): of each signal the last record until then, but for those the station called bad.
+    LookupError where no hour that is loaded holds the moment."""
+    if not os.path.isfile(db):
+        raise LookupError("no history of the plant is loaded (Tools, Load Data)")
+    with closing(_open(db)) as con:
+        hour = con.execute("SELECT id, begins FROM hour WHERE plant = ? AND begins <= ? AND ends >= ? "
+                           "ORDER BY begins DESC", (plant, when, when)).fetchone()
+        if hour is None:
+            there = ["%s to %s" % (clock(p.begins), clock(p.ends)) for p in periods(db) if p.plant == plant]
+            raise LookupError("%s is in no hour loaded of Unit %s; loaded: %s" % (
+                clock(when), plant, ", ".join(there) or "nothing"))
+        out, until = [], (when - hour[1]) * 1000
+        for name, cpu, data in con.execute("SELECT name, cpu, data FROM sample JOIN signal ON signal.id = sample.signal "
+                                           "WHERE hour = ?", (hour[0],)):
+            offsets, values = _unpacked(data)
+            value = values[max(bisect_right(offsets, until) - 1, 0)]
+            if value == value:
+                out.append((name, cpu, value))
+    return out
+
+
+def clock(when: float) -> str:
+    """A moment by the plant's clock: "2023-10-12 07:30"."""
+    there = datetime.fromtimestamp(when + PLANT_CLOCK, timezone.utc)
+    return there.strftime("%Y-%m-%d %H:%M:%S" if there.second else "%Y-%m-%d %H:%M")
+
+
+def moment(text: str) -> float:
+    """The moment such a text says; ValueError where it says none."""
+    return datetime.fromisoformat(text.strip()).replace(tzinfo=timezone.utc).timestamp() - PLANT_CLOCK
 
 
 def _drop(con: sqlite3.Connection, hours) -> None:

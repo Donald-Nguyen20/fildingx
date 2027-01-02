@@ -95,6 +95,8 @@ class Model:
     follows: dict = field(default_factory=dict)      # and what the plant does about a demand
     stands: tuple = ()               # ((signal, value), …) where nothing else says
     modes: frozenset = frozenset()   # codes of the blocks whose outputs stay as they are found
+    found: frozenset = frozenset()   # those of `given` that were recorded: they stand so at the start, whatever
+                                     # the logic makes of them, and are the logic's to move from then on
 
 
 class Told(NamedTuple):

@@ -30,7 +30,7 @@ def _words(text: str) -> str:
     return " ".join(re.sub(r"[^A-Z0-9]+", " ", text.upper()).split())
 
 
-def _said(period: plant_history.Period) -> str:
+def said(period: plant_history.Period) -> str:
     a, b = (datetime.fromtimestamp(t + plant_history.PLANT_CLOCK, timezone.utc) for t in (period.begins, period.ends))
     end = f"{b:%H:%M}" if a.date() == b.date() else f"{b:%d %b %H:%M}"
     return f"Unit {period.plant or '?'}   {a:%d %b %Y %H:%M} – {end}   ({trend_signals.how_long(period.ends - period.begins)})"
@@ -141,7 +141,7 @@ class HistoryWindow(kit.Window):
     def _remove(self) -> None:
         period = self.period.currentData()
         if period is None or QMessageBox.question(
-                self, "Remove", f"Take this period out of the app?\n\n{_said(period)}\n\n"
+                self, "Remove", f"Take this period out of the app?\n\n{said(period)}\n\n"
                                 "It can be loaded again from its DSH files.") != QMessageBox.Yes:
             return
         self.period.setEnabled(False)
@@ -164,7 +164,7 @@ class HistoryWindow(kit.Window):
         self.period.blockSignals(True)
         self.period.clear()
         for period in found:
-            self.period.addItem(_said(period), period)
+            self.period.addItem(said(period), period)
         if was is not None:
             self.period.setCurrentIndex(next((i for i, p in enumerate(found) if set(p.hours) & set(was.hours)), 0 if found else -1))
         self.period.blockSignals(False)

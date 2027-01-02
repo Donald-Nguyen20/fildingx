@@ -325,6 +325,8 @@ class HelpDialog(kit.Window):
           <li><i>From 660 to 264 MW net with mills A, B, D, E: the difference between Hold on and off?</i></li>
           <li><i>PAF A trips at 660 MW, what follows?</i> or <i>can we run all three feed pumps at 600 MW?</i></li>
           <li><i>The level of LP heater 4 rises 50 mm in 10 s, what does its control valve do? And with IR 350?</i></li>
+          <li><i>As the unit stood at 07:30 on 12 October 2023, what if mill A had tripped?</i> Its history has to be
+              loaded first (<b>Tools, Load Data</b>)</li>
         </ul>
         <p>The case is run on the whole DCS logic, its PIDs, timers and sequences included, and drawn under the
         answer; two ways compared are drawn over each other. <b>Open run</b> gives the chart, the events with their
@@ -620,6 +622,10 @@ del install.cmd</pre>
         reaches it: it starts in automatic and adds <b>DLT MV</b> to its output each half second. Integrals, lags,
         lead/lags, derivatives, rate limiters and PIDs move as time runs. No valve or motor answers a command,
         and no measurement follows one: set them yourself.</p>
+        <p><b>Start from…</b> has the simulation begin with the plant as it was recorded at a moment you choose, once
+        its history is loaded (<b>Tools, Load Data</b>). Measurements, modes, valve positions and controller outputs
+        then stand as they did, and <b>Reset</b> goes back to that moment. What was not recorded is worked out by the
+        logic, and what follows is the logic's answer, not what the plant did next.</p>
         <p><b>Click a block</b> to see what it does as the manual describes it, its settings with their defaults
         and ranges, the curve of a function generator or the wave of a timer, and its pins. With
         <b>Simulate</b> on, the pins show their values, double-clicking a setting tries another value
@@ -746,7 +752,8 @@ del install.cmd</pre>
               app, about 14 MB an hour, and the files are not needed any more. Choose a period, find signals by name or
               KKS tag and tick up to 12 of them: they are drawn with their alarm and trip levels, as in Trend Data. Times
               are the plant's; those in the file names are GMT, seven hours behind. <i>Steady</i> marks a signal that did
-              not change</td></tr>
+              not change. A supposed case in <b>Ask</b>, and <b>Simulate</b> on a logic sheet, can start from any
+              moment of it</td></tr>
         </table>
 
         <h3>Add-ons</h3>
