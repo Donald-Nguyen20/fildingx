@@ -600,6 +600,20 @@ del install.cmd</pre>
         sheet goes to the sheet it comes from or goes to, as on the printed sheet (a menu asks which when there are
         several); <b>Alt+Left</b> and <b>Alt+Right</b> go back and forth, and a right-click on a row shows its signal
         on the cards. <b>Ctrl + wheel</b> zooms, and the sheet moves when you drag it.</p>
+        <p><b>Simulate</b> shows a value on every wire: green is 1, grey 0, dashed amber not known, violet a
+        figure. Click a value or a wire to turn it over, click again to give it back to the logic; click a figure
+        to type one; right-click for the choices. What you set is followed through all the controllers, and stays
+        as you go from sheet to sheet: <b>Changed</b> lists what the last click moved anywhere. <b>Run time</b>,
+        <b>Next timer</b> and <b>+10 s</b> let the timers run; <b>Reset</b> starts over. Inputs that nothing
+        states are taken as 0 and a figure stays unknown until you type it, so this is a bench for trying the
+        logic, not the state of the plant. An operator station (MV, SV) is worked out once something you do
+        reaches it: it starts in automatic and adds <b>DLT MV</b> to its output each half second. PIDs are not
+        worked out, and no valve or motor answers a command: set its contacts yourself.</p>
+        <p><b>Click a block</b> to see what it does as the manual describes it, its settings with their defaults
+        and ranges, the curve of a function generator or the wave of a timer, and its pins. With
+        <b>Simulate</b> on, the pins show their values, double-clicking a setting tries another value
+        (<b>As designed</b> takes it back), and a station's output can be started at a figure. The design
+        databases are never changed.</p>
 
         <h3>Equipment by its name</h3>
         <p>Words that are the name of equipment, in English, in Vietnamese or as the DCS abbreviates it

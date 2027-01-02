@@ -15,13 +15,16 @@ header is ours. Keeping the sources untouched means a fix upstream can be
 re-copied rather than re-merged.
 
 What was deliberately left behind: the Qt UI, the sheet renderer's symbol
-geometry, the simulators, and importer.py -- which is why this __init__ does not
+geometry, the sheet simulators, and importer.py -- which is why this __init__ does not
 mirror the original's. importer.py reads DEF text and PDFs and pulls in PyMuPDF
 and pdfplumber to do it; nothing in a logic lookup needs either, and importing
 it here would make this package fail to load wherever those are absent.
 The symbol drawings (symbol_shapes.json) were copied here later, on their own,
 for the logic sheet window (ui/logic_sheet.py), which draws a sheet in its own
-code; nothing in this package reads them.
+code; nothing in this package reads them. So were, on 2027-01-02, the modules
+that run an operator station by the vendor's instruction body: def_sim,
+macro_def, def_root (which finds DEF/SR21E beside ui/) and block_params, all as
+they are but for two imports of def_sim made relative.
 
 Entry points, in the order a lookup normally uses them:
 

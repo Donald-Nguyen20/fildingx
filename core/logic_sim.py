@@ -145,6 +145,19 @@ def rest(net, facts: dict, held=(), since: Rest = None) -> Rest:
     return Rest(work.values, frozenset(held), work.clashes)
 
 
+def fill(net, since: Rest, defaults) -> Rest:
+    """`since` with what it leaves unknown given a value to stand at, [(signal, value)], one
+    signal at a time in the order given: what follows from one is worked out before the next is
+    given, so that no default stands against the logic."""
+    work = _Settle(net, {}, ())
+    work.values = since.values.copy()
+    for signal, value in defaults:
+        if work.values[signal] is None:
+            work.put(signal, value)
+            work.run()
+    return Rest(work.values, frozenset(), since.clashes + work.clashes)
+
+
 def order(net) -> list:
     """For each block its place in the flow of signals: a block comes after those it
     reads, except round a loop. Working them out in this order is what keeps one
@@ -308,6 +321,22 @@ class Run:
         back, unless something else has sent it somewhere meanwhile. Sent the same way by
         several, it goes back when the last of them ends, and stays if one of them stays."""
         self._push(when, -1, ("move", valve, to, -1, text, lasts))
+
+    def let_go(self, signal: int) -> None:
+        """Give a held signal back to the logic, now; `until` then works out what follows."""
+        for _forced, turn, _value in self._takes.get(signal, ()):
+            self._free(signal, turn, "")
+
+    def rework(self, signals) -> None:
+        """Have the blocks that make `signals` worked out again, now: for values that were
+        given and do not go with what the logic makes of their inputs."""
+        for signal in signals:
+            if signal in self.net.maker:
+                self._ask(self.net.maker[signal])
+
+    def next_due(self):
+        """The time of the next thing waiting to happen; None when nothing is."""
+        return self._queue[0][0] if self._queue else None
 
     def made(self, signal: int):
         """What the logic and the plant make of a signal, held or not."""

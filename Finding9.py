@@ -42,6 +42,7 @@ pyinstaller --noconfirm --clean --onedir --windowed --name "Finding9.7.4" "Findi
   --hidden-import=pytesseract --hidden-import=PIL `
   --add-data "DATABRAIN.md;." `
   --add-data "ui/dcs_logic/*.json;ui/dcs_logic" `
+  --add-data "DEF;DEF" `
   --add-data "dcs_words;dcs_words"
 
   # Nuitka: double-click build_nuitka.bat (asks CPU or GPU, then the name), or:

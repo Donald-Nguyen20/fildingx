@@ -17,6 +17,10 @@ joins the logic table and those cards stand on, so a signal another controller
 sends is followed by its address or its wire, never by its name alone. The sheet's own
 cross references stand in while that answer is on its way. The arrows go back and forth.
 
+"Simulate" shows a value on every wire and lets the user set any of them, across the sheets
+of all the controllers (ui/logic_sim_bar.py, core/sheet_sim.py). A click on a block opens
+what it does, its settings and its pins (ui/block_card.py).
+
 A sheet is read off the UI thread (ui/dcs_logic/sheet_render.py keeps one database's maps
 at a time, so one sheet at a time), then drawn here. Where its rows lead is found after it
 shows; the first time that takes some seconds, while the engine reads what the controllers
@@ -34,12 +38,14 @@ from typing import NamedTuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QImage,
-                           QKeySequence, QPainter, QPainterPath, QPen, QShortcut)
+                           QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen, QShortcut)
 from PySide6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView, QMenu, QToolTip
 
 import paths
 from ui import kit
+from ui.block_card import BlockCard, Shows
 from ui.dcs_logic import dbreader, sheet_render
+from ui.logic_sim_bar import SimBar, shown
 
 # The layout of T_Designer_Lite's sheets, so that a sheet looks the same in both.
 SC = 8.0                    # pixels to a unit of the design database
@@ -56,6 +62,13 @@ _TEXT = QColor("#223047")
 _SYMBOL = QColor("#3B6FE0")
 _MARK = QColor("#EA580C")   # the signal looked at
 _MARK_FILL = QColor("#FFEDD5")
+_ON = QColor("#16A34A")     # simulated: a wire at 1
+_OFF = QColor("#94A3B8")    # at 0
+_UNKNOWN = QColor("#D97706")
+_FIGURE = QColor("#4F46E5") # one that carries a figure
+# A value's tag on the sheet: (text, fill), by what it says.
+_TAGS = {1: (QColor("#FFFFFF"), _ON), 0: (QColor("#475569"), QColor("#E2E8F0")),
+         None: (QColor("#92400E"), QColor("#FEF3C7")), "figure": (QColor("#3730A3"), QColor("#E0E7FF"))}
 _WHITE = QColor("#FFFFFF")
 _FONT = "Segoe UI"
 _NOT_TIP = "NOT: the value is inverted at this pin, so 1 AND 1 can give 0"
@@ -256,6 +269,10 @@ class _Scene(QGraphicsScene):
         self.focus = QRectF()                   # where the mark is to be seen
         self.maker = QRectF()                   # the block that makes the marked signal
         self.side = ""                          # the edge column it is marked in, "L" or "R"
+        self.blocks: list = []                  # [(QRectF, block)]
+        self.taps: list = []                    # [(QRectF, net)] of the simulated values
+        self._paths: list = []                  # [(QPainterPath, net)] of the simulated wires
+        self._states: dict = {}                 # {net: State} while simulating
         self._ymax, self._right = 0.0, 0.0
         self._row, self._marked = QRectF(), QRectF()
 
@@ -268,11 +285,23 @@ class _Scene(QGraphicsScene):
     def row_at(self, at: QPointF):
         return next((row for rect, row in self.rows if rect.contains(at)), None)
 
-    def draw(self, read: Read, mark: str, leads: dict, names: dict) -> None:
+    def block_at(self, at: QPointF):
+        return next((block for rect, block in self.blocks if rect.contains(at)), None)
+
+    def value_at(self, at: QPointF):
+        """The net whose simulated value is at that point, else None."""
+        return next((net for rect, net in self.taps if rect.contains(at)), None)
+
+    def wire_at(self, at: QPointF):
+        return next((net for path, net in self._paths if path.contains(at)), None)
+
+    def draw(self, read: Read, mark: str, leads: dict, names: dict, states: dict = None) -> None:
         """Draw the sheet, `mark` marked; the rows in `leads` ({row: [Target]}) are links,
-        and `names` ({row: name}) names the rows the sheet leaves unnamed."""
+        and `names` ({row: name}) names the rows the sheet leaves unnamed. With `states`
+        ({net: State}, a simulation) the wires show their values."""
         self.clear()
         self.rows, self.side = [], ""
+        self.blocks, self.taps, self._paths, self._states = [], [], [], states or {}
         self.maker, self._row, self._marked = QRectF(), QRectF(), QRectF()
         sh = read.sheet
         self._ymax, self._right = sh.ymax, MARGIN_L + sh.xmax * SC + 30
@@ -281,6 +310,8 @@ class _Scene(QGraphicsScene):
         self._terminals(sh, names, mark, leads)
         self._texts(sh)
         self._frame(sh)
+        if states:
+            self._values(sh)
         page = self.itemsBoundingRect().adjusted(-30, -30, 30, 30)
         paper = self.addRect(page, QPen(_GRID, 1), QBrush(_WHITE))
         paper.setZValue(-10)
@@ -325,7 +356,15 @@ class _Scene(QGraphicsScene):
     def _wires(self, sh, mark: str) -> None:
         for wire in sh.wires:
             here = bool(mark) and wire.signalid == mark
+            state = self._states.get(wire.signalid)
             pen = QPen(_MARK, 3.4) if here else QPen(_WIRE, 1.1)
+            if state is not None:
+                if not state.on_off:
+                    pen = QPen(_FIGURE, 1.6)
+                elif state.value is None:
+                    pen = QPen(_UNKNOWN, 1.4, Qt.PenStyle.DashLine)
+                else:
+                    pen = QPen(_ON, 2.8) if state.value == 1 else QPen(_OFF, 1.4)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             for line in wire.polylines:
@@ -334,8 +373,16 @@ class _Scene(QGraphicsScene):
                 path = QPainterPath(QPointF(self.sx(line[0][0]), self.sy(line[0][1])))
                 for x, y in line[1:]:
                     path.lineTo(self.sx(x), self.sy(y))
+                if here and state is not None:          # the mark shows round its value
+                    glow = QColor(_MARK)
+                    glow.setAlpha(90)
+                    self.addPath(path, QPen(glow, 8)).setZValue(-2.5)
                 item = self.addPath(path, pen)
                 item.setZValue(-1.5 if here else -2)
+                if state is not None:
+                    stroke = QPainterPathStroker()
+                    stroke.setWidth(9)
+                    self._paths.append((stroke.createStroke(path), wire.signalid))
                 if here:
                     self._marked = self._marked.united(item.sceneBoundingRect())
             if wire.signalid[:1] == "a" and wire.polylines:     # a net of the sheet's own: its name on it
@@ -344,6 +391,38 @@ class _Scene(QGraphicsScene):
                 label = self.addText(wire.signalid, QFont(_FONT, 10))
                 label.setDefaultTextColor(_MARK if here else _LINK)
                 label.setPos(self.sx(x) - 6, self.sy(y) - 16)
+
+    # the simulated values: where a block puts a signal out, and where a row hands one over
+    def _values(self, sh) -> None:
+        for block in sh.blocks:
+            for pin in block.pins:
+                if len(pin) > 5 and pin[2] and pin[5] in self._states:
+                    self._value(pin[5], self.sx(pin[0]) + 2, self.sy(pin[1]) - 8)
+        for term in sh.terms:
+            if term.lid in self._states:
+                x = MARGIN_L + 3 if term.side == "L" else self._right - 3
+                self._value(term.lid, x, self.sy(term.y) - 8, leftwards=term.side != "L")
+
+    def _value(self, net: str, x: float, y: float, leftwards: bool = False) -> None:
+        state = self._states[net]
+        ink, fill = _TAGS["figure" if not state.on_off and state.value is not None else
+                          None if state.value is None else int(state.value == 1)]
+        font = QFont(_FONT)
+        font.setPixelSize(11)
+        font.setBold(True)
+        words = shown(state.value)
+        width = max(15, QFontMetrics(font).horizontalAdvance(words) + 8)
+        rect = QRectF(x - width if leftwards else x, y, width, 16)
+        box = self.addRect(rect, QPen(_MARK, 2.4) if state.held else QPen(fill.darker(115), 1), QBrush(fill))
+        box.setZValue(9)
+        box.setToolTip(state.tip)
+        text = self.addText(words, font)
+        text.setDefaultTextColor(ink)
+        text.setPos(rect.center().x() - text.boundingRect().width() / 2,
+                    rect.center().y() - text.boundingRect().height() / 2)
+        text.setZValue(10)
+        text.setToolTip(state.tip)
+        self.taps.append((rect, net))
 
     # blocks: by their symbol, else as a box with their name
     def _blocks(self, sh, inverted: dict, mark: str) -> None:
@@ -356,6 +435,12 @@ class _Scene(QGraphicsScene):
             self._inverted(block, inverted.get(block.bid, ()), spec, ring=drawn)
             if mark:
                 self._mark_block(block, mark)
+            if block.box:
+                xl, yb, xr, yt = block.box
+                rect = QRectF(self.sx(xl), self.sy(yt), (xr - xl) * SC, (yt - yb) * SC)
+            else:
+                rect = QRectF(self.sx(block.x), self.sy(block.y), 9 * SC, 6 * SC)
+            self.blocks.append((rect, block))
 
     def _symbol(self, b, shape) -> bool:
         """Draw a block by its symbol; False when there is none, or no box to put it in."""
@@ -477,7 +562,8 @@ class _Scene(QGraphicsScene):
         cover = self.addRect(rect, QPen(Qt.PenStyle.NoPen), QBrush(Qt.BrushStyle.NoBrush))
         cover.setZValue(7)
         said = f"{b.name} ({b.code})" if b.name and b.name != b.code else (b.code or b.sym)
-        cover.setToolTip("\n".join(filter(None, (said, "  ".join(filter(None, (b.tag, b.tdes)))))))
+        cover.setToolTip("\n".join(filter(None, (said, "  ".join(filter(None, (b.tag, b.tdes))),
+                                                 "Click for what it does and its settings"))))
 
     def _inverted(self, b, pins, spec: dict, ring: bool) -> None:
         """A NOT on a pin: a ring just outside a block drawn by its symbol, a hollow dot on
@@ -727,6 +813,7 @@ class LogicSheetWindow(kit.Window):
         self._laid_out = True
         self._note_for = ""                     # what the note line says: "", "wait", "mark", "failed"
 
+        self._block: BlockCard | None = None    # the card of a block, once one was asked for
         self._scene = _Scene(self)
         self._view = _View()
         self._view.setScene(self._scene)
@@ -739,13 +826,23 @@ class LogicSheetWindow(kit.Window):
         self._title = kit.label("", "title")
         self._note = kit.label(wrap=True)
         self._note.hide()
+        self._btn_sim = kit.button("Simulate", "zap", self._simulate,
+                                   "Show a value on every wire, and set any of them", checkable=True)
+        self._sim = SimBar()
+        self._sim.hide()
+        self._sim.redraw.connect(self._redraw)
+        self._sim.go.connect(lambda db, sheet, net, name: self._go(Place(db, sheet, (net,), name)))
+
         lay = self.col
         lay.setContentsMargins(12, 10, 12, 12)
         lay.setSpacing(8)
         lay.addLayout(kit.line(
             self._btn_back, self._btn_ahead, (self._title, 1),
-            kit.label("Click a row at an edge to go to its sheet  ·  Ctrl + wheel to zoom", "3"),
+            kit.label("Click a block for what it does, a row at an edge for its sheet  ·  Ctrl + wheel "
+                      "to zoom", "3"),
+            self._btn_sim,
             kit.button("Fit", "expand", self._fit, "The whole sheet in the window (Ctrl+0)")))
+        lay.addWidget(self._sim)
         lay.addWidget(self._note)
         lay.addWidget(self._view, 1)
 
@@ -789,7 +886,10 @@ class LogicSheetWindow(kit.Window):
         if failed:
             self._failed(failed)
             return
-        self._folder, _dbs, self._cpu_paths, place = answer
+        folder, _dbs, self._cpu_paths, place = answer
+        if self._btn_sim.isChecked() and folder != self._folder:
+            self._sim.open(folder)
+        self._folder = folder
         self._go(place, *self._want)
 
     def _go(self, place: Place, record: bool = True, bring_up: bool = False) -> None:
@@ -852,7 +952,7 @@ class LogicSheetWindow(kit.Window):
         cached = self._lead_cache.get(key)
         self._found = cached is not None
         self._leads, self._names = cached if cached is not None else (read.own, {})
-        self._scene.draw(read, self._mark, self._leads, self._names)
+        self._draw()
         self._lay_out()
         self._name_sheet()
         if self._mark or not place.nets:
@@ -884,9 +984,47 @@ class LogicSheetWindow(kit.Window):
             self._tell("")
         self._leads, self._names = answer
         self._found = True
+        self._redraw()
+
+    def _draw(self) -> None:
+        states = None
+        if self._btn_sim.isChecked():
+            place = self._place
+            states = self._sim.states(self._folder, place.db, place.sheet, _nets(self._read.sheet))
+        self._scene.draw(self._read, self._mark, self._leads, self._names, states)
+
+    def _redraw(self) -> None:
+        """Draw the sheet shown again, where it is in view."""
+        if self._read is None:
+            return
         centre = self._view.mapToScene(self._view.viewport().rect().center())
-        self._scene.draw(self._read, self._mark, self._leads, self._names)
+        self._draw()
         self._view.centerOn(centre)
+        self._refresh_block()
+
+    def _simulate(self) -> None:
+        on = self._btn_sim.isChecked()
+        self._sim.setVisible(on)
+        if not on:
+            self._sim.stop()
+            self._redraw()
+        elif self._folder:
+            self._sim.open(self._folder)
+
+    def _refresh_block(self) -> None:
+        if self._block is not None and self._block.isVisible():
+            self._block.refresh()
+
+    def _open_block(self, block) -> None:
+        place, read = self._place, self._read
+        if self._block is None:
+            self._block = BlockCard(self._sim, self._btn_sim.isChecked, self)
+        names = {term.lid: term.linename or self._names.get(row, "")
+                 for row, term in enumerate(read.sheet.terms) if term.lid}
+        self._block.show_block(Shows(
+            place.db, place.sheet, block.bid, block.code, block.sym,
+            {str(number): value for number, value in block.parammap.items()},
+            f"{read.label}  {read.sheet.title}".strip(), "  ".join(filter(None, (block.tag, block.tdes))), names))
 
     def _here(self) -> Place:
         """Where the window is, with what is marked there."""
@@ -920,7 +1058,9 @@ class LogicSheetWindow(kit.Window):
     # ── a click ───────────────────────────────────────────────────────────
     def _point(self, at: QPointF) -> None:
         row = self._scene.row_at(at)
-        self._view.viewport().setCursor(Qt.CursorShape.PointingHandCursor if row in self._leads
+        live = self._scene.value_at(at) is not None or row is None and (
+            self._scene.block_at(at) is not None or self._scene.wire_at(at) is not None)
+        self._view.viewport().setCursor(Qt.CursorShape.PointingHandCursor if row in self._leads or live
                                         else Qt.CursorShape.ArrowCursor)
 
     def _on_click(self, at: QPointF, right: bool) -> None:
@@ -929,6 +1069,16 @@ class LogicSheetWindow(kit.Window):
         if not right and time.monotonic() - self._shown_at < QApplication.doubleClickInterval() / 1000:
             return                              # the second press of the double-click that opened it
         row = self._scene.row_at(at)
+        net = self._scene.value_at(at)
+        if net is None and row is None:
+            block = self._scene.block_at(at)
+            if block is not None:
+                self._open_block(block)
+                return
+            net = self._scene.wire_at(at)
+        if net is not None:                     # simulating: a wire or its value
+            self._sim.act(self._place.db, self._place.sheet, net, right)
+            return
         if row is None:
             return
         term = self._read.sheet.terms[row]
@@ -1002,6 +1152,9 @@ class LogicSheetWindow(kit.Window):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._sim.stop()                        # time does not run unseen
+        if self._block is not None:
+            self._block.close()
         # Qt puts a dialog back in the middle each time it is shown, unless the program
         # moved it: one the user has moved aside is to come back there.
         self.setAttribute(Qt.WidgetAttribute.WA_Moved)

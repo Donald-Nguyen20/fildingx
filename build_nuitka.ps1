@@ -205,6 +205,10 @@ $nuitkaArgs = @(
 # phụ thuộc, cờ đó chỉ lọc data-file nên KHÔNG loại được chúng (đo thực tế: file
 # 712 MB vẫn còn nguyên). Bản GPU GIỮ lại (bắt buộc để chạy GPU). CPU ~1.8 -> ~1.1 GB.
 
+# The vendor's instruction bodies that Simulate runs the operator stations from
+# (gitignored, so a machine may not have them).
+if (Test-Path 'DEF') { $nuitkaArgs += '--include-raw-dir=DEF=DEF' }
+
 $nuitkaArgs += 'Finding9.py'
 
 Write-Host "=== Nuitka build: variant=$(if ($Gpu) {'GPU'} else {'CPU'})  ->  $release\$ExeName  (version $ProductVersion) ==="
